@@ -1,0 +1,342 @@
+import Database from 'better-sqlite3';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+let dbInstance: Database.Database | null = null;
+let currentDataDir: string | null = null;
+
+/**
+ * Normalizes Spanish text for accent-insensitive and case-insensitive search.
+ */
+export function normalizeSpanish(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Hashes a password with a per-user random salt using Node's built-in scrypt.
+ */
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+/**
+ * Verifies a plaintext password against a stored scrypt hash using timing-safe comparison.
+ */
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') {
+    return false;
+  }
+  const [, salt, originalHex] = parts;
+  const candidateBuffer = crypto.scryptSync(password, salt, 64);
+  const originalBuffer = Buffer.from(originalHex, 'hex');
+  if (candidateBuffer.length !== originalBuffer.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(candidateBuffer, originalBuffer);
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT CHECK(role IN ('podologa', 'asistente')) NOT NULL,
+  nombre_completo TEXT NOT NULL,
+  activo INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS patients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  apellidos TEXT NOT NULL,
+  nombres TEXT NOT NULL,
+  fecha_registro TEXT NOT NULL,
+  telefono TEXT,
+  domicilio TEXT,
+  estado_civil TEXT,
+  religion TEXT,
+  sexo TEXT,
+  edad INTEGER,
+  ocupacion TEXT,
+  peso_kg REAL,
+  estatura_cm REAL,
+  numero_calzado TEXT,
+  responsable_nombre TEXT,
+  responsable_telefono TEXT,
+  responsable_parentesco TEXT,
+  tiene_diabetes INTEGER DEFAULT 0,
+  diabetes_detalle TEXT,
+  tiene_hipertension INTEGER DEFAULT 0,
+  alergias_medicamentos TEXT,
+  operaciones TEXT,
+  fracturas TEXT,
+  otros_padecimientos TEXT,
+  fuera_de_competencia INTEGER DEFAULT 0,
+  alerta_clinica_nota TEXT,
+  es_recurrente INTEGER DEFAULT 0,
+  frecuencia_dias INTEGER DEFAULT 30,
+  es_vip INTEGER DEFAULT 0,
+  precio_congelado_vip REAL,
+  consultas_completadas INTEGER DEFAULT 0,
+  contador_lealtad INTEGER DEFAULT 0,
+  recompensa_disponible INTEGER DEFAULT 0,
+  saldo_pendiente REAL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_patients_apellidos_nombres
+  ON patients (apellidos COLLATE NOCASE ASC, nombres COLLATE NOCASE ASC);
+
+CREATE INDEX IF NOT EXISTS idx_patients_telefono
+  ON patients (telefono);
+
+CREATE TABLE IF NOT EXISTS appointments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER REFERENCES patients(id),
+  fecha_hora TEXT NOT NULL,
+  origen TEXT DEFAULT 'confirmafy',
+  estado TEXT CHECK(estado IN ('programada', 'asistio', 'no_asistio', 'cancelo')) DEFAULT 'programada',
+  motivo TEXT,
+  notas TEXT,
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS visits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id),
+  appointment_id INTEGER REFERENCES appointments(id),
+  fecha TEXT NOT NULL,
+  motivo_consulta TEXT,
+  diagnostico TEXT,
+  procedimientos_json TEXT,
+  podograma_json TEXT,
+  notas_evolucion TEXT,
+  resena_paciente TEXT,
+  recomendaciones TEXT,
+  referencia_medica TEXT,
+  created_by INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS visit_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id INTEGER NOT NULL REFERENCES visits(id),
+  patient_id INTEGER NOT NULL REFERENCES patients(id),
+  momento TEXT CHECK(momento IN ('antes', 'despues', 'seguimiento')) NOT NULL,
+  file_path TEXT NOT NULL,
+  nota TEXT,
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id),
+  tipo TEXT CHECK(tipo IN ('consentimiento', 'expediente_antiguo', 'estudio', 'receta', 'otro')) NOT NULL,
+  titulo TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  ocr_text TEXT,
+  firmado_digitalmente INTEGER DEFAULT 0,
+  fecha_documento TEXT,
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+  titulo,
+  ocr_text,
+  content='documents',
+  content_rowid='id'
+);
+
+CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
+  INSERT INTO documents_fts(rowid, titulo, ocr_text)
+  VALUES (new.id, new.titulo, COALESCE(new.ocr_text, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_ad AFTER DELETE ON documents BEGIN
+  INSERT INTO documents_fts(documents_fts, rowid, titulo, ocr_text)
+  VALUES ('delete', old.id, old.titulo, COALESCE(old.ocr_text, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE ON documents BEGIN
+  INSERT INTO documents_fts(documents_fts, rowid, titulo, ocr_text)
+  VALUES ('delete', old.id, old.titulo, COALESCE(old.ocr_text, ''));
+  INSERT INTO documents_fts(rowid, titulo, ocr_text)
+  VALUES (new.id, new.titulo, COALESCE(new.ocr_text, ''));
+END;
+
+CREATE TABLE IF NOT EXISTS inventory_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  tipo TEXT CHECK(tipo IN ('producto_venta', 'insumo_clinico')) NOT NULL,
+  categoria TEXT,
+  precio_venta REAL DEFAULT 0,
+  costo_unitario REAL DEFAULT 0,
+  stock_actual INTEGER DEFAULT 0,
+  stock_minimo INTEGER DEFAULT 5,
+  fecha_caducidad TEXT,
+  activo INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS services_catalog (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  precio_base REAL NOT NULL,
+  activo INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  folio TEXT UNIQUE NOT NULL,
+  patient_id INTEGER NOT NULL REFERENCES patients(id),
+  visit_id INTEGER REFERENCES visits(id),
+  fecha TEXT NOT NULL,
+  subtotal REAL NOT NULL,
+  descuento REAL DEFAULT 0,
+  uso_recompensa_lealtad INTEGER DEFAULT 0,
+  total REAL NOT NULL,
+  monto_pagado REAL NOT NULL,
+  saldo_generado REAL DEFAULT 0,
+  metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia', 'mixto')) NOT NULL,
+  desglose_pago_json TEXT,
+  pdf_path TEXT,
+  created_by INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS ticket_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL REFERENCES tickets(id),
+  item_tipo TEXT CHECK(item_tipo IN ('servicio', 'producto')) NOT NULL,
+  reference_id INTEGER,
+  descripcion TEXT NOT NULL,
+  cantidad INTEGER DEFAULT 1,
+  precio_unitario REAL NOT NULL,
+  subtotal REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS debt_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id),
+  ticket_id INTEGER REFERENCES tickets(id),
+  fecha TEXT NOT NULL,
+  monto REAL NOT NULL,
+  metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia')) NOT NULL,
+  nota TEXT
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  categoria TEXT NOT NULL,
+  descripcion TEXT NOT NULL,
+  monto REAL NOT NULL,
+  metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia')) NOT NULL
+);
+`;
+
+export function getDataDir(): string {
+  if (!currentDataDir) {
+    throw new Error('Database has not been initialized yet. Call initDb(dataDir) first.');
+  }
+  return currentDataDir;
+}
+
+export function getUploadsDir(): string {
+  const uploadsDir = path.join(getDataDir(), 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  return uploadsDir;
+}
+
+export function getDb(): Database.Database {
+  if (!dbInstance) {
+    throw new Error('Database has not been initialized yet. Call initDb(dataDir) first.');
+  }
+  return dbInstance;
+}
+
+/**
+ * Initializes the SQLite database inside the provided dataDir (Electron userData),
+ * enables WAL mode and foreign keys, creates the full schema + FTS5 triggers,
+ * and seeds default clinical accounts on first run.
+ */
+export function initDb(dataDir: string): Database.Database {
+  if (dbInstance) {
+    return dbInstance;
+  }
+
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
+
+  const dbPath = path.join(dataDir, 'podologia.db');
+  const db = new Database(dbPath);
+
+  // Enable WAL mode for high concurrency and crash resilience, plus strict foreign keys
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('synchronous = NORMAL');
+
+  // Custom deterministic function for instant Spanish accent-insensitive search
+  db.function('normalize_es', { deterministic: true }, (input: unknown) =>
+    normalizeSpanish(input)
+  );
+
+  db.exec(SCHEMA_SQL);
+  seedDefaultUsers(db);
+
+  dbInstance = db;
+  currentDataDir = dataDir;
+  console.log(`[db] SQLite initialized in WAL mode at ${dbPath}`);
+  return db;
+}
+
+function seedDefaultUsers(db: Database.Database): void {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number };
+  if (row.count > 0) {
+    return;
+  }
+
+  const insert = db.prepare(`
+    INSERT INTO users (username, password_hash, role, nombre_completo, activo)
+    VALUES (@username, @password_hash, @role, @nombre_completo, 1)
+  `);
+
+  const seed = db.transaction(() => {
+    insert.run({
+      username: 'podologa',
+      password_hash: hashPassword('podologia123'),
+      role: 'podologa',
+      nombre_completo: 'Podóloga Titular',
+    });
+    insert.run({
+      username: 'asistente',
+      password_hash: hashPassword('asistente123'),
+      role: 'asistente',
+      nombre_completo: 'Asistente de Clínica',
+    });
+  });
+
+  seed();
+  console.log('[db] Seeded default accounts: podologa, asistente');
+}
+
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.pragma('wal_checkpoint(TRUNCATE)');
+    } catch (err) {
+      console.warn('[db] WAL checkpoint warning during shutdown:', err);
+    }
+    dbInstance.close();
+    dbInstance = null;
+    currentDataDir = null;
+    console.log('[db] SQLite connection closed cleanly');
+  }
+}

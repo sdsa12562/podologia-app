@@ -1,0 +1,398 @@
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ChevronRight,
+  CircleDollarSign,
+  HeartPulse,
+  Phone,
+  Pill,
+  Search,
+  Star,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import { PatientForm } from '../components/PatientForm';
+import type { Patient, PatientFilter, PatientPayload, PatientSummaryCounts } from '../types';
+
+interface PatientsPageProps {
+  onOpenPatient: (patientId: number) => void;
+}
+
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+const INITIAL_SUMMARY: PatientSummaryCounts = {
+  total: 0,
+  diabetes: 0,
+  allergies: 0,
+  recurrent: 0,
+  vip: 0,
+  debt: 0,
+  out_of_scope: 0,
+};
+
+function formatMxn(amount: number): string {
+  return new Intl.NumberFormat('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    minimumFractionDigits: 2,
+  }).format(amount);
+}
+
+export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
+  const [patients, setPatients] = useState<Patient[]>([]);
+  const [summary, setSummary] = useState<PatientSummaryCounts>(INITIAL_SUMMARY);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<PatientFilter>('all');
+  const [activeLetter, setActiveLetter] = useState<string>('');
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showNewModal, setShowNewModal] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fetchPatients = useCallback(
+    async (q: string, filter: PatientFilter, letter: string) => {
+      setError(null);
+      try {
+        const res = await apiClient.listPatients({ q, filter, letter });
+        setPatients(res.patients);
+        setSummary(res.summary);
+        setElapsedMs(res.elapsedMs);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron cargar los expedientes de pacientes.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fetchPatients(searchQuery, activeFilter, activeLetter);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, activeFilter, activeLetter, fetchPatients]);
+
+  async function handleCreatePatient(payload: PatientPayload) {
+    const created = await apiClient.createPatient(payload);
+    setShowNewModal(false);
+    onOpenPatient(created.id);
+  }
+
+  const filterChips: { id: PatientFilter; label: string; count: number; danger?: boolean }[] = [
+    { id: 'all', label: 'Todos', count: summary.total },
+    { id: 'diabetes', label: 'Diabetes', count: summary.diabetes, danger: true },
+    { id: 'allergies', label: 'Alergias', count: summary.allergies, danger: true },
+    { id: 'out_of_scope', label: 'Fuera de competencia', count: summary.out_of_scope, danger: true },
+    { id: 'recurrent', label: 'Recurrentes', count: summary.recurrent },
+    { id: 'vip', label: 'VIP', count: summary.vip },
+    { id: 'debt', label: 'Con adeudo', count: summary.debt, danger: true },
+  ];
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
+      {/* Header Row */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+            Expedientes de Pacientes
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Ordenados alfabéticamente por apellido · Búsqueda instantánea
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowNewModal(true)}
+          className="flex min-h-[52px] items-center gap-2.5 rounded-2xl bg-emerald-700 px-6 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99]"
+        >
+          <UserPlus className="h-5 w-5" />
+          <span>Nuevo paciente</span>
+        </button>
+      </header>
+
+      {/* Instant Search Bar + Filter Chips */}
+      <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar por apellido, nombre o teléfono..."
+            aria-label="Buscar paciente por apellido, nombre o teléfono"
+            className="min-h-[54px] w-full rounded-2xl border-2 border-slate-200 bg-slate-50 pl-12 pr-28 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-100"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                searchInputRef.current?.focus();
+              }}
+              className="absolute right-2.5 top-1/2 flex min-h-[40px] -translate-y-1/2 items-center gap-1 rounded-xl bg-slate-200 px-3 text-xs font-bold text-slate-700 hover:bg-slate-300"
+            >
+              <X className="h-4 w-4" />
+              <span>Limpiar</span>
+            </button>
+          )}
+        </div>
+
+        {/* Filter Chips */}
+        <div className="flex flex-wrap gap-2">
+          {filterChips.map((chip) => {
+            const isSelected = activeFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setActiveFilter(chip.id)}
+                className={`flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold transition ${
+                  isSelected
+                    ? chip.danger
+                      ? 'border-red-700 bg-red-700 text-white'
+                      : 'border-emerald-700 bg-emerald-700 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span>{chip.label}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                    isSelected
+                      ? 'bg-white/20 text-white'
+                      : chip.danger && chip.count > 0
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {chip.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Alphabetical A-Z Quick Jump */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 pt-1" aria-label="Índice alfabético">
+          <button
+            type="button"
+            onClick={() => setActiveLetter('')}
+            className={`min-h-[38px] shrink-0 rounded-lg px-3 text-xs font-bold transition ${
+              activeLetter === ''
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            Todas
+          </button>
+          {ALPHABET.map((letter) => (
+            <button
+              key={letter}
+              type="button"
+              onClick={() => setActiveLetter((prev) => (prev === letter ? '' : letter))}
+              className={`flex h-[38px] w-[36px] shrink-0 items-center justify-center rounded-lg text-xs font-bold transition ${
+                activeLetter === letter
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
+              }`}
+            >
+              {letter}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Results Count Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-sm text-slate-600">
+        <p className="font-semibold">
+          {loading
+            ? 'Cargando expedientes...'
+            : patients.length === 1
+              ? '1 expediente encontrado'
+              : `${patients.length} expedientes encontrados`}
+          {activeLetter ? ` · Apellido con "${activeLetter}"` : ''}
+        </p>
+        {elapsedMs !== null && !loading && (
+          <span className="font-mono text-xs text-slate-400">Búsqueda en {elapsedMs} ms</span>
+        )}
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-red-300 bg-red-50 p-4 text-sm font-semibold text-red-800"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Patient Directory List */}
+      {!loading && patients.length === 0 ? (
+        <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+            <Users className="h-7 w-7" />
+          </div>
+          <h3 className="text-lg font-bold text-slate-900">
+            {searchQuery || activeFilter !== 'all' || activeLetter
+              ? 'No hay pacientes que coincidan con tu búsqueda'
+              : 'Aún no hay pacientes registrados'}
+          </h3>
+          <p className="mt-1 text-sm text-slate-500">
+            {searchQuery || activeFilter !== 'all' || activeLetter
+              ? 'Prueba limpiando los filtros o registra un nuevo expediente.'
+              : 'Crea el primer expediente clínico para comenzar.'}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-3">
+            {(searchQuery || activeFilter !== 'all' || activeLetter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setActiveFilter('all');
+                  setActiveLetter('');
+                }}
+                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Mostrar todos los pacientes
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+            >
+              <UserPlus className="h-4 w-4" />
+              <span>Registrar paciente</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {patients.map((patient) => {
+            const hasDiabetes = patient.tiene_diabetes === 1;
+            const hasHypertension = patient.tiene_hipertension === 1;
+            const hasAllergies = Boolean(patient.alergias_medicamentos?.trim());
+            const isOutOfScope = patient.fuera_de_competencia === 1;
+            const hasDebt = patient.saldo_pendiente > 0;
+
+            return (
+              <button
+                key={patient.id}
+                type="button"
+                onClick={() => onOpenPatient(patient.id)}
+                className={`group flex w-full flex-col justify-between gap-3 rounded-2xl border-2 bg-white p-4 text-left shadow-sm transition hover:border-emerald-500 hover:shadow-md sm:flex-row sm:items-center sm:p-5 ${
+                  isOutOfScope
+                    ? 'border-red-300 bg-red-50/30'
+                    : hasDiabetes || hasAllergies
+                      ? 'border-slate-200'
+                      : 'border-slate-200'
+                }`}
+              >
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                    <h3 className="text-lg font-extrabold text-slate-900 group-hover:text-emerald-800">
+                      {patient.apellidos},{' '}
+                      <span className="font-semibold text-slate-700">{patient.nombres}</span>
+                    </h3>
+                    {patient.edad !== null && (
+                      <span className="text-sm font-medium text-slate-500">
+                        {patient.edad} años
+                      </span>
+                    )}
+                    {patient.es_vip === 1 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-bold text-teal-900">
+                        <Star className="h-3.5 w-3.5" />
+                        VIP
+                      </span>
+                    )}
+                    {patient.es_recurrente === 1 && (
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-900">
+                        Recurrente
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Contact + Responsible hint */}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Phone className="h-4 w-4 text-slate-400" />
+                      {patient.telefono || 'Sin teléfono'}
+                    </span>
+                    {patient.responsable_nombre && (
+                      <span className="text-xs font-medium text-slate-500">
+                        Responsable: {patient.responsable_nombre}
+                        {patient.responsable_parentesco
+                          ? ` (${patient.responsable_parentesco})`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* High-contrast medical risk chips */}
+                  {(isOutOfScope || hasDiabetes || hasHypertension || hasAllergies || hasDebt) && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {isOutOfScope && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-2.5 py-1 text-xs font-extrabold text-white">
+                          <AlertOctagon className="h-3.5 w-3.5" />
+                          Fuera de competencia
+                        </span>
+                      )}
+                      {hasDiabetes && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-100 px-2.5 py-1 text-xs font-bold text-red-900">
+                          <AlertTriangle className="h-3.5 w-3.5 text-red-700" />
+                          Diabetes
+                          {patient.diabetes_detalle ? ` (${patient.diabetes_detalle})` : ''}
+                        </span>
+                      )}
+                      {hasAllergies && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 py-1 text-xs font-bold text-red-800">
+                          <Pill className="h-3.5 w-3.5 text-red-600" />
+                          Alergia: {patient.alergias_medicamentos}
+                        </span>
+                      )}
+                      {hasHypertension && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-900">
+                          <HeartPulse className="h-3.5 w-3.5 text-rose-700" />
+                          Hipertensión
+                        </span>
+                      )}
+                      {hasDebt && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-xs font-bold text-white">
+                          <CircleDollarSign className="h-3.5 w-3.5" />
+                          Adeudo: {formatMxn(patient.saldo_pendiente)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2 self-end text-sm font-bold text-emerald-700 sm:self-center">
+                  <span>Abrir expediente</span>
+                  <ChevronRight className="h-5 w-5 transition group-hover:translate-x-0.5" />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {showNewModal && (
+        <PatientForm
+          onSubmit={handleCreatePatient}
+          onCancel={() => setShowNewModal(false)}
+        />
+      )}
+    </div>
+  );
+}

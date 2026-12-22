@@ -1,0 +1,29 @@
+appId: com.podologia.clinica
+productName: Podología Clínica
+copyright: Copyright © 2026 Podología Clínica
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - "!dist-electron/**/__tests__/**"
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: PodologiaClinica-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Podología Clínica
+  uninstallDisplayName: Podología Clínica
+  language: "2058"
