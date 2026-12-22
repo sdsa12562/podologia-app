@@ -61,3 +61,226 @@ export interface AuthenticatedRequestUser {
   role: UserRole;
   nombre_completo: string;
 }
+
+export type PodogramaFoot = 'izquierdo' | 'derecho';
+export type PodogramaView = 'dorsal' | 'plantar';
+
+export type PodogramaFindingType =
+  | 'onicocriptosis'
+  | 'onicomicosis'
+  | 'hiperqueratosis'
+  | 'verruga'
+  | 'ulcera'
+  | 'fisura'
+  | 'inflamacion'
+  | 'otro';
+
+export interface PodogramaMarker {
+  id: string;
+  foot: PodogramaFoot;
+  view: PodogramaView;
+  x: number; // 0..100 percentage within foot SVG viewBox
+  y: number; // 0..100 percentage within foot SVG viewBox
+  type: PodogramaFindingType;
+  zone: string;
+  note?: string;
+}
+
+export interface PodogramaData {
+  markers: PodogramaMarker[];
+  observaciones?: string;
+}
+
+export type PhotoMoment = 'antes' | 'despues' | 'seguimiento';
+
+export interface VisitPhotoRecord {
+  id: number;
+  visit_id: number;
+  patient_id: number;
+  momento: PhotoMoment;
+  file_path: string;
+  nota: string | null;
+  created_at: string;
+}
+
+export interface VisitRecord {
+  id: number;
+  patient_id: number;
+  appointment_id: number | null;
+  fecha: string;
+  motivo_consulta: string | null;
+  diagnostico: string | null;
+  procedimientos_json: string | null;
+  podograma_json: string | null;
+  notas_evolucion: string | null;
+  resena_paciente: string | null;
+  recomendaciones: string | null;
+  referencia_medica: string | null;
+  created_by: number | null;
+}
+
+export interface VisitWithDetails extends VisitRecord {
+  created_by_name: string | null;
+  procedimientos: string[];
+  podograma: PodogramaData;
+  photos: VisitPhotoRecord[];
+}
+
+export type DocumentType =
+  | 'consentimiento'
+  | 'expediente_antiguo'
+  | 'estudio'
+  | 'receta'
+  | 'otro';
+
+export interface DocumentRecord {
+  id: number;
+  patient_id: number;
+  tipo: DocumentType;
+  titulo: string;
+  file_path: string;
+  ocr_text: string | null;
+  firmado_digitalmente: number;
+  fecha_documento: string | null;
+  created_at: string;
+}
+
+export type AppointmentStatus = 'programada' | 'asistio' | 'no_asistio' | 'cancelo';
+export type AppointmentOrigin = 'confirmafy' | 'whatsapp' | 'telefono' | 'presencial' | 'otro';
+
+export interface AppointmentRecord {
+  id: number;
+  patient_id: number | null;
+  fecha_hora: string;
+  origen: string;
+  estado: AppointmentStatus;
+  motivo: string | null;
+  notas: string | null;
+  created_at: string;
+}
+
+export interface AppointmentWithPatient extends AppointmentRecord {
+  patient_apellidos: string | null;
+  patient_nombres: string | null;
+  patient_telefono: string | null;
+  tiene_diabetes: number;
+  alergias_medicamentos: string | null;
+  fuera_de_competencia: number;
+  es_vip: number;
+  saldo_pendiente: number;
+  visit_id: number | null;
+}
+
+// --- Phase 4: Inventory ---
+export type InventoryItemType = 'producto_venta' | 'insumo_clinico';
+export type InventoryMovementType = 'entrada' | 'salida' | 'ajuste' | 'venta';
+
+export interface InventoryItemRecord {
+  id: number;
+  nombre: string;
+  tipo: InventoryItemType;
+  categoria: string | null;
+  precio_venta: number;
+  costo_unitario: number;
+  stock_actual: number;
+  stock_minimo: number;
+  fecha_caducidad: string | null;
+  activo: number;
+}
+
+export interface InventoryMovementRecord {
+  id: number;
+  item_id: number;
+  item_nombre?: string;
+  tipo_movimiento: InventoryMovementType;
+  cantidad: number;
+  stock_resultante: number;
+  motivo: string | null;
+  created_by: number | null;
+  created_by_name?: string | null;
+  created_at: string;
+}
+
+// --- Phase 5: Billing, Services, Debts, Expenses & Cash Register ---
+export type PaymentMethod = 'efectivo' | 'tarjeta' | 'transferencia' | 'mixto';
+export type SimplePaymentMethod = 'efectivo' | 'tarjeta' | 'transferencia';
+export type TicketItemType = 'servicio' | 'producto';
+
+export interface ServiceCatalogRecord {
+  id: number;
+  nombre: string;
+  precio_base: number;
+  activo: number;
+}
+
+export interface TicketItemRecord {
+  id: number;
+  ticket_id: number;
+  item_tipo: TicketItemType;
+  reference_id: number | null;
+  descripcion: string;
+  cantidad: number;
+  precio_unitario: number;
+  subtotal: number;
+}
+
+export interface PaymentBreakdown {
+  efectivo: number;
+  tarjeta: number;
+  transferencia: number;
+}
+
+export interface TicketRecord {
+  id: number;
+  folio: string;
+  patient_id: number;
+  visit_id: number | null;
+  fecha: string;
+  subtotal: number;
+  descuento: number;
+  uso_recompensa_lealtad: number;
+  total: number;
+  monto_pagado: number;
+  saldo_generado: number;
+  metodo_pago: PaymentMethod;
+  desglose_pago_json: string | null;
+  pdf_path: string | null;
+  created_by: number | null;
+}
+
+export interface TicketWithDetails extends TicketRecord {
+  patient_apellidos: string;
+  patient_nombres: string;
+  created_by_name: string | null;
+  desglose_pago: PaymentBreakdown;
+  items: TicketItemRecord[];
+}
+
+export interface DebtPaymentRecord {
+  id: number;
+  patient_id: number;
+  ticket_id: number | null;
+  fecha: string;
+  monto: number;
+  metodo_pago: SimplePaymentMethod;
+  nota: string | null;
+  patient_apellidos?: string;
+  patient_nombres?: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  fecha: string;
+  categoria: string;
+  descripcion: string;
+  monto: number;
+  metodo_pago: SimplePaymentMethod;
+}
+
+// --- Phase 6: Documents & Global OCR Search ---
+export interface DocumentSearchResult extends DocumentRecord {
+  patient_apellidos: string;
+  patient_nombres: string;
+  patient_telefono: string | null;
+  snippet: string | null;
+}

@@ -13,23 +13,30 @@
     "build": "npm run build:web && npm run build:electron",
     "build:exe": "npm run build && electron-builder --win nsis",
     "rebuild": "electron-builder install-app-deps",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "node scripts/ensure-electron.js && electron-builder install-app-deps",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test:phase1": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase1.verify.js"
+    "test:phase1": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase1.verify.js",
+    "test:phase2": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase2.verify.js",
+    "test:phase3": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase3.verify.js",
+    "test:phase456": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase456.verify.js",
+    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456"
   },
   "dependencies": {
     "better-sqlite3": "11.10.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "lucide-react": "^0.475.0",
+    "pdfkit": "^0.21.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.13.4",
+    "@types/pdfkit": "^0.17.7",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

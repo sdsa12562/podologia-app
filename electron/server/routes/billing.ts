@@ -1,0 +1,893 @@
+import crypto from 'crypto';
+import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { requireAuth } from '../auth';
+import { getDb, getUploadsDir } from '../db';
+import { generateTicketPdf } from '../pdf/ticketPdf';
+import type {
+  DebtPaymentRecord,
+  ExpenseRecord,
+  InventoryItemRecord,
+  PatientRecord,
+  PaymentBreakdown,
+  PaymentMethod,
+  ServiceCatalogRecord,
+  SimplePaymentMethod,
+  TicketItemRecord,
+  TicketItemType,
+  TicketRecord,
+  TicketWithDetails,
+} from '../types';
+
+const router = Router();
+router.use(requireAuth);
+
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
+  'efectivo',
+  'tarjeta',
+  'transferencia',
+  'mixto',
+]);
+const VALID_SIMPLE_METHODS = new Set<SimplePaymentMethod>([
+  'efectivo',
+  'tarjeta',
+  'transferencia',
+]);
+const VALID_ITEM_TYPES = new Set<TicketItemType>(['servicio', 'producto']);
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function toNullableText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveUploadPathSafe(relativeFilePath: string): string | null {
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const fullPath = path.resolve(uploadsRoot, relativeFilePath);
+  if (!fullPath.startsWith(uploadsRoot + path.sep) && fullPath !== uploadsRoot) {
+    return null;
+  }
+  return fullPath;
+}
+
+function parseBreakdown(
+  jsonStr: string | null,
+  metodo: PaymentMethod,
+  montoPagado: number
+): PaymentBreakdown {
+  if (jsonStr) {
+    try {
+      const parsed = JSON.parse(jsonStr) as Partial<PaymentBreakdown>;
+      return {
+        efectivo: round2(Number(parsed.efectivo) || 0),
+        tarjeta: round2(Number(parsed.tarjeta) || 0),
+        transferencia: round2(Number(parsed.transferencia) || 0),
+      };
+    } catch {
+      // fallback below
+    }
+  }
+  return {
+    efectivo: metodo === 'efectivo' ? round2(montoPagado) : 0,
+    tarjeta: metodo === 'tarjeta' ? round2(montoPagado) : 0,
+    transferencia: metodo === 'transferencia' ? round2(montoPagado) : 0,
+  };
+}
+
+function hydrateTicket(
+  row: TicketRecord & {
+    patient_apellidos: string;
+    patient_nombres: string;
+    created_by_name?: string | null;
+  }
+): TicketWithDetails {
+  const db = getDb();
+  const items = db
+    .prepare('SELECT * FROM ticket_items WHERE ticket_id = ? ORDER BY id ASC')
+    .all(row.id) as TicketItemRecord[];
+
+  return {
+    ...row,
+    created_by_name: row.created_by_name ?? null,
+    desglose_pago: parseBreakdown(row.desglose_pago_json, row.metodo_pago, row.monto_pagado),
+    items,
+  };
+}
+
+// ============================================================================
+// SERVICES CATALOG
+// ============================================================================
+
+router.get('/services', (req, res) => {
+  const db = getDb();
+  const includeInactive = req.query.include_inactive === '1';
+  const services = db
+    .prepare(
+      `SELECT * FROM services_catalog ${includeInactive ? '' : 'WHERE activo = 1'} ORDER BY nombre ASC`
+    )
+    .all() as ServiceCatalogRecord[];
+  res.json({ services });
+});
+
+router.post('/services', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({ error: 'Solo la podóloga titular puede administrar el catálogo de servicios.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const nombre = typeof body.nombre === 'string' ? body.nombre.trim() : '';
+  const precio_base = Number(body.precio_base);
+  if (!nombre) {
+    res.status(400).json({ error: 'El nombre del servicio es obligatorio.' });
+    return;
+  }
+  if (!Number.isFinite(precio_base) || precio_base < 0) {
+    res.status(400).json({ error: 'El precio base debe ser un número mayor o igual a 0.' });
+    return;
+  }
+
+  const db = getDb();
+  const info = db
+    .prepare('INSERT INTO services_catalog (nombre, precio_base, activo) VALUES (?, ?, 1)')
+    .run(nombre, round2(precio_base));
+
+  const service = db
+    .prepare('SELECT * FROM services_catalog WHERE id = ?')
+    .get(info.lastInsertRowid) as ServiceCatalogRecord;
+  res.status(201).json({ service });
+});
+
+router.put('/services/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({ error: 'Solo la podóloga titular puede editar precios de servicios.' });
+    return;
+  }
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador de servicio inválido.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT * FROM services_catalog WHERE id = ?')
+    .get(id) as ServiceCatalogRecord | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Servicio no encontrado.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const nombre = typeof body.nombre === 'string' && body.nombre.trim() ? body.nombre.trim() : existing.nombre;
+  const precio_base =
+    body.precio_base !== undefined ? Number(body.precio_base) : existing.precio_base;
+  if (!Number.isFinite(precio_base) || precio_base < 0) {
+    res.status(400).json({ error: 'El precio base no es válido.' });
+    return;
+  }
+  const activo =
+    body.activo === undefined
+      ? existing.activo
+      : body.activo === true || body.activo === 1
+        ? 1
+        : 0;
+
+  db.prepare('UPDATE services_catalog SET nombre = ?, precio_base = ?, activo = ? WHERE id = ?').run(
+    nombre,
+    round2(precio_base),
+    activo,
+    id
+  );
+
+  const service = db
+    .prepare('SELECT * FROM services_catalog WHERE id = ?')
+    .get(id) as ServiceCatalogRecord;
+  res.json({ service });
+});
+
+// ============================================================================
+// POS TICKETS & RECEIPT PDF
+// ============================================================================
+
+router.get('/tickets', (req, res) => {
+  const db = getDb();
+  const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
+  const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
+  const patientIdRaw = typeof req.query.patient_id === 'string' ? Number(req.query.patient_id) : NaN;
+
+  const clauses: string[] = [];
+  const params: Record<string, unknown> = {};
+
+  if (from) {
+    params.from = from;
+    clauses.push('t.fecha >= @from');
+  }
+  if (to) {
+    params.to = to;
+    clauses.push('t.fecha <= @to');
+  }
+  if (Number.isInteger(patientIdRaw) && patientIdRaw > 0) {
+    params.patientId = patientIdRaw;
+    clauses.push('t.patient_id = @patientId');
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+       FROM tickets t
+       INNER JOIN patients p ON p.id = t.patient_id
+       LEFT JOIN users u ON u.id = t.created_by
+       ${whereSql}
+       ORDER BY t.fecha DESC, t.id DESC
+       LIMIT 150`
+    )
+    .all(params) as (TicketRecord & {
+    patient_apellidos: string;
+    patient_nombres: string;
+    created_by_name?: string | null;
+  })[];
+
+  res.json({ tickets: rows.map(hydrateTicket) });
+});
+
+router.post('/tickets', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const body = (req.body ?? {}) as Record<string, unknown>;
+
+    const patientId = Number(body.patient_id);
+    if (!Number.isInteger(patientId) || patientId <= 0) {
+      res.status(400).json({ error: 'Selecciona un paciente para emitir el cobro.' });
+      return;
+    }
+
+    const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as
+      | PatientRecord
+      | undefined;
+    if (!patient) {
+      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+      return;
+    }
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'Agrega al menos un servicio o producto al cobro.' });
+      return;
+    }
+
+    interface ValidatedItem {
+      item_tipo: TicketItemType;
+      reference_id: number | null;
+      descripcion: string;
+      cantidad: number;
+      precio_unitario: number;
+      subtotal: number;
+    }
+
+    const validatedItems: ValidatedItem[] = [];
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== 'object') continue;
+      const it = raw as Record<string, unknown>;
+      const item_tipo = it.item_tipo as TicketItemType;
+      const descripcion = typeof it.descripcion === 'string' ? it.descripcion.trim() : '';
+      const cantidad = Number(it.cantidad);
+      const precio_unitario = Number(it.precio_unitario);
+      const reference_id =
+        it.reference_id !== null && it.reference_id !== undefined && it.reference_id !== ''
+          ? Number(it.reference_id)
+          : null;
+
+      if (
+        !VALID_ITEM_TYPES.has(item_tipo) ||
+        !descripcion ||
+        !Number.isInteger(cantidad) ||
+        cantidad <= 0 ||
+        !Number.isFinite(precio_unitario) ||
+        precio_unitario < 0
+      ) {
+        res.status(400).json({
+          error: 'Uno de los conceptos del cobro tiene cantidad o precio inválido.',
+        });
+        return;
+      }
+
+      validatedItems.push({
+        item_tipo,
+        reference_id: reference_id && Number.isInteger(reference_id) && reference_id > 0 ? reference_id : null,
+        descripcion,
+        cantidad,
+        precio_unitario: round2(precio_unitario),
+        subtotal: round2(cantidad * precio_unitario),
+      });
+    }
+
+    if (validatedItems.length === 0) {
+      res.status(400).json({ error: 'Agrega al menos un concepto válido al cobro.' });
+      return;
+    }
+
+    const subtotal = round2(validatedItems.reduce((sum, i) => sum + i.subtotal, 0));
+    const usoRecompensa =
+      body.uso_recompensa_lealtad === true ||
+      body.uso_recompensa_lealtad === 1 ||
+      body.uso_recompensa_lealtad === 'true';
+
+    if (usoRecompensa && patient.recompensa_disponible !== 1) {
+      res.status(400).json({
+        error: 'Este paciente aún no tiene disponible la recompensa de lealtad 6+1.',
+      });
+      return;
+    }
+
+    const rawDiscount = Number(body.descuento ?? 0);
+    if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
+      res.status(400).json({ error: 'El descuento no puede ser negativo.' });
+      return;
+    }
+    const descuento = round2(Math.min(subtotal, rawDiscount));
+    const total = round2(Math.max(0, subtotal - descuento));
+
+    const metodoPago = body.metodo_pago as PaymentMethod;
+    if (!VALID_PAYMENT_METHODS.has(metodoPago)) {
+      res.status(400).json({
+        error: 'El método de pago debe ser efectivo, tarjeta, transferencia o mixto.',
+      });
+      return;
+    }
+
+    const rawPaid = body.monto_pagado !== undefined ? Number(body.monto_pagado) : total;
+    if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+      res.status(400).json({ error: 'El monto pagado debe ser mayor o igual a 0.' });
+      return;
+    }
+    const montoPagado = round2(Math.min(total, rawPaid));
+    const saldoGenerado = round2(Math.max(0, total - montoPagado));
+
+    let desglose: PaymentBreakdown;
+    if (metodoPago === 'mixto') {
+      const rawB = (body.desglose_pago ?? {}) as Record<string, unknown>;
+      const ef = round2(Math.max(0, Number(rawB.efectivo) || 0));
+      const tj = round2(Math.max(0, Number(rawB.tarjeta) || 0));
+      const tr = round2(Math.max(0, Number(rawB.transferencia) || 0));
+      const sumB = round2(ef + tj + tr);
+      if (Math.abs(sumB - montoPagado) > 0.05) {
+        res.status(400).json({
+          error: `En pago mixto, la suma de efectivo + tarjeta + transferencia ($${sumB.toFixed(
+            2
+          )}) debe coincidir con el monto pagado ($${montoPagado.toFixed(2)}).`,
+        });
+        return;
+      }
+      desglose = { efectivo: ef, tarjeta: tj, transferencia: tr };
+    } else {
+      desglose = {
+        efectivo: metodoPago === 'efectivo' ? montoPagado : 0,
+        tarjeta: metodoPago === 'tarjeta' ? montoPagado : 0,
+        transferencia: metodoPago === 'transferencia' ? montoPagado : 0,
+      };
+    }
+
+    const fecha =
+      typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+        ? body.fecha.trim()
+        : getLocalTodayIso();
+
+    let visitId: number | null = null;
+    if (body.visit_id !== null && body.visit_id !== undefined && body.visit_id !== '') {
+      const parsedVisitId = Number(body.visit_id);
+      if (Number.isInteger(parsedVisitId) && parsedVisitId > 0) {
+        const vExists = db.prepare('SELECT id FROM visits WHERE id = ?').get(parsedVisitId);
+        if (vExists) visitId = parsedVisitId;
+      }
+    }
+
+    // Verify product stock before opening the transaction
+    const productRequirements = new Map<number, number>();
+    for (const item of validatedItems) {
+      if (item.item_tipo === 'producto' && item.reference_id !== null) {
+        productRequirements.set(
+          item.reference_id,
+          (productRequirements.get(item.reference_id) ?? 0) + item.cantidad
+        );
+      }
+    }
+
+    for (const [invId, neededQty] of productRequirements.entries()) {
+      const invItem = db
+        .prepare('SELECT id, nombre, stock_actual FROM inventory_items WHERE id = ?')
+        .get(invId) as Pick<InventoryItemRecord, 'id' | 'nombre' | 'stock_actual'> | undefined;
+      if (!invItem) {
+        res.status(404).json({ error: `El producto #${invId} ya no existe en inventario.` });
+        return;
+      }
+      if (invItem.stock_actual < neededQty) {
+        res.status(400).json({
+          error: `Stock insuficiente para "${invItem.nombre}" (disponible: ${invItem.stock_actual}, solicitado: ${neededQty}).`,
+        });
+        return;
+      }
+    }
+
+    const shortCode = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const folio = `TK-${fecha.replace(/-/g, '')}-${shortCode}`;
+    const relativePdfPath = path.posix.join('tickets', `${folio}.pdf`);
+    const fullPdfPath = resolveUploadPathSafe(relativePdfPath);
+    if (!fullPdfPath) {
+      res.status(400).json({ error: 'Ruta de comprobante inválida.' });
+      return;
+    }
+
+    const hasServiceItem = validatedItems.some((i) => i.item_tipo === 'servicio');
+
+    const createTx = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO tickets (
+            folio, patient_id, visit_id, fecha, subtotal, descuento,
+            uso_recompensa_lealtad, total, monto_pagado, saldo_generado,
+            metodo_pago, desglose_pago_json, pdf_path, created_by
+          ) VALUES (
+            @folio, @patient_id, @visit_id, @fecha, @subtotal, @descuento,
+            @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado,
+            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by
+          )`
+        )
+        .run({
+          folio,
+          patient_id: patientId,
+          visit_id: visitId,
+          fecha,
+          subtotal,
+          descuento,
+          uso_recompensa_lealtad: usoRecompensa ? 1 : 0,
+          total,
+          monto_pagado: montoPagado,
+          saldo_generado: saldoGenerado,
+          metodo_pago: metodoPago,
+          desglose_pago_json: JSON.stringify(desglose),
+          pdf_path: relativePdfPath,
+          created_by: req.user?.id ?? null,
+        });
+
+      const ticketId = Number(info.lastInsertRowid);
+
+      const insertItem = db.prepare(
+        `INSERT INTO ticket_items (
+          ticket_id, item_tipo, reference_id, descripcion, cantidad, precio_unitario, subtotal
+        ) VALUES (
+          @ticket_id, @item_tipo, @reference_id, @descripcion, @cantidad, @precio_unitario, @subtotal
+        )`
+      );
+      for (const item of validatedItems) {
+        insertItem.run({ ticket_id: ticketId, ...item });
+      }
+
+      // Deduct product stock and record inventory movements
+      for (const [invId, qty] of productRequirements.entries()) {
+        const curr = db
+          .prepare('SELECT stock_actual FROM inventory_items WHERE id = ?')
+          .get(invId) as { stock_actual: number };
+        const nextStock = Math.max(0, curr.stock_actual - qty);
+        db.prepare('UPDATE inventory_items SET stock_actual = ? WHERE id = ?').run(nextStock, invId);
+        db.prepare(
+          `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by)
+           VALUES (?, 'venta', ?, ?, ?, ?)`
+        ).run(invId, -qty, nextStock, `Venta en comprobante ${folio}`, req.user?.id ?? null);
+      }
+
+      // Update patient debt + 6+1 loyalty counter
+      let nextLoyalty = patient.contador_lealtad;
+      let nextReward = patient.recompensa_disponible;
+      if (usoRecompensa) {
+        nextLoyalty = 0;
+        nextReward = 0;
+      } else if (hasServiceItem && total > 0) {
+        nextLoyalty = Math.min(6, patient.contador_lealtad + 1);
+        if (nextLoyalty >= 6) {
+          nextReward = 1;
+        }
+      }
+
+      const nextSaldo = round2((patient.saldo_pendiente || 0) + saldoGenerado);
+      db.prepare(
+        `UPDATE patients
+         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?
+         WHERE id = ?`
+      ).run(nextSaldo, nextLoyalty, nextReward, patientId);
+
+      return ticketId;
+    });
+
+    const ticketId = createTx();
+
+    const updatedPatient = db
+      .prepare('SELECT * FROM patients WHERE id = ?')
+      .get(patientId) as PatientRecord;
+    const ticketRow = db
+      .prepare(
+        `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+         FROM tickets t
+         INNER JOIN patients p ON p.id = t.patient_id
+         LEFT JOIN users u ON u.id = t.created_by
+         WHERE t.id = ?`
+      )
+      .get(ticketId) as TicketRecord & {
+      patient_apellidos: string;
+      patient_nombres: string;
+      created_by_name?: string | null;
+    };
+    const hydrated = hydrateTicket(ticketRow);
+
+    await generateTicketPdf({
+      outputPath: fullPdfPath,
+      folio,
+      fecha,
+      patient: updatedPatient,
+      items: hydrated.items,
+      subtotal,
+      descuento,
+      usoRecompensaLealtad: usoRecompensa,
+      total,
+      montoPagado,
+      saldoGenerado,
+      saldoPendienteActual: updatedPatient.saldo_pendiente,
+      metodoPago,
+      desglosePago: desglose,
+      atendidoPor: req.user?.nombre_completo ?? 'Podología Clínica',
+      contadorLealtadActual: updatedPatient.contador_lealtad,
+      recompensaDisponibleActual: updatedPatient.recompensa_disponible,
+    });
+
+    res.status(201).json({ ticket: hydrated, patient: updatedPatient });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/tickets/:ticketId/pdf', (req, res) => {
+  const ticketId = Number(req.params.ticketId);
+  if (!Number.isInteger(ticketId) || ticketId <= 0) {
+    res.status(400).json({ error: 'Identificador de comprobante inválido.' });
+    return;
+  }
+
+  const db = getDb();
+  const ticket = db
+    .prepare('SELECT folio, pdf_path FROM tickets WHERE id = ?')
+    .get(ticketId) as { folio: string; pdf_path: string | null } | undefined;
+
+  if (!ticket || !ticket.pdf_path) {
+    res.status(404).json({ error: 'No se encontró el comprobante PDF.' });
+    return;
+  }
+
+  const fullPath = resolveUploadPathSafe(ticket.pdf_path);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'El archivo PDF del comprobante no existe en disco.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${ticket.folio}.pdf"`);
+  fs.createReadStream(fullPath).pipe(res);
+});
+
+// ============================================================================
+// DEBT PAYMENTS (ABONOS)
+// ============================================================================
+
+router.get('/debt-payments', (req, res) => {
+  const db = getDb();
+  const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
+  const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
+  const patientIdRaw = typeof req.query.patient_id === 'string' ? Number(req.query.patient_id) : NaN;
+
+  const clauses: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (from) {
+    params.from = from;
+    clauses.push('d.fecha >= @from');
+  }
+  if (to) {
+    params.to = to;
+    clauses.push('d.fecha <= @to');
+  }
+  if (Number.isInteger(patientIdRaw) && patientIdRaw > 0) {
+    params.patientId = patientIdRaw;
+    clauses.push('d.patient_id = @patientId');
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const payments = db
+    .prepare(
+      `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
+       FROM debt_payments d
+       INNER JOIN patients p ON p.id = d.patient_id
+       ${whereSql}
+       ORDER BY d.fecha DESC, d.id DESC
+       LIMIT 150`
+    )
+    .all(params) as DebtPaymentRecord[];
+
+  res.json({ payments });
+});
+
+router.post('/debt-payments', (req, res) => {
+  const db = getDb();
+  const body = (req.body ?? {}) as Record<string, unknown>;
+
+  const patientId = Number(body.patient_id);
+  if (!Number.isInteger(patientId) || patientId <= 0) {
+    res.status(400).json({ error: 'Paciente inválido.' });
+    return;
+  }
+
+  const patient = db
+    .prepare('SELECT id, saldo_pendiente FROM patients WHERE id = ?')
+    .get(patientId) as { id: number; saldo_pendiente: number } | undefined;
+  if (!patient) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  const monto = round2(Number(body.monto));
+  if (!Number.isFinite(monto) || monto <= 0) {
+    res.status(400).json({ error: 'El monto del abono debe ser mayor a 0.' });
+    return;
+  }
+  if (monto > round2(patient.saldo_pendiente) + 0.01) {
+    res.status(400).json({
+      error: `El abono ($${monto.toFixed(2)}) excede el saldo pendiente actual ($${patient.saldo_pendiente.toFixed(2)}).`,
+    });
+    return;
+  }
+
+  const metodo_pago = body.metodo_pago as SimplePaymentMethod;
+  if (!VALID_SIMPLE_METHODS.has(metodo_pago)) {
+    res.status(400).json({ error: 'El método de pago debe ser efectivo, tarjeta o transferencia.' });
+    return;
+  }
+
+  const fecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : getLocalTodayIso();
+  const nota = toNullableText(body.nota);
+  const ticketId =
+    body.ticket_id !== null && body.ticket_id !== undefined && body.ticket_id !== ''
+      ? Number(body.ticket_id)
+      : null;
+
+  const payTx = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO debt_payments (patient_id, ticket_id, fecha, monto, metodo_pago, nota)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(patientId, ticketId && Number.isInteger(ticketId) ? ticketId : null, fecha, monto, metodo_pago, nota);
+
+    const nextSaldo = round2(Math.max(0, patient.saldo_pendiente - monto));
+    db.prepare('UPDATE patients SET saldo_pendiente = ? WHERE id = ?').run(nextSaldo, patientId);
+
+    return { paymentId: Number(info.lastInsertRowid), nextSaldo };
+  });
+
+  const { paymentId, nextSaldo } = payTx();
+  const payment = db
+    .prepare(
+      `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
+       FROM debt_payments d
+       INNER JOIN patients p ON p.id = d.patient_id
+       WHERE d.id = ?`
+    )
+    .get(paymentId) as DebtPaymentRecord;
+
+  res.status(201).json({ payment, saldo_pendiente: nextSaldo });
+});
+
+// ============================================================================
+// CLINIC EXPENSES (GASTOS)
+// ============================================================================
+
+router.get('/expenses', (req, res) => {
+  const db = getDb();
+  const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
+  const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
+
+  const clauses: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (from) {
+    params.from = from;
+    clauses.push('fecha >= @from');
+  }
+  if (to) {
+    params.to = to;
+    clauses.push('fecha <= @to');
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const expenses = db
+    .prepare(`SELECT * FROM expenses ${whereSql} ORDER BY fecha DESC, id DESC LIMIT 200`)
+    .all(params) as ExpenseRecord[];
+
+  res.json({ expenses });
+});
+
+router.post('/expenses', (req, res) => {
+  const db = getDb();
+  const body = (req.body ?? {}) as Record<string, unknown>;
+
+  const categoria = typeof body.categoria === 'string' ? body.categoria.trim() : '';
+  const descripcion = typeof body.descripcion === 'string' ? body.descripcion.trim() : '';
+  const monto = round2(Number(body.monto));
+  const metodo_pago = body.metodo_pago as SimplePaymentMethod;
+
+  if (!categoria) {
+    res.status(400).json({ error: 'Selecciona o escribe la categoría del gasto.' });
+    return;
+  }
+  if (!descripcion) {
+    res.status(400).json({ error: 'Escribe una descripción del gasto.' });
+    return;
+  }
+  if (!Number.isFinite(monto) || monto <= 0) {
+    res.status(400).json({ error: 'El monto del gasto debe ser mayor a 0.' });
+    return;
+  }
+  if (!VALID_SIMPLE_METHODS.has(metodo_pago)) {
+    res.status(400).json({ error: 'El método de pago debe ser efectivo, tarjeta o transferencia.' });
+    return;
+  }
+
+  const fecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : getLocalTodayIso();
+
+  const info = db
+    .prepare(
+      'INSERT INTO expenses (fecha, categoria, descripcion, monto, metodo_pago) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(fecha, categoria, descripcion, monto, metodo_pago);
+
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ?')
+    .get(info.lastInsertRowid) as ExpenseRecord;
+
+  res.status(201).json({ expense });
+});
+
+router.delete('/expenses/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({ error: 'Solo la podóloga titular puede eliminar gastos registrados.' });
+    return;
+  }
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador de gasto inválido.' });
+    return;
+  }
+
+  const db = getDb();
+  const result = db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Gasto no encontrado.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// CASH REGISTER REPORT (CORTE DE CAJA)
+// ============================================================================
+
+router.get('/cash-register', (req, res) => {
+  const db = getDb();
+  const today = getLocalTodayIso();
+  const from =
+    typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
+      ? req.query.from
+      : today;
+  const to =
+    typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
+      ? req.query.to
+      : today;
+
+  const ticketRows = db
+    .prepare(
+      `SELECT metodo_pago, monto_pagado, saldo_generado, desglose_pago_json
+       FROM tickets
+       WHERE fecha >= ? AND fecha <= ?`
+    )
+    .all(from, to) as {
+    metodo_pago: PaymentMethod;
+    monto_pagado: number;
+    saldo_generado: number;
+    desglose_pago_json: string | null;
+  }[];
+
+  const ticketTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0, saldo_generado: 0 };
+  for (const t of ticketRows) {
+    const b = parseBreakdown(t.desglose_pago_json, t.metodo_pago, t.monto_pagado);
+    ticketTotals.efectivo = round2(ticketTotals.efectivo + b.efectivo);
+    ticketTotals.tarjeta = round2(ticketTotals.tarjeta + b.tarjeta);
+    ticketTotals.transferencia = round2(ticketTotals.transferencia + b.transferencia);
+    ticketTotals.total = round2(ticketTotals.total + t.monto_pagado);
+    ticketTotals.saldo_generado = round2(ticketTotals.saldo_generado + t.saldo_generado);
+  }
+
+  const debtRows = db
+    .prepare('SELECT metodo_pago, monto FROM debt_payments WHERE fecha >= ? AND fecha <= ?')
+    .all(from, to) as { metodo_pago: SimplePaymentMethod; monto: number }[];
+
+  const debtTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
+  for (const d of debtRows) {
+    debtTotals[d.metodo_pago] = round2(debtTotals[d.metodo_pago] + d.monto);
+    debtTotals.total = round2(debtTotals.total + d.monto);
+  }
+
+  const expenseRows = db
+    .prepare('SELECT categoria, metodo_pago, monto FROM expenses WHERE fecha >= ? AND fecha <= ?')
+    .all(from, to) as { categoria: string; metodo_pago: SimplePaymentMethod; monto: number }[];
+
+  const expenseTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
+  const expByCat = new Map<string, number>();
+  for (const e of expenseRows) {
+    expenseTotals[e.metodo_pago] = round2(expenseTotals[e.metodo_pago] + e.monto);
+    expenseTotals.total = round2(expenseTotals.total + e.monto);
+    expByCat.set(e.categoria, round2((expByCat.get(e.categoria) ?? 0) + e.monto));
+  }
+
+  const ingresosTotales = {
+    efectivo: round2(ticketTotals.efectivo + debtTotals.efectivo),
+    tarjeta: round2(ticketTotals.tarjeta + debtTotals.tarjeta),
+    transferencia: round2(ticketTotals.transferencia + debtTotals.transferencia),
+    total: round2(ticketTotals.total + debtTotals.total),
+  };
+
+  const balanceNeto = {
+    efectivo: round2(ingresosTotales.efectivo - expenseTotals.efectivo),
+    tarjeta: round2(ingresosTotales.tarjeta - expenseTotals.tarjeta),
+    transferencia: round2(ingresosTotales.transferencia - expenseTotals.transferencia),
+    total: round2(ingresosTotales.total - expenseTotals.total),
+  };
+
+  const pendingRow = db
+    .prepare('SELECT SUM(saldo_pendiente) AS total_debt FROM patients WHERE saldo_pendiente > 0')
+    .get() as { total_debt: number | null };
+
+  res.json({
+    from,
+    to,
+    tickets_count: ticketRows.length,
+    debt_payments_count: debtRows.length,
+    expenses_count: expenseRows.length,
+    ingresos_tickets: ticketTotals,
+    ingresos_abonos: debtTotals,
+    ingresos_totales: ingresosTotales,
+    gastos: expenseTotals,
+    balance_neto: balanceNeto,
+    adeudos_pendientes_totales: round2(pendingRow.total_debt ?? 0),
+    gastos_por_categoria: Array.from(expByCat.entries())
+      .map(([categoria, total]) => ({ categoria, total }))
+      .sort((a, b) => b.total - a.total),
+  });
+});
+
+export default router;

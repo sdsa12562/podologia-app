@@ -3,8 +3,13 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import appointmentsRoutes from './routes/appointments';
 import authRoutes from './routes/auth';
+import billingRoutes from './routes/billing';
+import documentsRoutes from './routes/documents';
+import inventoryRoutes from './routes/inventory';
 import patientsRoutes from './routes/patients';
+import visitsRoutes from './routes/visits';
 
 export interface ServerOptions {
   staticDir?: string;
@@ -29,14 +34,19 @@ export function createExpressApp(staticDir?: string): express.Express {
       credentials: false,
     })
   );
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'podologia-clinic-api', phase: 1 });
+    res.json({ ok: true, service: 'podologia-clinic-api', phase: 6 });
   });
 
   app.use('/api/auth', authRoutes);
   app.use('/api/patients', patientsRoutes);
+  app.use('/api/appointments', appointmentsRoutes);
+  app.use('/api/inventory', inventoryRoutes);
+  app.use('/api/billing', billingRoutes);
+  app.use('/api', visitsRoutes);
+  app.use('/api', documentsRoutes);
 
   // Serve built React frontend when running packaged app or production server
   if (staticDir && fs.existsSync(staticDir)) {

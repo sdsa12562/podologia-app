@@ -12,28 +12,25 @@ import {
 import type { ReactNode } from 'react';
 import type { User } from '../types';
 
+export type ActiveNavSection = 'patients' | 'agenda' | 'inventory' | 'billing' | 'ocr';
+
 interface LayoutProps {
   user: User;
-  activeNav: 'patients';
-  onSelectPatients: () => void;
+  activeNav: ActiveNavSection;
+  onSelectNav: (nav: ActiveNavSection) => void;
   onLogout: () => void;
   children: ReactNode;
 }
 
-const UPCOMING_MODULES = [
-  { label: 'Agenda e inasistencias', phase: 'Fase 3', icon: Calendar },
-  { label: 'Inventario', phase: 'Fase 4', icon: Package },
-  { label: 'Cobros y caja', phase: 'Fase 5', icon: CreditCard },
-  { label: 'Escáner OCR', phase: 'Fase 6', icon: ScanLine },
+const NAV_ITEMS: { key: ActiveNavSection; label: string; icon: typeof Users }[] = [
+  { key: 'patients', label: 'Expedientes', icon: Users },
+  { key: 'agenda', label: 'Agenda e inasistencias', icon: Calendar },
+  { key: 'inventory', label: 'Inventario', icon: Package },
+  { key: 'billing', label: 'Cobros y caja', icon: CreditCard },
+  { key: 'ocr', label: 'Escáner OCR', icon: ScanLine },
 ];
 
-export function Layout({
-  user,
-  activeNav,
-  onSelectPatients,
-  onLogout,
-  children,
-}: LayoutProps) {
+export function Layout({ user, activeNav, onSelectNav, onLogout, children }: LayoutProps) {
   const roleLabel = user.role === 'podologa' ? 'Podóloga (Administradora)' : 'Asistente';
 
   return (
@@ -50,54 +47,35 @@ export function Layout({
                 Podología Clínica
               </h1>
               <p className="truncate text-xs font-medium text-emerald-700">
-                Gestión de Expedientes
+                Sistema Clínico Integral
               </p>
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-2 p-4" aria-label="Navegación principal">
+        <nav className="flex-1 space-y-1.5 p-4" aria-label="Navegación principal">
           <p className="px-3 pb-1 text-xs font-bold uppercase tracking-wider text-slate-400">
-            Módulo activo
+            Módulos clínicos
           </p>
-          <button
-            type="button"
-            onClick={onSelectPatients}
-            className={`flex min-h-[52px] w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-base font-semibold transition ${
-              activeNav === 'patients'
-                ? 'bg-emerald-700 text-white shadow-sm'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Users className="h-5 w-5 shrink-0" />
-            <span>Expedientes</span>
-          </button>
-
-          <div className="pt-5">
-            <p className="px-3 pb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-              Próximas fases
-            </p>
-            <div className="space-y-1.5">
-              {UPCOMING_MODULES.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.label}
-                    className="flex min-h-[46px] items-center justify-between rounded-xl px-4 py-2.5 text-sm text-slate-400"
-                    title={`Disponible en ${item.phase}`}
-                  >
-                    <span className="flex items-center gap-3">
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="font-medium">{item.label}</span>
-                    </span>
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500">
-                      {item.phase}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onSelectNav(item.key)}
+                className={`flex min-h-[52px] w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-base font-semibold transition ${
+                  active
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </nav>
 
         {/* Active user card & logout */}

@@ -10,6 +10,10 @@ echo.
 
 where git >nul 2>&1
 if errorlevel 1 (
+  if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
+)
+where git >nul 2>&1
+if errorlevel 1 (
   echo [ERROR] Git no esta instalado en esta PC.
   echo Descargalo aqui: https://git-scm.com/downloads/win
   echo Despues de instalarlo, vuelve a hacer doble clic en este archivo.
@@ -17,6 +21,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
+where node >nul 2>&1
+if errorlevel 1 (
+  if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
+)
 where node >nul 2>&1
 if errorlevel 1 (
   echo [ERROR] Node.js no esta instalado en esta PC.
@@ -50,18 +58,17 @@ for /f "delims=" %%i in ('git rev-parse HEAD 2^>nul') do set "NEW_HEAD=%%i"
 set "NEED_INSTALL=0"
 if not exist "node_modules\.bin\concurrently.cmd" set "NEED_INSTALL=1"
 if not exist "node_modules\electron\dist\electron.exe" set "NEED_INSTALL=1"
+if not exist "node_modules\electron\path.txt" set "NEED_INSTALL=1"
 if not exist "node_modules\better-sqlite3\build\Release\better_sqlite3.node" set "NEED_INSTALL=1"
 
 if not "%OLD_HEAD%"=="%NEW_HEAD%" (
-  git diff --name-only %OLD_HEAD% %NEW_HEAD% | findstr /i "package prebuild" >nul 2>&1
+  git diff --name-only %OLD_HEAD% %NEW_HEAD% | findstr /i "package prebuild ensure-electron" >nul 2>&1
   if not errorlevel 1 set "NEED_INSTALL=1"
 )
 
 if "%NEED_INSTALL%"=="1" (
   echo.
   echo [2/3] Instalando dependencias para Electron 34 ^(sin compilar C++^)...
-  set "npm_config_runtime=electron"
-  set "npm_config_target=34.5.8"
   call npm install
   if errorlevel 1 (
     echo.

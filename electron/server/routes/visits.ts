@@ -1,0 +1,642 @@
+import crypto from 'crypto';
+import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { requireAuth } from '../auth';
+import { getDb, getUploadsDir } from '../db';
+import type {
+  PhotoMoment,
+  PodogramaData,
+  PodogramaFindingType,
+  PodogramaFoot,
+  PodogramaMarker,
+  PodogramaView,
+  VisitPhotoRecord,
+  VisitRecord,
+  VisitWithDetails,
+} from '../types';
+
+const router = Router();
+router.use(requireAuth);
+
+const VALID_PHOTO_MOMENTS = new Set<PhotoMoment>(['antes', 'despues', 'seguimiento']);
+const VALID_FEET = new Set<PodogramaFoot>(['izquierdo', 'derecho']);
+const VALID_VIEWS = new Set<PodogramaView>(['dorsal', 'plantar']);
+const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
+  'onicocriptosis',
+  'onicomicosis',
+  'hiperqueratosis',
+  'verruga',
+  'ulcera',
+  'fisura',
+  'inflamacion',
+  'otro',
+]);
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+const EXT_TO_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+const MAX_PHOTO_BYTES = 12 * 1024 * 1024; // 12 MB per clinical photo
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function toNullableText(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeProcedures(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && !seen.has(trimmed.toLowerCase())) {
+        seen.add(trimmed.toLowerCase());
+        cleaned.push(trimmed);
+      }
+    }
+  }
+  return cleaned;
+}
+
+function sanitizePodograma(value: unknown): PodogramaData {
+  if (!value || typeof value !== 'object') {
+    return { markers: [], observaciones: '' };
+  }
+  const raw = value as Record<string, unknown>;
+  const rawMarkers = Array.isArray(raw.markers) ? raw.markers : [];
+  const markers: PodogramaMarker[] = [];
+
+  for (const entry of rawMarkers) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const m = entry as Record<string, unknown>;
+    const foot = m.foot as PodogramaFoot;
+    const view = m.view as PodogramaView;
+    const type = m.type as PodogramaFindingType;
+    const x = Number(m.x);
+    const y = Number(m.y);
+
+    if (
+      !VALID_FEET.has(foot) ||
+      !VALID_VIEWS.has(view) ||
+      !VALID_FINDING_TYPES.has(type) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      continue;
+    }
+
+    markers.push({
+      id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : crypto.randomUUID(),
+      foot,
+      view,
+      x: Math.max(0, Math.min(100, Number(x.toFixed(1)))),
+      y: Math.max(0, Math.min(100, Number(y.toFixed(1)))),
+      type,
+      zone: typeof m.zone === 'string' && m.zone.trim() ? m.zone.trim() : 'Zona marcada',
+      note: typeof m.note === 'string' && m.note.trim() ? m.note.trim() : undefined,
+    });
+  }
+
+  const observaciones = typeof raw.observaciones === 'string' ? raw.observaciones.trim() : '';
+  return { markers, observaciones };
+}
+
+function parseStoredProcedures(jsonStr: string | null): string[] {
+  if (!jsonStr) {
+    return [];
+  }
+  try {
+    return sanitizeProcedures(JSON.parse(jsonStr));
+  } catch {
+    return [];
+  }
+}
+
+function parseStoredPodograma(jsonStr: string | null): PodogramaData {
+  if (!jsonStr) {
+    return { markers: [], observaciones: '' };
+  }
+  try {
+    return sanitizePodograma(JSON.parse(jsonStr));
+  } catch {
+    return { markers: [], observaciones: '' };
+  }
+}
+
+function resolveUploadPathSafe(relativeFilePath: string): string | null {
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const fullPath = path.resolve(uploadsRoot, relativeFilePath);
+  if (!fullPath.startsWith(uploadsRoot + path.sep) && fullPath !== uploadsRoot) {
+    return null;
+  }
+  return fullPath;
+}
+
+function safeUnlinkUpload(relativeFilePath: string): void {
+  const fullPath = resolveUploadPathSafe(relativeFilePath);
+  if (!fullPath) {
+    return;
+  }
+  try {
+    if (fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath);
+    }
+  } catch (err) {
+    console.warn('[visits] Could not remove photo file:', fullPath, err);
+  }
+}
+
+function hydrateVisit(visitRow: VisitRecord & { created_by_name?: string | null }): VisitWithDetails {
+  const db = getDb();
+  const photos = db
+    .prepare(
+      `SELECT *
+       FROM visit_photos
+       WHERE visit_id = ?
+       ORDER BY
+         CASE momento WHEN 'antes' THEN 1 WHEN 'despues' THEN 2 ELSE 3 END ASC,
+         id ASC`
+    )
+    .all(visitRow.id) as VisitPhotoRecord[];
+
+  return {
+    ...visitRow,
+    created_by_name: visitRow.created_by_name ?? null,
+    procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
+    podograma: parseStoredPodograma(visitRow.podograma_json),
+    photos,
+  };
+}
+
+function getVisitById(visitId: number): VisitWithDetails | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT v.*, u.nombre_completo AS created_by_name
+       FROM visits v
+       LEFT JOIN users u ON u.id = v.created_by
+       WHERE v.id = ?`
+    )
+    .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+
+  if (!row) {
+    return null;
+  }
+  return hydrateVisit(row);
+}
+
+/**
+ * GET /api/patients/:patientId/visits
+ * Lists all clinical consultations for a patient, newest first, with podograma & photos.
+ */
+router.get('/patients/:patientId/visits', (req, res) => {
+  const patientId = Number(req.params.patientId);
+  if (!Number.isInteger(patientId) || patientId <= 0) {
+    res.status(400).json({ error: 'El identificador del paciente no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const patient = db.prepare('SELECT id FROM patients WHERE id = ?').get(patientId);
+  if (!patient) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT v.*, u.nombre_completo AS created_by_name
+       FROM visits v
+       LEFT JOIN users u ON u.id = v.created_by
+       WHERE v.patient_id = ?
+       ORDER BY v.fecha DESC, v.id DESC`
+    )
+    .all(patientId) as (VisitRecord & { created_by_name?: string | null })[];
+
+  const visits = rows.map(hydrateVisit);
+  res.json({ visits });
+});
+
+/**
+ * POST /api/patients/:patientId/visits
+ * Creates a new clinical consultation and increments patient.consultas_completadas.
+ */
+router.post('/patients/:patientId/visits', (req, res) => {
+  const patientId = Number(req.params.patientId);
+  if (!Number.isInteger(patientId) || patientId <= 0) {
+    res.status(400).json({ error: 'El identificador del paciente no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const patient = db.prepare('SELECT id FROM patients WHERE id = ?').get(patientId);
+  if (!patient) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const fecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : getLocalTodayIso();
+
+  const motivo_consulta = toNullableText(body.motivo_consulta);
+  const diagnostico = toNullableText(body.diagnostico);
+  const procedimientos = sanitizeProcedures(body.procedimientos);
+  const podograma = sanitizePodograma(body.podograma);
+  const notas_evolucion = toNullableText(body.notas_evolucion);
+  const resena_paciente = toNullableText(body.resena_paciente);
+  const recomendaciones = toNullableText(body.recomendaciones);
+  const referencia_medica = toNullableText(body.referencia_medica);
+
+  let appointment_id: number | null = null;
+  if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
+    const parsedApptId = Number(body.appointment_id);
+    if (Number.isInteger(parsedApptId) && parsedApptId > 0) {
+      const apptExists = db
+        .prepare('SELECT id FROM appointments WHERE id = ?')
+        .get(parsedApptId);
+      if (apptExists) {
+        appointment_id = parsedApptId;
+      }
+    }
+  }
+
+  if (
+    !motivo_consulta &&
+    !diagnostico &&
+    procedimientos.length === 0 &&
+    podograma.markers.length === 0 &&
+    !notas_evolucion
+  ) {
+    res.status(400).json({
+      error:
+        'Registra al menos un motivo de consulta, diagnóstico, procedimiento, marca en el podograma o nota de evolución.',
+    });
+    return;
+  }
+
+  const createdBy = req.user?.id ?? null;
+
+  const createTx = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO visits (
+          patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
+          procedimientos_json, podograma_json,
+          notas_evolucion, resena_paciente, recomendaciones, referencia_medica, created_by
+        ) VALUES (
+          @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
+          @procedimientos_json, @podograma_json,
+          @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica, @created_by
+        )`
+      )
+      .run({
+        patient_id: patientId,
+        appointment_id,
+        fecha,
+        motivo_consulta,
+        diagnostico,
+        procedimientos_json: JSON.stringify(procedimientos),
+        podograma_json: JSON.stringify(podograma),
+        notas_evolucion,
+        resena_paciente,
+        recomendaciones,
+        referencia_medica,
+        created_by: createdBy,
+      });
+
+    db.prepare(
+      'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
+    ).run(patientId);
+
+    if (appointment_id !== null) {
+      db.prepare("UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?").run(
+        patientId,
+        appointment_id
+      );
+    }
+
+    return Number(info.lastInsertRowid);
+  });
+
+  const newVisitId = createTx();
+  const visit = getVisitById(newVisitId);
+  const updatedCounts = db
+    .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
+    .get(patientId) as { consultas_completadas: number };
+
+  res.status(201).json({
+    visit,
+    consultas_completadas: updatedCounts.consultas_completadas,
+  });
+});
+
+/**
+ * PUT /api/visits/:visitId
+ * Updates an existing clinical consultation.
+ */
+router.put('/visits/:visitId', (req, res) => {
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT id, fecha FROM visits WHERE id = ?').get(visitId) as
+    | { id: number; fecha: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const fecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : existing.fecha;
+
+  const motivo_consulta = toNullableText(body.motivo_consulta);
+  const diagnostico = toNullableText(body.diagnostico);
+  const procedimientos = sanitizeProcedures(body.procedimientos);
+  const podograma = sanitizePodograma(body.podograma);
+  const notas_evolucion = toNullableText(body.notas_evolucion);
+  const resena_paciente = toNullableText(body.resena_paciente);
+  const recomendaciones = toNullableText(body.recomendaciones);
+  const referencia_medica = toNullableText(body.referencia_medica);
+
+  let appointment_id: number | null = null;
+  if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
+    const parsedApptId = Number(body.appointment_id);
+    if (Number.isInteger(parsedApptId) && parsedApptId > 0) {
+      const apptExists = db
+        .prepare('SELECT id FROM appointments WHERE id = ?')
+        .get(parsedApptId);
+      if (apptExists) {
+        appointment_id = parsedApptId;
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE visits SET
+      fecha = @fecha,
+      motivo_consulta = @motivo_consulta,
+      diagnostico = @diagnostico,
+      procedimientos_json = @procedimientos_json,
+      podograma_json = @podograma_json,
+      notas_evolucion = @notas_evolucion,
+      resena_paciente = @resena_paciente,
+      recomendaciones = @recomendaciones,
+      referencia_medica = @referencia_medica
+     WHERE id = @id`
+  ).run({
+    id: visitId,
+    fecha,
+    motivo_consulta,
+    diagnostico,
+    procedimientos_json: JSON.stringify(procedimientos),
+    podograma_json: JSON.stringify(podograma),
+    notas_evolucion,
+    resena_paciente,
+    recomendaciones,
+    referencia_medica,
+  });
+
+  res.json({ visit: getVisitById(visitId) });
+});
+
+/**
+ * DELETE /api/visits/:visitId
+ * Podóloga-only: deletes a consultation, its photos on disk, and decrements consultas_completadas.
+ */
+router.delete('/visits/:visitId', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga titular puede eliminar consultas clínicas del historial.',
+    });
+    return;
+  }
+
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT id, patient_id FROM visits WHERE id = ?').get(visitId) as
+    | { id: number; patient_id: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+
+  const photos = db
+    .prepare('SELECT file_path FROM visit_photos WHERE visit_id = ?')
+    .all(visitId) as { file_path: string }[];
+
+  try {
+    const deleteTx = db.transaction(() => {
+      db.prepare('DELETE FROM visit_photos WHERE visit_id = ?').run(visitId);
+      db.prepare('DELETE FROM visits WHERE id = ?').run(visitId);
+      db.prepare(
+        'UPDATE patients SET consultas_completadas = MAX(0, COALESCE(consultas_completadas, 0) - 1) WHERE id = ?'
+      ).run(existing.patient_id);
+    });
+    deleteTx();
+
+    for (const p of photos) {
+      safeUnlinkUpload(p.file_path);
+    }
+
+    const updatedCounts = db
+      .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
+      .get(existing.patient_id) as { consultas_completadas: number };
+
+    res.json({
+      ok: true,
+      consultas_completadas: updatedCounts.consultas_completadas,
+    });
+  } catch (err) {
+    console.error('[visits] Failed to delete visit:', err);
+    res.status(409).json({
+      error: 'No se puede eliminar esta consulta porque está vinculada a un cobro o ticket.',
+    });
+  }
+});
+
+/**
+ * POST /api/visits/:visitId/photos
+ * Saves a clinical photo (antes / despues / seguimiento) from a base64 data URL.
+ */
+router.post('/visits/:visitId/photos', (req, res) => {
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const visit = db.prepare('SELECT id, patient_id FROM visits WHERE id = ?').get(visitId) as
+    | { id: number; patient_id: number }
+    | undefined;
+  if (!visit) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const momento = body.momento as PhotoMoment;
+  if (!VALID_PHOTO_MOMENTS.has(momento)) {
+    res.status(400).json({
+      error: 'El momento de la foto debe ser "antes", "despues" o "seguimiento".',
+    });
+    return;
+  }
+
+  const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) {
+    res.status(400).json({
+      error: 'Formato de imagen no válido. Usa imágenes JPG, PNG o WebP.',
+    });
+    return;
+  }
+
+  const mimeType = match[1].toLowerCase();
+  const ext = MIME_TO_EXT[mimeType] ?? '.jpg';
+  const buffer = Buffer.from(match[2], 'base64');
+
+  if (buffer.length === 0) {
+    res.status(400).json({ error: 'La imagen seleccionada está vacía.' });
+    return;
+  }
+  if (buffer.length > MAX_PHOTO_BYTES) {
+    res.status(413).json({
+      error: 'La imagen excede el límite máximo de 12 MB.',
+    });
+    return;
+  }
+
+  const filename = `${momento}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+  const relativePath = path.posix.join(
+    'patients',
+    String(visit.patient_id),
+    'visits',
+    String(visit.id),
+    filename
+  );
+  const fullPath = resolveUploadPathSafe(relativePath);
+  if (!fullPath) {
+    res.status(400).json({ error: 'Ruta de almacenamiento inválida.' });
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, buffer);
+
+  const nota = toNullableText(body.nota);
+  const info = db
+    .prepare(
+      `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(visit.id, visit.patient_id, momento, relativePath, nota);
+
+  const photo = db
+    .prepare('SELECT * FROM visit_photos WHERE id = ?')
+    .get(info.lastInsertRowid) as VisitPhotoRecord;
+
+  res.status(201).json({ photo });
+});
+
+/**
+ * GET /api/visits/photos/:photoId/file
+ * Streams a clinical photo safely from userData/uploads.
+ */
+router.get('/visits/photos/:photoId/file', (req, res) => {
+  const photoId = Number(req.params.photoId);
+  if (!Number.isInteger(photoId) || photoId <= 0) {
+    res.status(400).json({ error: 'El identificador de la fotografía no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const photo = db.prepare('SELECT * FROM visit_photos WHERE id = ?').get(photoId) as
+    | VisitPhotoRecord
+    | undefined;
+  if (!photo) {
+    res.status(404).json({ error: 'No se encontró la fotografía solicitada.' });
+    return;
+  }
+
+  const fullPath = resolveUploadPathSafe(photo.file_path);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'El archivo de la fotografía no se encuentra en el disco.' });
+    return;
+  }
+
+  const ext = path.extname(fullPath).toLowerCase();
+  res.setHeader('Content-Type', EXT_TO_MIME[ext] ?? 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  fs.createReadStream(fullPath).pipe(res);
+});
+
+/**
+ * DELETE /api/visits/photos/:photoId
+ * Deletes a clinical photo record and its file on disk.
+ */
+router.delete('/visits/photos/:photoId', (req, res) => {
+  const photoId = Number(req.params.photoId);
+  if (!Number.isInteger(photoId) || photoId <= 0) {
+    res.status(400).json({ error: 'El identificador de la fotografía no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const photo = db.prepare('SELECT * FROM visit_photos WHERE id = ?').get(photoId) as
+    | VisitPhotoRecord
+    | undefined;
+  if (!photo) {
+    res.status(404).json({ error: 'No se encontró la fotografía solicitada.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM visit_photos WHERE id = ?').run(photoId);
+  safeUnlinkUpload(photo.file_path);
+  res.json({ ok: true });
+});
+
+export default router;

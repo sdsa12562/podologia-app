@@ -1,0 +1,1574 @@
+import {
+  Award,
+  Banknote,
+  Calculator,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  Eye,
+  Minus,
+  Plus,
+  Printer,
+  Receipt,
+  Search,
+  ShoppingBag,
+  Star,
+  Stethoscope,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import type {
+  CashRegisterReport,
+  DebtPayment,
+  Expense,
+  InventoryItem,
+  Patient,
+  PaymentMethod,
+  ServiceCatalogItem,
+  SimplePaymentMethod,
+  Ticket,
+  TicketItemType,
+  User,
+} from '../types';
+
+type BillingTab = 'pos' | 'cash' | 'debts' | 'services';
+
+const EXPENSE_CATEGORIES = [
+  'Insumos clínicos',
+  'Renta y servicios',
+  'Mantenimiento y esterilización',
+  'Sueldos y comisiones',
+  'Publicidad / Confirmafy',
+  'Otros gastos',
+];
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function getLocalDateOffsetIso(offsetDays: number): string {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + offsetDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function getMonthStartIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
+function formatMxn(amount: number): string {
+  return new Intl.NumberFormat('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    minimumFractionDigits: 2,
+  }).format(amount);
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+interface CartLine {
+  key: string;
+  item_tipo: TicketItemType;
+  reference_id: number | null;
+  descripcion: string;
+  cantidad: number;
+  precio_unitario: number;
+  maxStock?: number;
+}
+
+interface TicketPdfModalProps {
+  ticket: Ticket;
+  onClose: () => void;
+}
+
+function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let url: string | null = null;
+    apiClient
+      .fetchTicketPdfBlob(ticket.id)
+      .then((blob) => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setPdfUrl(url);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [ticket.id]);
+
+  function handleDownload() {
+    if (!pdfUrl) return;
+    const a = document.createElement('a');
+    a.href = pdfUrl;
+    a.download = `${ticket.folio}.pdf`;
+    a.click();
+  }
+
+  function handlePrint() {
+    iframeRef.current?.contentWindow?.focus();
+    iframeRef.current?.contentWindow?.print();
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900">
+              Comprobante {ticket.folio}
+            </h3>
+            <p className="text-xs text-slate-500">
+              {ticket.patient_apellidos}, {ticket.patient_nombres} • Total: {formatMxn(ticket.total)}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {pdfUrl && (
+              <>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>Imprimir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Descargar PDF</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 bg-slate-100">
+          {loading ? (
+            <div className="flex h-full items-center justify-center text-sm font-semibold text-slate-500">
+              Cargando comprobante PDF...
+            </div>
+          ) : pdfUrl ? (
+            <iframe
+              ref={iframeRef}
+              src={pdfUrl}
+              title={ticket.folio}
+              className="h-full w-full border-0"
+            />
+          ) : (
+            <div className="p-6 text-center text-sm font-semibold text-red-700">
+              No se pudo cargar el comprobante.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface BillingPageProps {
+  currentUser: User;
+  onOpenPatient: (patientId: number) => void;
+}
+
+export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
+  const [activeTab, setActiveTab] = useState<BillingTab>('pos');
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Catalogs
+  const [services, setServices] = useState<ServiceCatalogItem[]>([]);
+  const [products, setProducts] = useState<InventoryItem[]>([]);
+
+  // POS state
+  const [patientQuery, setPatientQuery] = useState('');
+  const [patientResults, setPatientResults] = useState<Patient[]>([]);
+  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [useLoyaltyReward, setUseLoyaltyReward] = useState(false);
+  const [descuentoInput, setDescuentoInput] = useState('0');
+  const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
+  const [montoPagadoInput, setMontoPagadoInput] = useState('');
+  const [mixEfectivo, setMixEfectivo] = useState('0');
+  const [mixTarjeta, setMixTarjeta] = useState('0');
+  const [mixTransferencia, setMixTransferencia] = useState('0');
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
+
+  // Cash register & expenses state
+  const [fromDate, setFromDate] = useState(getLocalTodayIso());
+  const [toDate, setToDate] = useState(getLocalTodayIso());
+  const [cashReport, setCashReport] = useState<CashRegisterReport | null>(null);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [loadingCash, setLoadingCash] = useState(false);
+
+  // New expense form
+  const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
+  const [expDesc, setExpDesc] = useState('');
+  const [expAmount, setExpAmount] = useState('');
+  const [expMethod, setExpMethod] = useState<SimplePaymentMethod>('efectivo');
+  const [savingExpense, setSavingExpense] = useState(false);
+
+  // Debts & payments state
+  const [debtPatients, setDebtPatients] = useState<Patient[]>([]);
+  const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
+  const [payingPatient, setPayingPatient] = useState<Patient | null>(null);
+  const [abonoMonto, setAbonoMonto] = useState('');
+  const [abonoMetodo, setAbonoMetodo] = useState<SimplePaymentMethod>('efectivo');
+  const [abonoNota, setAbonoNota] = useState('');
+  const [savingAbono, setSavingAbono] = useState(false);
+
+  // Service catalog admin
+  const [newSvcName, setNewSvcName] = useState('');
+  const [newSvcPrice, setNewSvcPrice] = useState('');
+  const [savingSvc, setSavingSvc] = useState(false);
+
+  const loadCatalogs = useCallback(async () => {
+    try {
+      const [svcs, inv] = await Promise.all([
+        apiClient.listServices(true),
+        apiClient.listInventory({ tipo: 'producto_venta' }),
+      ]);
+      setServices(svcs);
+      setProducts(inv.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar servicios y productos.');
+    }
+  }, []);
+
+  const loadCashData = useCallback(async () => {
+    setLoadingCash(true);
+    setError(null);
+    try {
+      const [report, tks, exps] = await Promise.all([
+        apiClient.getCashRegisterReport(fromDate, toDate),
+        apiClient.listTickets({ from: fromDate, to: toDate }),
+        apiClient.listExpenses({ from: fromDate, to: toDate }),
+      ]);
+      setCashReport(report);
+      setTickets(tks);
+      setExpenses(exps);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cargar el corte de caja.');
+    } finally {
+      setLoadingCash(false);
+    }
+  }, [fromDate, toDate]);
+
+  const loadDebtsData = useCallback(async () => {
+    setError(null);
+    try {
+      const [patientsRes, paymentsRes] = await Promise.all([
+        apiClient.listPatients({ filter: 'debt' }),
+        apiClient.listDebtPayments(),
+      ]);
+      setDebtPatients(patientsRes.patients);
+      setDebtPayments(paymentsRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar los adeudos.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCatalogs();
+  }, [loadCatalogs]);
+
+  useEffect(() => {
+    if (activeTab === 'cash') {
+      void loadCashData();
+    } else if (activeTab === 'debts') {
+      void loadDebtsData();
+    }
+  }, [activeTab, loadCashData, loadDebtsData]);
+
+  // Live patient search for POS
+  useEffect(() => {
+    if (selectedPatient) {
+      setPatientResults([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      apiClient
+        .listPatients({ q: patientQuery.trim() || undefined })
+        .then((res) => {
+          if (active) setPatientResults(res.patients.slice(0, 8));
+        })
+        .catch(() => {
+          if (active) setPatientResults([]);
+        });
+    }, 150);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [patientQuery, selectedPatient]);
+
+  // Cart totals
+  const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
+  const descuento = round2(Math.min(subtotal, Math.max(0, Number(descuentoInput) || 0)));
+  const total = round2(Math.max(0, subtotal - descuento));
+  const montoPagado =
+    montoPagadoInput.trim() === ''
+      ? total
+      : round2(Math.min(total, Math.max(0, Number(montoPagadoInput) || 0)));
+  const saldoGenerado = round2(Math.max(0, total - montoPagado));
+
+  function addServiceToCart(svc: ServiceCatalogItem) {
+    // Apply VIP frozen price if patient is VIP and has a configured frozen price
+    const useVipPrice =
+      selectedPatient?.es_vip === 1 &&
+      selectedPatient.precio_congelado_vip !== null &&
+      selectedPatient.precio_congelado_vip >= 0;
+    const unitPrice = useVipPrice ? selectedPatient!.precio_congelado_vip! : svc.precio_base;
+    const key = `svc-${svc.id}`;
+
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        return prev.map((l) => (l.key === key ? { ...l, cantidad: l.cantidad + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          item_tipo: 'servicio',
+          reference_id: svc.id,
+          descripcion: useVipPrice ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
+          cantidad: 1,
+          precio_unitario: unitPrice,
+        },
+      ];
+    });
+  }
+
+  function addProductToCart(prod: InventoryItem) {
+    if (prod.stock_actual <= 0) return;
+    const key = `prod-${prod.id}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        if (existing.cantidad >= prod.stock_actual) return prev;
+        return prev.map((l) => (l.key === key ? { ...l, cantidad: l.cantidad + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          item_tipo: 'producto',
+          reference_id: prod.id,
+          descripcion: prod.nombre,
+          cantidad: 1,
+          precio_unitario: prod.precio_venta,
+          maxStock: prod.stock_actual,
+        },
+      ];
+    });
+  }
+
+  function updateCartQty(key: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((line) => {
+          if (line.key !== key) return line;
+          const nextQty = line.cantidad + delta;
+          if (line.maxStock !== undefined && nextQty > line.maxStock) return line;
+          return { ...line, cantidad: nextQty };
+        })
+        .filter((l) => l.cantidad > 0)
+    );
+  }
+
+  function handleToggleLoyalty(checked: boolean) {
+    setUseLoyaltyReward(checked);
+    if (checked) {
+      const serviceLines = cart.filter((l) => l.item_tipo === 'servicio');
+      if (serviceLines.length > 0) {
+        const bestServicePrice = Math.max(...serviceLines.map((s) => s.precio_unitario));
+        setDescuentoInput(String(bestServicePrice));
+      }
+    } else {
+      setDescuentoInput('0');
+    }
+  }
+
+  async function handleEmitTicket(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+
+    if (!selectedPatient) {
+      setError('Selecciona un paciente antes de cobrar.');
+      return;
+    }
+    if (cart.length === 0) {
+      setError('Agrega al menos un servicio o producto al cobro.');
+      return;
+    }
+
+    setSubmittingTicket(true);
+    try {
+      const { ticket, patient } = await apiClient.createTicket({
+        patient_id: selectedPatient.id,
+        fecha: getLocalTodayIso(),
+        items: cart.map((l) => ({
+          item_tipo: l.item_tipo,
+          reference_id: l.reference_id,
+          descripcion: l.descripcion,
+          cantidad: l.cantidad,
+          precio_unitario: l.precio_unitario,
+        })),
+        descuento,
+        uso_recompensa_lealtad: useLoyaltyReward,
+        monto_pagado: montoPagado,
+        metodo_pago: metodoPago,
+        desglose_pago:
+          metodoPago === 'mixto'
+            ? {
+                efectivo: round2(Number(mixEfectivo) || 0),
+                tarjeta: round2(Number(mixTarjeta) || 0),
+                transferencia: round2(Number(mixTransferencia) || 0),
+              }
+            : undefined,
+      });
+
+      setSelectedPatient(patient);
+      setCart([]);
+      setUseLoyaltyReward(false);
+      setDescuentoInput('0');
+      setMontoPagadoInput('');
+      setMixEfectivo('0');
+      setMixTarjeta('0');
+      setMixTransferencia('0');
+      setViewingTicket(ticket);
+      setNotice(`Cobro ${ticket.folio} registrado por ${formatMxn(ticket.monto_pagado)}.`);
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar el cobro.');
+    } finally {
+      setSubmittingTicket(false);
+    }
+  }
+
+  async function handleCreateExpense(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setSavingExpense(true);
+    try {
+      await apiClient.createExpense({
+        fecha: getLocalTodayIso(),
+        categoria: expCategory,
+        descripcion: expDesc.trim(),
+        monto: Number(expAmount),
+        metodo_pago: expMethod,
+      });
+      setExpDesc('');
+      setExpAmount('');
+      await loadCashData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar el gasto.');
+    } finally {
+      setSavingExpense(false);
+    }
+  }
+
+  async function handleDeleteExpense(id: number) {
+    setError(null);
+    try {
+      await apiClient.deleteExpense(id);
+      await loadCashData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo eliminar el gasto.');
+    }
+  }
+
+  async function handleRecordAbono(event: React.FormEvent) {
+    event.preventDefault();
+    if (!payingPatient) return;
+    setSavingAbono(true);
+    setError(null);
+    try {
+      await apiClient.recordDebtPayment({
+        patient_id: payingPatient.id,
+        fecha: getLocalTodayIso(),
+        monto: Number(abonoMonto),
+        metodo_pago: abonoMetodo,
+        nota: abonoNota.trim() || undefined,
+      });
+      setPayingPatient(null);
+      setAbonoMonto('');
+      setAbonoNota('');
+      setNotice('Abono registrado correctamente.');
+      await loadDebtsData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
+    } finally {
+      setSavingAbono(false);
+    }
+  }
+
+  async function handleCreateService(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setSavingSvc(true);
+    try {
+      await apiClient.createService({
+        nombre: newSvcName.trim(),
+        precio_base: Number(newSvcPrice),
+      });
+      setNewSvcName('');
+      setNewSvcPrice('');
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo crear el servicio.');
+    } finally {
+      setSavingSvc(false);
+    }
+  }
+
+  async function handleToggleServiceActive(svc: ServiceCatalogItem) {
+    setError(null);
+    try {
+      await apiClient.updateService(svc.id, { activo: svc.activo !== 1 });
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el servicio.');
+    }
+  }
+
+  const activeServices = services.filter((s) => s.activo === 1);
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
+      {/* Header */}
+      <header>
+        <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+          Fase 5 • Punto de Venta y Finanzas
+        </p>
+        <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          Cobros y caja
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Cobro de consultas y productos con lealtad 6+1, tarifas VIP, pagos mixtos, abonos de
+          adeudos, gastos y corte de caja.
+        </p>
+      </header>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        {(
+          [
+            { key: 'pos', label: 'Cobrar (POS)', icon: CreditCard },
+            { key: 'cash', label: 'Corte de caja y gastos', icon: Calculator },
+            { key: 'debts', label: 'Adeudos y abonos', icon: Wallet },
+            { key: 'services', label: 'Catálogo de servicios', icon: Receipt },
+          ] as { key: BillingTab; label: string; icon: typeof CreditCard }[]
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-sm font-bold transition ${
+                active
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+        >
+          {error}
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
+          {notice}
+        </div>
+      )}
+
+      {/* TAB 1: POINT OF SALE */}
+      {activeTab === 'pos' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left Column: Patient & Catalog */}
+          <div className="space-y-5 lg:col-span-7">
+            {/* Patient Selector */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h3 className="mb-3 text-sm font-extrabold uppercase tracking-wider text-slate-500">
+                1. Selecciona el paciente
+              </h3>
+
+              {selectedPatient ? (
+                <div className="space-y-3 rounded-2xl border border-emerald-300 bg-emerald-50/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-base font-extrabold text-slate-900">
+                        {selectedPatient.apellidos}, {selectedPatient.nombres}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Expediente #{selectedPatient.id} • Lealtad 6+1:{' '}
+                        <strong>{selectedPatient.contador_lealtad}/6</strong>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPatient(null);
+                        setUseLoyaltyReward(false);
+                        setDescuentoInput('0');
+                      }}
+                      className="min-h-[36px] rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      Cambiar paciente
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {selectedPatient.es_vip === 1 && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-teal-100 px-2.5 py-1 text-xs font-bold text-teal-900">
+                        <Star className="h-3.5 w-3.5" />
+                        VIP
+                        {selectedPatient.precio_congelado_vip !== null
+                          ? ` (${formatMxn(selectedPatient.precio_congelado_vip)})`
+                          : ''}
+                      </span>
+                    )}
+                    {selectedPatient.recompensa_disponible === 1 && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-bold text-white">
+                        <Award className="h-3.5 w-3.5" />
+                        ¡7mo servicio gratis disponible!
+                      </span>
+                    )}
+                    {selectedPatient.saldo_pendiente > 0 && (
+                      <span className="rounded-lg bg-red-100 px-2.5 py-1 text-xs font-bold text-red-800">
+                        Adeudo previo: {formatMxn(selectedPatient.saldo_pendiente)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={patientQuery}
+                      onChange={(e) => setPatientQuery(e.target.value)}
+                      placeholder="Buscar paciente por apellido, nombre o teléfono..."
+                      className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  {patientResults.length > 0 && (
+                    <div className="max-h-48 space-y-1 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-1.5">
+                      {patientResults.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSelectedPatient(p)}
+                          className="flex w-full items-center justify-between rounded-xl bg-white px-3 py-2 text-left text-xs hover:bg-emerald-50"
+                        >
+                          <span className="font-bold text-slate-900">
+                            {p.apellidos}, <span className="font-medium">{p.nombres}</span>
+                          </span>
+                          <span className="text-slate-500">
+                            {p.es_vip === 1 ? 'VIP • ' : ''}
+                            {p.recompensa_disponible === 1 ? '6+1 LISTO' : `${p.contador_lealtad}/6`}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Clinical Services Picker */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
+                <Stethoscope className="h-4 w-4 text-emerald-700" />
+                <span>2. Servicios clínicos</span>
+              </h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {activeServices.map((svc) => (
+                  <button
+                    key={svc.id}
+                    type="button"
+                    onClick={() => addServiceToCart(svc)}
+                    className="flex min-h-[54px] items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition hover:border-emerald-400 hover:bg-emerald-50"
+                  >
+                    <span className="text-xs font-bold text-slate-900">{svc.nombre}</span>
+                    <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-emerald-800 shadow-sm">
+                      {formatMxn(
+                        selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null
+                          ? selectedPatient.precio_congelado_vip
+                          : svc.precio_base
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Retail Products Picker */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
+                <ShoppingBag className="h-4 w-4 text-teal-700" />
+                <span>3. Productos de venta (descuenta stock automáticamente)</span>
+              </h3>
+              {products.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Agrega productos de venta en el módulo <strong>Inventario</strong> para venderlos
+                  aquí.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {products.map((prod) => (
+                    <button
+                      key={prod.id}
+                      type="button"
+                      disabled={prod.stock_actual <= 0}
+                      onClick={() => addProductToCart(prod)}
+                      className="flex min-h-[54px] items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition hover:border-teal-400 hover:bg-teal-50 disabled:opacity-50"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900">{prod.nombre}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Stock: {prod.stock_actual}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-teal-800 shadow-sm">
+                        {formatMxn(prod.precio_venta)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Right Column: Ticket / Checkout */}
+          <div className="lg:col-span-5">
+            <form
+              onSubmit={(e) => void handleEmitTicket(e)}
+              className="sticky top-6 space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"
+            >
+              <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Receipt className="h-5 w-5 text-emerald-700" />
+                <span>Resumen del cobro</span>
+              </h3>
+
+              {cart.length === 0 ? (
+                <p className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                  Toca servicios o productos de la izquierda para armar el ticket.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {cart.map((line) => (
+                    <div
+                      key={line.key}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-bold text-slate-900">
+                          {line.descripcion}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatMxn(line.precio_unitario)} c/u
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(line.key, -1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="w-6 text-center text-xs font-extrabold">
+                          {line.cantidad}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(line.key, 1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <span className="w-20 text-right text-xs font-extrabold text-slate-900">
+                        {formatMxn(line.cantidad * line.precio_unitario)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Loyalty 6+1 Reward Toggle */}
+              {selectedPatient?.recompensa_disponible === 1 && cart.length > 0 && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-emerald-300 bg-emerald-50 p-3">
+                  <input
+                    type="checkbox"
+                    checked={useLoyaltyReward}
+                    onChange={(e) => handleToggleLoyalty(e.target.checked)}
+                    className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
+                  />
+                  <span className="text-xs font-bold text-emerald-900">
+                    Canjear recompensa Lealtad 6+1 (7mo servicio gratis)
+                  </span>
+                </label>
+              )}
+
+              {/* Discount & Payment Method */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-500">
+                    Descuento (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={subtotal}
+                    step="0.01"
+                    value={descuentoInput}
+                    onChange={(e) => setDescuentoInput(e.target.value)}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-500">
+                    Monto recibido (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={total}
+                    step="0.01"
+                    value={montoPagadoInput}
+                    onChange={(e) => setMontoPagadoInput(e.target.value)}
+                    placeholder={total.toFixed(2)}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Payment Method Buttons */}
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-500">
+                  Método de pago
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { key: 'efectivo', label: 'Efectivo' },
+                      { key: 'tarjeta', label: 'Tarjeta' },
+                      { key: 'transferencia', label: 'Transferencia' },
+                      { key: 'mixto', label: 'Mixto' },
+                    ] as { key: PaymentMethod; label: string }[]
+                  ).map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => setMetodoPago(m.key)}
+                      className={`min-h-[40px] rounded-xl border text-xs font-bold transition ${
+                        metodoPago === m.key
+                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {metodoPago === 'mixto' && (
+                <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                        Efectivo
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={mixEfectivo}
+                        onChange={(e) => setMixEfectivo(e.target.value)}
+                        className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                        Tarjeta
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={mixTarjeta}
+                        onChange={(e) => setMixTarjeta(e.target.value)}
+                        className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                        Transf.
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={mixTransferencia}
+                        onChange={(e) => setMixTransferencia(e.target.value)}
+                        className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+                  {(() => {
+                    const assigned = round2(
+                      (Number(mixEfectivo) || 0) +
+                        (Number(mixTarjeta) || 0) +
+                        (Number(mixTransferencia) || 0)
+                    );
+                    const diff = round2(montoPagado - assigned);
+                    return (
+                      <p
+                        className={`text-[11px] font-bold ${
+                          Math.abs(diff) <= 0.05 ? 'text-emerald-700' : 'text-amber-800'
+                        }`}
+                      >
+                        Asignado: {formatMxn(assigned)} de {formatMxn(montoPagado)}
+                        {Math.abs(diff) > 0.05
+                          ? diff > 0
+                            ? ` (faltan ${formatMxn(diff)})`
+                            : ` (excede por ${formatMxn(Math.abs(diff))})`
+                          : ' • Cuadra exacto'}
+                      </p>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Totals */}
+              <div className="space-y-1.5 border-t border-slate-200 pt-3 text-sm">
+                <div className="flex justify-between text-slate-600">
+                  <span>Subtotal</span>
+                  <span className="font-semibold">{formatMxn(subtotal)}</span>
+                </div>
+                {descuento > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Descuento</span>
+                    <span className="font-bold">- {formatMxn(descuento)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-lg font-extrabold text-slate-900">
+                  <span>Total a cobrar</span>
+                  <span>{formatMxn(total)}</span>
+                </div>
+                {saldoGenerado > 0 && (
+                  <div className="flex justify-between rounded-xl bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">
+                    <span>Quedará como saldo pendiente</span>
+                    <span>{formatMxn(saldoGenerado)}</span>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingTicket || !selectedPatient || cart.length === 0}
+                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-5 w-5" />
+                <span>{submittingTicket ? 'Emitiendo comprobante...' : 'Registrar cobro y generar PDF'}</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: CASH REGISTER & EXPENSES */}
+      {activeTab === 'cash' && (
+        <div className="space-y-5">
+          {/* Period Selector */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const t = getLocalTodayIso();
+                  setFromDate(t);
+                  setToDate(t);
+                }}
+                className="min-h-[38px] rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900"
+              >
+                Hoy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate(getLocalDateOffsetIso(-6));
+                  setToDate(getLocalTodayIso());
+                }}
+                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700"
+              >
+                Últimos 7 días
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate(getMonthStartIso());
+                  setToDate(getLocalTodayIso());
+                }}
+                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700"
+              >
+                Este mes
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="min-h-[38px] rounded-xl border border-slate-300 px-3 text-xs font-bold"
+              />
+              <span className="text-xs font-bold text-slate-400">a</span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="min-h-[38px] rounded-xl border border-slate-300 px-3 text-xs font-bold"
+              />
+            </div>
+          </div>
+
+          {loadingCash || !cashReport ? (
+            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm font-semibold text-slate-500">
+              Calculando corte de caja...
+            </div>
+          ) : (
+            <>
+              {/* Financial KPIs */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                    <TrendingUp className="h-4 w-4" />
+                    Ingresos cobrados
+                  </p>
+                  <p className="mt-1 text-2xl font-extrabold text-emerald-900">
+                    {formatMxn(cashReport.ingresos_totales.total)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-emerald-800">
+                    {cashReport.tickets_count} cobro(s) • {cashReport.debt_payments_count} abono(s)
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-red-200 bg-red-50 p-4">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-red-700">
+                    <TrendingDown className="h-4 w-4" />
+                    Gastos del periodo
+                  </p>
+                  <p className="mt-1 text-2xl font-extrabold text-red-800">
+                    {formatMxn(cashReport.gastos.total)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-red-700">
+                    {cashReport.expenses_count} gasto(s) registrado(s)
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
+                    <Banknote className="h-4 w-4 text-emerald-700" />
+                    Balance neto
+                  </p>
+                  <p
+                    className={`mt-1 text-2xl font-extrabold ${
+                      cashReport.balance_neto.total >= 0 ? 'text-slate-900' : 'text-red-700'
+                    }`}
+                  >
+                    {formatMxn(cashReport.balance_neto.total)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Efectivo neto: {formatMxn(cashReport.balance_neto.efectivo)}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                  <p className="text-xs font-bold text-amber-900">Cartera por cobrar</p>
+                  <p className="mt-1 text-2xl font-extrabold text-amber-950">
+                    {formatMxn(cashReport.adeudos_pendientes_totales)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-amber-800">
+                    Nuevo en periodo: {formatMxn(cashReport.ingresos_tickets.saldo_generado)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Payment Method Breakdown */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-bold uppercase text-slate-400">Efectivo</p>
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">
+                    Ingresos: {formatMxn(cashReport.ingresos_totales.efectivo)}
+                  </p>
+                  <p className="text-xs text-red-700">
+                    Gastos: -{formatMxn(cashReport.gastos.efectivo)}
+                  </p>
+                  <p className="mt-1 text-xs font-extrabold text-emerald-800">
+                    En caja: {formatMxn(cashReport.balance_neto.efectivo)}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-bold uppercase text-slate-400">Tarjeta</p>
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">
+                    Ingresos: {formatMxn(cashReport.ingresos_totales.tarjeta)}
+                  </p>
+                  <p className="text-xs text-red-700">
+                    Gastos: -{formatMxn(cashReport.gastos.tarjeta)}
+                  </p>
+                  <p className="mt-1 text-xs font-extrabold text-emerald-800">
+                    Neto: {formatMxn(cashReport.balance_neto.tarjeta)}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-bold uppercase text-slate-400">Transferencia</p>
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">
+                    Ingresos: {formatMxn(cashReport.ingresos_totales.transferencia)}
+                  </p>
+                  <p className="text-xs text-red-700">
+                    Gastos: -{formatMxn(cashReport.gastos.transferencia)}
+                  </p>
+                  <p className="mt-1 text-xs font-extrabold text-emerald-800">
+                    Neto: {formatMxn(cashReport.balance_neto.transferencia)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Quick Expense Form + Recent Expenses & Tickets */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="text-base font-extrabold text-slate-900">Registrar gasto</h3>
+                  <form onSubmit={(e) => void handleCreateExpense(e)} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <select
+                        value={expCategory}
+                        onChange={(e) => setExpCategory(e.target.value)}
+                        className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                      >
+                        {EXPENSE_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={expMethod}
+                        onChange={(e) => setExpMethod(e.target.value as SimplePaymentMethod)}
+                        className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                      >
+                        <option value="efectivo">Efectivo</option>
+                        <option value="tarjeta">Tarjeta</option>
+                        <option value="transferencia">Transferencia</option>
+                      </select>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={expDesc}
+                        onChange={(e) => setExpDesc(e.target.value)}
+                        placeholder="Concepto del gasto (ej. Gasas y guantes)"
+                        className="min-h-[42px] flex-1 rounded-xl border border-slate-300 px-3 text-xs"
+                      />
+                      <input
+                        type="number"
+                        required
+                        min="0.01"
+                        step="0.01"
+                        value={expAmount}
+                        onChange={(e) => setExpAmount(e.target.value)}
+                        placeholder="$0.00"
+                        className="min-h-[42px] w-28 rounded-xl border border-slate-300 px-3 text-xs font-bold"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingExpense}
+                      className="min-h-[42px] w-full rounded-xl bg-slate-900 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {savingExpense ? 'Guardando...' : 'Agregar gasto'}
+                    </button>
+                  </form>
+
+                  <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <p className="text-xs font-bold uppercase text-slate-400">
+                      Gastos del periodo ({expenses.length})
+                    </p>
+                    {expenses.length === 0 ? (
+                      <p className="text-xs text-slate-500">Sin gastos en este rango.</p>
+                    ) : (
+                      expenses.map((exp) => (
+                        <div
+                          key={exp.id}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-slate-900">{exp.descripcion}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {exp.fecha} • {exp.categoria} • {exp.metodo_pago}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-extrabold text-red-700">
+                              -{formatMxn(exp.monto)}
+                            </span>
+                            {currentUser.role === 'podologa' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteExpense(exp.id)}
+                                className="rounded-lg p-1 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </section>
+
+                <section className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Comprobantes emitidos ({tickets.length})
+                  </h3>
+                  {tickets.length === 0 ? (
+                    <p className="text-xs text-slate-500">Sin cobros registrados en este rango.</p>
+                  ) : (
+                    <div className="max-h-[420px] space-y-2 overflow-y-auto">
+                      {tickets.map((tk) => (
+                        <div
+                          key={tk.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-extrabold text-slate-900">
+                              {tk.folio} — {tk.patient_apellidos}, {tk.patient_nombres}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {tk.fecha} • {tk.metodo_pago} • Pagado: {formatMxn(tk.monto_pagado)}
+                              {tk.saldo_generado > 0
+                                ? ` • Saldo: ${formatMxn(tk.saldo_generado)}`
+                                : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setViewingTicket(tk)}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>PDF</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: DEBTS & ABONOS */}
+      {activeTab === 'debts' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-base font-extrabold text-slate-900">
+              Pacientes con saldo pendiente ({debtPatients.length})
+            </h3>
+            {debtPatients.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                ¡Excelente! Ningún paciente tiene adeudos pendientes.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {debtPatients.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50/50 p-3.5"
+                  >
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPatient(p.id)}
+                        className="text-sm font-extrabold text-slate-900 hover:text-emerald-700 hover:underline"
+                      >
+                        {p.apellidos}, {p.nombres}
+                      </button>
+                      <p className="text-xs text-slate-600">{p.telefono || 'Sin teléfono'}</p>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-base font-extrabold text-red-700">
+                        {formatMxn(p.saldo_pendiente)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayingPatient(p);
+                          setAbonoMonto(String(p.saldo_pendiente));
+                          setAbonoMetodo('efectivo');
+                          setAbonoNota('');
+                        }}
+                        className="min-h-[38px] rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+                      >
+                        Registrar abono
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-base font-extrabold text-slate-900">
+              Historial de abonos ({debtPayments.length})
+            </h3>
+            {debtPayments.length === 0 ? (
+              <p className="text-sm text-slate-500">Aún no se han registrado abonos.</p>
+            ) : (
+              <div className="space-y-2">
+                {debtPayments.map((dp) => (
+                  <div
+                    key={dp.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-900">
+                        {dp.patient_apellidos}, {dp.patient_nombres}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {dp.fecha} • {dp.metodo_pago}
+                        {dp.nota ? ` • ${dp.nota}` : ''}
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-emerald-700">
+                      +{formatMxn(dp.monto)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 4: SERVICES CATALOG */}
+      {activeTab === 'services' && (
+        <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">Catálogo de servicios</h3>
+              <p className="text-xs text-slate-500">
+                Precios base usados en el punto de venta (solo la podóloga puede modificarlos).
+              </p>
+            </div>
+          </div>
+
+          {currentUser.role === 'podologa' && (
+            <form onSubmit={(e) => void handleCreateService(e)} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                required
+                value={newSvcName}
+                onChange={(e) => setNewSvcName(e.target.value)}
+                placeholder="Nuevo servicio (ej. Reflexología podal)"
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3.5 text-sm"
+              />
+              <input
+                type="number"
+                required
+                min="0"
+                step="0.01"
+                value={newSvcPrice}
+                onChange={(e) => setNewSvcPrice(e.target.value)}
+                placeholder="Precio MXN"
+                className="min-h-[44px] w-36 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+              />
+              <button
+                type="submit"
+                disabled={savingSvc}
+                className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
+              >
+                Agregar servicio
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-2">
+            {services.map((svc) => (
+              <div
+                key={svc.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3"
+              >
+                <div>
+                  <p className="text-sm font-extrabold text-slate-900">{svc.nombre}</p>
+                  <p className="text-xs text-slate-500">
+                    Estado: {svc.activo === 1 ? 'Activo' : 'Inactivo'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-base font-extrabold text-emerald-800">
+                    {formatMxn(svc.precio_base)}
+                  </span>
+                  {currentUser.role === 'podologa' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleServiceActive(svc)}
+                      className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      {svc.activo === 1 ? 'Desactivar' : 'Activar'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Abono Modal */}
+      {payingPatient && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">Registrar abono a saldo</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              {payingPatient.apellidos}, {payingPatient.nombres} • Saldo pendiente:{' '}
+              <strong className="text-red-700">{formatMxn(payingPatient.saldo_pendiente)}</strong>
+            </p>
+            <form onSubmit={(e) => void handleRecordAbono(e)} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Monto del abono (MXN)
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  max={payingPatient.saldo_pendiente}
+                  step="0.01"
+                  value={abonoMonto}
+                  onChange={(e) => setAbonoMonto(e.target.value)}
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3 text-base font-extrabold"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Método de pago
+                </label>
+                <select
+                  value={abonoMetodo}
+                  onChange={(e) => setAbonoMetodo(e.target.value as SimplePaymentMethod)}
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
+                >
+                  <option value="efectivo">Efectivo</option>
+                  <option value="tarjeta">Tarjeta</option>
+                  <option value="transferencia">Transferencia</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Nota (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={abonoNota}
+                  onChange={(e) => setAbonoNota(e.target.value)}
+                  placeholder="Ej. Liquidó adeudo de consulta anterior"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={savingAbono}
+                  onClick={() => setPayingPatient(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAbono}
+                  className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
+                >
+                  {savingAbono ? 'Guardando...' : 'Guardar abono'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Ticket PDF Preview Modal */}
+      {viewingTicket && (
+        <TicketPdfModal ticket={viewingTicket} onClose={() => setViewingTicket(null)} />
+      )}
+    </div>
+  );
+}

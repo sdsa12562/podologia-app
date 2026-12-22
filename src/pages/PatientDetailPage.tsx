@@ -1,28 +1,62 @@
 import {
+  AlertCircle,
   ArrowLeft,
   Award,
   CalendarDays,
+  CalendarPlus,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Edit3,
+  Eye,
+  FileCheck2,
+  FileText,
   Phone,
+  Plus,
   RefreshCw,
+  ScanLine,
   Star,
+  Stethoscope,
   Trash2,
   User,
   Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
+import { AppointmentFormModal } from '../components/AppointmentFormModal';
+import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
 import { MedicalAlertBanner } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
-import type { Patient, PatientPayload, User as AuthUser } from '../types';
+import { PodogramaEditor } from '../components/PodogramaEditor';
+import { VisitFormModal } from '../components/VisitFormModal';
+import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
+import type {
+  AppointmentPayload,
+  Patient,
+  PatientDocument,
+  PatientPayload,
+  User as AuthUser,
+  Visit,
+  VisitPayload,
+  VisitPhoto,
+} from '../types';
 
 interface PatientDetailPageProps {
   patientId: number;
   currentUser: AuthUser;
+  initialAppointmentId?: number | null;
+  onConsumedInitialAppointment?: () => void;
+  onScanDocument?: (patient: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono?: string | null;
+  }) => void;
   onBack: () => void;
   onDeleted: () => void;
 }
+
+type DetailTab = 'visits' | 'documents' | 'profile';
 
 function formatMxn(amount: number): string {
   return new Intl.NumberFormat('es-MX', {
@@ -32,7 +66,10 @@ function formatMxn(amount: number): string {
   }).format(amount);
 }
 
-function formatDateEs(isoDate: string): string {
+function formatDateEs(isoDate: string | null): string {
+  if (!isoDate) {
+    return 'Sin fecha';
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
     return isoDate;
   }
@@ -65,24 +102,61 @@ function InfoField({ label, value }: { label: string; value?: string | number | 
 export function PatientDetailPage({
   patientId,
   currentUser,
+  initialAppointmentId,
+  onConsumedInitialAppointment,
+  onScanDocument,
   onBack,
   onDeleted,
 }: PatientDetailPageProps) {
   const [patient, setPatient] = useState<Patient | null>(null);
+  const [visits, setVisits] = useState<Visit[]>([]);
+  const [documents, setDocuments] = useState<PatientDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<DetailTab>('visits');
+  const [expandedVisitIds, setExpandedVisitIds] = useState<Set<number>>(new Set());
+
   const [editSection, setEditSection] = useState<'personal' | 'alerts' | 'family' | 'tracking' | null>(
     null
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const loadPatient = useCallback(async () => {
+  // Phase 2 modals
+  const [visitModalOpen, setVisitModalOpen] = useState(false);
+  const [editingVisit, setEditingVisit] = useState<Visit | null>(null);
+  const [confirmDeleteVisit, setConfirmDeleteVisit] = useState<Visit | null>(null);
+  const [deletingVisit, setDeletingVisit] = useState(false);
+
+  const [consentModalOpen, setConsentModalOpen] = useState(false);
+  const [viewingDocument, setViewingDocument] = useState<PatientDocument | null>(null);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<PatientDocument | null>(null);
+  const [deletingDoc, setDeletingDoc] = useState(false);
+
+  // Phase 3 quick scheduling from patient profile
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [linkedAppointmentId, setLinkedAppointmentId] = useState<number | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiClient.getPatient(patientId);
-      setPatient(data);
+      const [patientData, visitsData, docsData] = await Promise.all([
+        apiClient.getPatient(patientId),
+        apiClient.listVisits(patientId),
+        apiClient.listDocuments(patientId),
+      ]);
+      setPatient(patientData);
+      setVisits(visitsData);
+      setDocuments(docsData);
+      // Expand the most recent visit by default for quick clinical review
+      if (visitsData.length > 0) {
+        setExpandedVisitIds(new Set([visitsData[0].id]));
+      } else {
+        setExpandedVisitIds(new Set());
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo cargar el expediente del paciente.');
     } finally {
@@ -91,10 +165,31 @@ export function PatientDetailPage({
   }, [patientId]);
 
   useEffect(() => {
-    void loadPatient();
-  }, [loadPatient]);
+    void loadAll();
+  }, [loadAll]);
 
-  async function handleUpdate(payload: PatientPayload) {
+  useEffect(() => {
+    if (initialAppointmentId && !loading && patient) {
+      setLinkedAppointmentId(initialAppointmentId);
+      setEditingVisit(null);
+      setVisitModalOpen(true);
+      onConsumedInitialAppointment?.();
+    }
+  }, [initialAppointmentId, loading, patient, onConsumedInitialAppointment]);
+
+  function toggleVisitExpanded(visitId: number) {
+    setExpandedVisitIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(visitId)) {
+        next.delete(visitId);
+      } else {
+        next.add(visitId);
+      }
+      return next;
+    });
+  }
+
+  async function handleUpdatePatient(payload: PatientPayload) {
     if (!patient) {
       return;
     }
@@ -103,7 +198,7 @@ export function PatientDetailPage({
     setEditSection(null);
   }
 
-  async function handleDelete() {
+  async function handleDeletePatient() {
     if (!patient) {
       return;
     }
@@ -117,6 +212,89 @@ export function PatientDetailPage({
       setConfirmDelete(false);
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleSaveVisit(payload: VisitPayload) {
+    if (!patient) {
+      return;
+    }
+    if (editingVisit) {
+      const updated = await apiClient.updateVisit(editingVisit.id, payload);
+      setVisits((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+      setEditingVisit(null);
+      setVisitModalOpen(false);
+    } else {
+      const { visit, consultas_completadas } = await apiClient.createVisit(patient.id, {
+        ...payload,
+        appointment_id: linkedAppointmentId,
+      });
+      setVisits((prev) => [visit, ...prev]);
+      setPatient((prev) => (prev ? { ...prev, consultas_completadas } : prev));
+      setExpandedVisitIds((prev) => new Set(prev).add(visit.id));
+      setActiveTab('visits');
+      setVisitModalOpen(false);
+      setLinkedAppointmentId(null);
+    }
+  }
+
+  async function handleQuickSchedule(payload: AppointmentPayload) {
+    await apiClient.createAppointment(payload);
+    setScheduleModalOpen(false);
+    setSuccessNotice('Cita agendada correctamente en la agenda de la clínica.');
+    window.setTimeout(() => setSuccessNotice(null), 5000);
+  }
+
+  async function handleConfirmDeleteVisit() {
+    if (!confirmDeleteVisit) {
+      return;
+    }
+    setDeletingVisit(true);
+    setError(null);
+    try {
+      const { consultas_completadas } = await apiClient.deleteVisit(confirmDeleteVisit.id);
+      setVisits((prev) => prev.filter((v) => v.id !== confirmDeleteVisit.id));
+      setPatient((prev) => (prev ? { ...prev, consultas_completadas } : prev));
+      setConfirmDeleteVisit(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo eliminar la consulta clínica.');
+      setConfirmDeleteVisit(null);
+    } finally {
+      setDeletingVisit(false);
+    }
+  }
+
+  function handleVisitPhotosChanged(visitId: number, nextPhotos: VisitPhoto[]) {
+    setVisits((prev) =>
+      prev.map((v) => (v.id === visitId ? { ...v, photos: nextPhotos } : v))
+    );
+  }
+
+  function handleConsentCreated(doc: PatientDocument) {
+    setDocuments((prev) => [doc, ...prev]);
+    setConsentModalOpen(false);
+    setActiveTab('documents');
+    setViewingDocument(doc);
+  }
+
+  async function handleConfirmDeleteDoc() {
+    if (!confirmDeleteDoc) {
+      return;
+    }
+    setDeletingDoc(true);
+    setError(null);
+    try {
+      await apiClient.deleteDocument(confirmDeleteDoc.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== confirmDeleteDoc.id));
+      if (viewingDocument?.id === confirmDeleteDoc.id) {
+        setViewingDocument(null);
+      }
+      setConfirmDeleteDoc(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo eliminar el documento.');
+      setConfirmDeleteDoc(null);
+    } finally {
+      setDeletingDoc(false);
     }
   }
 
@@ -167,11 +345,41 @@ export function PatientDetailPage({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setEditSection('personal')}
+            onClick={() => {
+              setEditingVisit(null);
+              setVisitModalOpen(true);
+            }}
             className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
           >
+            <Plus className="h-4 w-4" />
+            <span>Nueva consulta</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScheduleModalOpen(true)}
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+          >
+            <CalendarPlus className="h-4 w-4" />
+            <span>Agendar cita</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConsentModalOpen(true)}
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2.5 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+          >
+            <FileCheck2 className="h-4 w-4" />
+            <span>Consentimiento PDF</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEditSection('personal')}
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
+          >
             <Edit3 className="h-4 w-4" />
-            <span>Editar expediente</span>
+            <span>Editar</span>
           </button>
 
           {currentUser.role === 'podologa' && (
@@ -196,6 +404,12 @@ export function PatientDetailPage({
         </div>
       )}
 
+      {successNotice && (
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
+          {successNotice}
+        </div>
+      )}
+
       {/* Patient Identity Header */}
       <header className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -204,7 +418,8 @@ export function PatientDetailPage({
               Expediente #{patient.id}
             </p>
             <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-              {patient.apellidos}, <span className="font-semibold text-slate-700">{patient.nombres}</span>
+              {patient.apellidos},{' '}
+              <span className="font-semibold text-slate-700">{patient.nombres}</span>
             </h2>
             <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium">
@@ -301,91 +516,481 @@ export function PatientDetailPage({
         </div>
       </header>
 
-      {/* Personal Information */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-            <User className="h-5 w-5 text-emerald-700" />
-            <span>Datos personales</span>
-          </h3>
-          <button
-            type="button"
-            onClick={() => setEditSection('personal')}
-            className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
-          >
-            Editar
-          </button>
-        </div>
+      {/* Clinical Workspace Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab('visits')}
+          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            activeTab === 'visits'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <ClipboardList className="h-4 w-4" />
+          <span>Consultas clínicas ({visits.length})</span>
+        </button>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <InfoField label="Domicilio" value={patient.domicilio} />
-          <InfoField label="Sexo" value={patient.sexo} />
-          <InfoField label="Edad" value={patient.edad !== null ? `${patient.edad} años` : null} />
-          <InfoField label="Estado civil" value={patient.estado_civil} />
-          <InfoField label="Religión" value={patient.religion} />
-          <InfoField label="Ocupación" value={patient.ocupacion} />
-          <InfoField
-            label="Peso"
-            value={patient.peso_kg !== null ? `${patient.peso_kg} kg` : null}
-          />
-          <InfoField
-            label="Estatura"
-            value={patient.estatura_cm !== null ? `${patient.estatura_cm} cm` : null}
-          />
-          <InfoField label="Número de calzado" value={patient.numero_calzado} />
-        </div>
-      </section>
+        <button
+          type="button"
+          onClick={() => setActiveTab('documents')}
+          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            activeTab === 'documents'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <FileCheck2 className="h-4 w-4" />
+          <span>Consentimientos y PDFs ({documents.length})</span>
+        </button>
 
-      {/* Responsible Family Member */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-            <Users className="h-5 w-5 text-emerald-700" />
-            <span>Familiar o persona responsable</span>
-          </h3>
-          <button
-            type="button"
-            onClick={() => setEditSection('family')}
-            className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
-          >
-            Editar
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('profile')}
+          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            activeTab === 'profile'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <User className="h-4 w-4" />
+          <span>Datos personales y familiar</span>
+        </button>
+      </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <InfoField label="Nombre del responsable" value={patient.responsable_nombre} />
-          <InfoField label="Teléfono del responsable" value={patient.responsable_telefono} />
-          <InfoField label="Parentesco" value={patient.responsable_parentesco} />
-        </div>
-      </section>
+      {/* TAB 1: Clinical Visits Timeline */}
+      {activeTab === 'visits' && (
+        <section className="space-y-4">
+          {visits.length === 0 ? (
+            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+                <Stethoscope className="h-7 w-7" />
+              </div>
+              <h3 className="mt-4 text-lg font-extrabold text-slate-900">
+                Aún no hay consultas registradas
+              </h3>
+              <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+                Registra la primera consulta con podograma interactivo, dictado por voz y fotos
+                clínicas de antes y después.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingVisit(null);
+                  setVisitModalOpen(true);
+                }}
+                className="mt-5 inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Registrar primera consulta</span>
+              </button>
+            </div>
+          ) : (
+            visits.map((visit) => {
+              const expanded = expandedVisitIds.has(visit.id);
+              const hasPodograma =
+                visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
 
-      {/* Clinical History Placeholder for Phase 2 */}
-      <section className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-6">
-        <div className="flex items-start gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
-            <ClipboardList className="h-5 w-5" />
+              return (
+                <article
+                  key={visit.id}
+                  className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+                >
+                  {/* Visit Summary Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+                    <button
+                      type="button"
+                      onClick={() => toggleVisitExpanded(visit.id)}
+                      className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                    >
+                      <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
+                        <Stethoscope className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-base font-extrabold text-slate-900">
+                            {formatDateEs(visit.fecha)}
+                          </span>
+                          {visit.created_by_name && (
+                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                              {visit.created_by_name}
+                            </span>
+                          )}
+                          {visit.podograma.markers.length > 0 && (
+                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                              {visit.podograma.markers.length} marca(s) en podograma
+                            </span>
+                          )}
+                          {visit.photos.length > 0 && (
+                            <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
+                              {visit.photos.length} foto(s)
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-sm font-medium text-slate-600">
+                          {visit.motivo_consulta ||
+                            visit.diagnostico ||
+                            visit.procedimientos.join(', ') ||
+                            'Consulta podológica'}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingVisit(visit);
+                          setVisitModalOpen(true);
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>Editar</span>
+                      </button>
+
+                      {currentUser.role === 'podologa' && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVisit(visit)}
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-bold text-red-700 hover:bg-red-50"
+                          title="Eliminar consulta"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => toggleVisitExpanded(visit.id)}
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                        aria-label={expanded ? 'Contraer consulta' : 'Expandir consulta'}
+                      >
+                        {expanded ? (
+                          <ChevronUp className="h-5 w-5" />
+                        ) : (
+                          <ChevronDown className="h-5 w-5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expanded Clinical Details */}
+                  {expanded && (
+                    <div className="space-y-5 border-t border-slate-100 px-6 py-5">
+                      {visit.procedimientos.length > 0 && (
+                        <div>
+                          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Procedimientos realizados
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {visit.procedimientos.map((proc) => (
+                              <span
+                                key={proc}
+                                className="rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900"
+                              >
+                                {proc}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        {visit.motivo_consulta && (
+                          <InfoField label="Motivo de consulta" value={visit.motivo_consulta} />
+                        )}
+                        {visit.diagnostico && (
+                          <InfoField label="Diagnóstico podológico" value={visit.diagnostico} />
+                        )}
+                        {visit.notas_evolucion && (
+                          <InfoField label="Notas de evolución" value={visit.notas_evolucion} />
+                        )}
+                        {visit.recomendaciones && (
+                          <InfoField label="Recomendaciones en casa" value={visit.recomendaciones} />
+                        )}
+                        {visit.resena_paciente && (
+                          <InfoField
+                            label="Reseña / comentarios del paciente"
+                            value={visit.resena_paciente}
+                          />
+                        )}
+                      </div>
+
+                      {visit.referencia_medica && (
+                        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                          <div>
+                            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                              Referencia médica
+                            </p>
+                            <p className="mt-0.5 font-semibold">{visit.referencia_medica}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      {hasPodograma && (
+                        <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
+                          <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Podograma registrado
+                          </p>
+                          <PodogramaEditor value={visit.podograma} readOnly />
+                        </div>
+                      )}
+
+                      <VisitPhotosPanel
+                        visitId={visit.id}
+                        photos={visit.photos}
+                        onPhotosChanged={(nextPhotos) =>
+                          handleVisitPhotosChanged(visit.id, nextPhotos)
+                        }
+                      />
+                    </div>
+                  )}
+                </article>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: Signed Informed Consents & Documents */}
+      {activeTab === 'documents' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div>
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Consentimientos informados y documentos
+              </h3>
+              <p className="text-xs text-slate-500">
+                Genera consentimientos firmados digitalmente en PDF listos para imprimir o archivar.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onScanDocument && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onScanDocument({
+                      id: patient.id,
+                      apellidos: patient.apellidos,
+                      nombres: patient.nombres,
+                      telefono: patient.telefono,
+                    })
+                  }
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-sm font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  <ScanLine className="h-4 w-4" />
+                  <span>Digitalizar OCR</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setConsentModalOpen(true)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+              >
+                <FileCheck2 className="h-4 w-4" />
+                <span>Nuevo consentimiento firmado</span>
+              </button>
+            </div>
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900">Historial de consultas clínicas</h3>
-            <p className="mt-1 text-sm text-slate-500">
-              Disponible en la Fase 2: registro de consultas con podograma interactivo, dictado por
-              voz, fotos antes y después, y consentimiento informado firmado en PDF.
-            </p>
-          </div>
-        </div>
-      </section>
 
-      {/* Edit Modal */}
+          {documents.length === 0 ? (
+            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
+                <FileText className="h-7 w-7" />
+              </div>
+              <h4 className="mt-4 text-base font-extrabold text-slate-900">
+                Sin documentos firmados todavía
+              </h4>
+              <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+                Crea el consentimiento informado con la firma digital del paciente o familiar y
+                guárdalo automáticamente en formato PDF.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {documents.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-teal-100 text-teal-800">
+                      <FileCheck2 className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-slate-900">{doc.titulo}</p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span>{formatDateEs(doc.fecha_documento)}</span>
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          {doc.tipo === 'consentimiento'
+                            ? 'Consentimiento'
+                            : doc.tipo === 'expediente_antiguo'
+                              ? 'Expediente antiguo'
+                              : doc.tipo === 'estudio'
+                                ? 'Estudio / Lab'
+                                : doc.tipo === 'receta'
+                                  ? 'Receta'
+                                  : 'Documento'}
+                        </span>
+                        {doc.firmado_digitalmente === 1 && (
+                          <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+                            Firmado digitalmente
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewingDocument(doc)}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      <Eye className="h-4 w-4" />
+                      <span>Ver / Imprimir</span>
+                    </button>
+
+                    {currentUser.role === 'podologa' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDoc(doc)}
+                        className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-red-200 bg-white px-3 text-red-700 hover:bg-red-50"
+                        title="Eliminar documento"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: Personal Information & Responsible Family Member */}
+      {activeTab === 'profile' && (
+        <div className="space-y-6">
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                <User className="h-5 w-5 text-emerald-700" />
+                <span>Datos personales</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditSection('personal')}
+                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+              >
+                Editar
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <InfoField label="Domicilio" value={patient.domicilio} />
+              <InfoField label="Sexo" value={patient.sexo} />
+              <InfoField
+                label="Edad"
+                value={patient.edad !== null ? `${patient.edad} años` : null}
+              />
+              <InfoField label="Estado civil" value={patient.estado_civil} />
+              <InfoField label="Religión" value={patient.religion} />
+              <InfoField label="Ocupación" value={patient.ocupacion} />
+              <InfoField
+                label="Peso"
+                value={patient.peso_kg !== null ? `${patient.peso_kg} kg` : null}
+              />
+              <InfoField
+                label="Estatura"
+                value={patient.estatura_cm !== null ? `${patient.estatura_cm} cm` : null}
+              />
+              <InfoField label="Número de calzado" value={patient.numero_calzado} />
+            </div>
+          </section>
+
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                <Users className="h-5 w-5 text-emerald-700" />
+                <span>Familiar o persona responsable</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditSection('family')}
+                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+              >
+                Editar
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <InfoField label="Nombre del responsable" value={patient.responsable_nombre} />
+              <InfoField label="Teléfono del responsable" value={patient.responsable_telefono} />
+              <InfoField label="Parentesco" value={patient.responsable_parentesco} />
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Edit Patient Modal */}
       {editSection && (
         <PatientForm
           initialPatient={patient}
           initialSection={editSection}
-          onSubmit={handleUpdate}
+          onSubmit={handleUpdatePatient}
           onCancel={() => setEditSection(null)}
         />
       )}
 
-      {/* Delete Confirmation Modal */}
+      {/* New / Edit Clinical Visit Modal */}
+      {visitModalOpen && (
+        <VisitFormModal
+          patient={patient}
+          initialVisit={editingVisit}
+          onSubmit={handleSaveVisit}
+          onCancel={() => {
+            setVisitModalOpen(false);
+            setEditingVisit(null);
+          }}
+        />
+      )}
+
+      {/* Quick Schedule Appointment Modal */}
+      {scheduleModalOpen && (
+        <AppointmentFormModal
+          presetPatient={{
+            id: patient.id,
+            apellidos: patient.apellidos,
+            nombres: patient.nombres,
+            telefono: patient.telefono,
+          }}
+          onSubmit={handleQuickSchedule}
+          onCancel={() => setScheduleModalOpen(false)}
+        />
+      )}
+
+      {/* Signed Informed Consent Modal */}
+      {consentModalOpen && (
+        <ConsentModal
+          patient={patient}
+          currentUser={currentUser}
+          onCreated={handleConsentCreated}
+          onCancel={() => setConsentModalOpen(false)}
+        />
+      )}
+
+      {/* PDF Preview Modal */}
+      {viewingDocument && (
+        <PdfViewerModal
+          documentRecord={viewingDocument}
+          onClose={() => setViewingDocument(null)}
+        />
+      )}
+
+      {/* Delete Patient Confirmation Modal */}
       {confirmDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
@@ -393,9 +998,7 @@ export function PatientDetailPage({
           aria-modal="true"
         >
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-extrabold text-slate-900">
-              ¿Eliminar este expediente?
-            </h3>
+            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este expediente?</h3>
             <p className="mt-2 text-sm text-slate-600">
               Se eliminará permanentemente el expediente de{' '}
               <span className="font-bold text-slate-900">
@@ -415,10 +1018,84 @@ export function PatientDetailPage({
               <button
                 type="button"
                 disabled={deleting}
-                onClick={handleDelete}
+                onClick={() => void handleDeletePatient()}
                 className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
               >
                 {deleting ? 'Eliminando...' : 'Sí, eliminar expediente'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Visit Confirmation Modal */}
+      {confirmDeleteVisit && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar esta consulta?</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Se eliminará la consulta del{' '}
+              <span className="font-bold text-slate-900">
+                {formatDateEs(confirmDeleteVisit.fecha)}
+              </span>{' '}
+              junto con su podograma y fotografías asociadas.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={deletingVisit}
+                onClick={() => setConfirmDeleteVisit(null)}
+                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingVisit}
+                onClick={() => void handleConfirmDeleteVisit()}
+                className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+              >
+                {deletingVisit ? 'Eliminando...' : 'Sí, eliminar consulta'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Document Confirmation Modal */}
+      {confirmDeleteDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este documento?</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Se eliminará permanentemente{' '}
+              <span className="font-bold text-slate-900">{confirmDeleteDoc.titulo}</span> del
+              expediente.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={deletingDoc}
+                onClick={() => setConfirmDeleteDoc(null)}
+                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingDoc}
+                onClick={() => void handleConfirmDeleteDoc()}
+                className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+              >
+                {deletingDoc ? 'Eliminando...' : 'Sí, eliminar documento'}
               </button>
             </div>
           </div>

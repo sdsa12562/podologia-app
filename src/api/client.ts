@@ -1,9 +1,37 @@
 import type {
+  AbsencesReportResponse,
+  Appointment,
+  AppointmentPayload,
+  AppointmentsListResponse,
+  AppointmentStatus,
+  CashRegisterReport,
+  ConsentPayload,
+  CreateTicketPayload,
+  DebtPayment,
+  DocumentSearchResult,
+  DocumentType,
+  Expense,
+  InventoryItem,
+  InventoryItemPayload,
+  InventoryItemType,
+  InventoryListResponse,
+  InventoryMovement,
+  InventoryMovementType,
   Patient,
+  PatientDocument,
   PatientFilter,
   PatientPayload,
   PatientsListResponse,
+  PhotoMoment,
+  RecurrentDueResponse,
+  ServiceCatalogItem,
+  SimplePaymentMethod,
+  Ticket,
+  UploadDocumentPayload,
   User,
+  Visit,
+  VisitPayload,
+  VisitPhoto,
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'podologia_auth_token';
@@ -105,6 +133,31 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload as T;
 }
 
+async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
+  const baseUrl = await getApiBaseUrl();
+  const token = getStoredToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, { headers });
+  } catch {
+    throw new ApiError('No se pudo cargar el archivo desde el servidor local.', 0);
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      setStoredToken(null);
+    }
+    throw new ApiError('No se pudo abrir el archivo solicitado.', response.status);
+  }
+
+  return response.blob();
+}
+
 export const apiClient = {
   async getLoginProfiles(): Promise<User[]> {
     const data = await request<{ users: User[] }>('/api/auth/users');
@@ -175,5 +228,358 @@ export const apiClient = {
 
   async deletePatient(id: number): Promise<void> {
     await request(`/api/patients/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Phase 2: Clinical Visits & Photos ---
+  async listVisits(patientId: number): Promise<Visit[]> {
+    const data = await request<{ visits: Visit[] }>(`/api/patients/${patientId}/visits`);
+    return data.visits;
+  },
+
+  async createVisit(
+    patientId: number,
+    payload: VisitPayload
+  ): Promise<{ visit: Visit; consultas_completadas: number }> {
+    return request<{ visit: Visit; consultas_completadas: number }>(
+      `/api/patients/${patientId}/visits`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async updateVisit(visitId: number, payload: VisitPayload): Promise<Visit> {
+    const data = await request<{ visit: Visit }>(`/api/visits/${visitId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.visit;
+  },
+
+  async deleteVisit(visitId: number): Promise<{ consultas_completadas: number }> {
+    return request<{ consultas_completadas: number }>(`/api/visits/${visitId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async uploadVisitPhoto(
+    visitId: number,
+    payload: { momento: PhotoMoment; dataUrl: string; nota?: string }
+  ): Promise<VisitPhoto> {
+    const data = await request<{ photo: VisitPhoto }>(`/api/visits/${visitId}/photos`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.photo;
+  },
+
+  async fetchVisitPhotoBlob(photoId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/visits/photos/${photoId}/file`);
+  },
+
+  async deleteVisitPhoto(photoId: number): Promise<void> {
+    await request(`/api/visits/photos/${photoId}`, { method: 'DELETE' });
+  },
+
+  // --- Phase 2: Informed Consent PDF & Documents ---
+  async listDocuments(patientId: number): Promise<PatientDocument[]> {
+    const data = await request<{ documents: PatientDocument[] }>(
+      `/api/patients/${patientId}/documents`
+    );
+    return data.documents;
+  },
+
+  async createSignedConsent(
+    patientId: number,
+    payload: ConsentPayload
+  ): Promise<{ document: PatientDocument; folio: string }> {
+    return request<{ document: PatientDocument; folio: string }>(
+      `/api/patients/${patientId}/documents/consent`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async fetchDocumentBlob(documentId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/documents/${documentId}/file`);
+  },
+
+  async deleteDocument(documentId: number): Promise<void> {
+    await request(`/api/documents/${documentId}`, { method: 'DELETE' });
+  },
+
+  // --- Phase 3: Agenda, Attendance, Absences & Recurrent Follow-ups ---
+  async listAppointments(params: {
+    date?: string;
+    from?: string;
+    to?: string;
+    estado?: AppointmentStatus | 'all';
+    patient_id?: number;
+    q?: string;
+  } = {}): Promise<AppointmentsListResponse> {
+    const searchParams = new URLSearchParams();
+    if (params.date) searchParams.set('date', params.date);
+    if (params.from) searchParams.set('from', params.from);
+    if (params.to) searchParams.set('to', params.to);
+    if (params.estado && params.estado !== 'all') searchParams.set('estado', params.estado);
+    if (params.patient_id) searchParams.set('patient_id', String(params.patient_id));
+    if (params.q && params.q.trim()) searchParams.set('q', params.q.trim());
+    const qs = searchParams.toString();
+    return request<AppointmentsListResponse>(`/api/appointments${qs ? `?${qs}` : ''}`);
+  },
+
+  async createAppointment(payload: AppointmentPayload): Promise<Appointment> {
+    const data = await request<{ appointment: Appointment }>('/api/appointments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.appointment;
+  },
+
+  async updateAppointment(id: number, payload: AppointmentPayload): Promise<Appointment> {
+    const data = await request<{ appointment: Appointment }>(`/api/appointments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.appointment;
+  },
+
+  async updateAppointmentStatus(
+    id: number,
+    estado: AppointmentStatus,
+    notas?: string
+  ): Promise<Appointment> {
+    const data = await request<{ appointment: Appointment }>(`/api/appointments/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(notas !== undefined ? { estado, notas } : { estado }),
+    });
+    return data.appointment;
+  },
+
+  async deleteAppointment(id: number): Promise<void> {
+    await request(`/api/appointments/${id}`, { method: 'DELETE' });
+  },
+
+  async getAbsencesReport(days = 90): Promise<AbsencesReportResponse> {
+    return request<AbsencesReportResponse>(`/api/appointments/absences?days=${days}`);
+  },
+
+  async getRecurrentDue(): Promise<RecurrentDueResponse> {
+    return request<RecurrentDueResponse>('/api/appointments/recurrent-due');
+  },
+
+  // --- Phase 4: Inventory ---
+  async listInventory(params: {
+    tipo?: InventoryItemType | 'all';
+    alert?: 'all' | 'low_stock' | 'expiring';
+    q?: string;
+    include_inactive?: boolean;
+  } = {}): Promise<InventoryListResponse> {
+    const sp = new URLSearchParams();
+    if (params.tipo && params.tipo !== 'all') sp.set('tipo', params.tipo);
+    if (params.alert && params.alert !== 'all') sp.set('alert', params.alert);
+    if (params.q && params.q.trim()) sp.set('q', params.q.trim());
+    if (params.include_inactive) sp.set('include_inactive', '1');
+    const qs = sp.toString();
+    return request<InventoryListResponse>(`/api/inventory${qs ? `?${qs}` : ''}`);
+  },
+
+  async listInventoryMovements(itemId?: number, limit = 40): Promise<InventoryMovement[]> {
+    const sp = new URLSearchParams();
+    if (itemId) sp.set('item_id', String(itemId));
+    sp.set('limit', String(limit));
+    const data = await request<{ movements: InventoryMovement[] }>(
+      `/api/inventory/movements?${sp.toString()}`
+    );
+    return data.movements;
+  },
+
+  async createInventoryItem(payload: InventoryItemPayload): Promise<InventoryItem> {
+    const data = await request<{ item: InventoryItem }>('/api/inventory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.item;
+  },
+
+  async updateInventoryItem(
+    id: number,
+    payload: Partial<InventoryItemPayload> & { activo?: boolean }
+  ): Promise<InventoryItem> {
+    const data = await request<{ item: InventoryItem }>(`/api/inventory/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.item;
+  },
+
+  async adjustInventoryStock(
+    id: number,
+    payload: { tipo_movimiento: Exclude<InventoryMovementType, 'venta'>; cantidad: number; motivo?: string }
+  ): Promise<InventoryItem> {
+    const data = await request<{ item: InventoryItem }>(`/api/inventory/${id}/adjust`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.item;
+  },
+
+  async deleteInventoryItem(id: number): Promise<void> {
+    await request(`/api/inventory/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Phase 5: Billing, Services, Debts, Expenses & Cash Register ---
+  async listServices(includeInactive = false): Promise<ServiceCatalogItem[]> {
+    const data = await request<{ services: ServiceCatalogItem[] }>(
+      `/api/billing/services${includeInactive ? '?include_inactive=1' : ''}`
+    );
+    return data.services;
+  },
+
+  async createService(payload: { nombre: string; precio_base: number }): Promise<ServiceCatalogItem> {
+    const data = await request<{ service: ServiceCatalogItem }>('/api/billing/services', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.service;
+  },
+
+  async updateService(
+    id: number,
+    payload: { nombre?: string; precio_base?: number; activo?: boolean }
+  ): Promise<ServiceCatalogItem> {
+    const data = await request<{ service: ServiceCatalogItem }>(`/api/billing/services/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.service;
+  },
+
+  async listTickets(params: { from?: string; to?: string; patient_id?: number } = {}): Promise<Ticket[]> {
+    const sp = new URLSearchParams();
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    if (params.patient_id) sp.set('patient_id', String(params.patient_id));
+    const qs = sp.toString();
+    const data = await request<{ tickets: Ticket[] }>(`/api/billing/tickets${qs ? `?${qs}` : ''}`);
+    return data.tickets;
+  },
+
+  async createTicket(
+    payload: CreateTicketPayload
+  ): Promise<{ ticket: Ticket; patient: Patient }> {
+    return request<{ ticket: Ticket; patient: Patient }>('/api/billing/tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async fetchTicketPdfBlob(ticketId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/billing/tickets/${ticketId}/pdf`);
+  },
+
+  async listDebtPayments(params: { from?: string; to?: string; patient_id?: number } = {}): Promise<DebtPayment[]> {
+    const sp = new URLSearchParams();
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    if (params.patient_id) sp.set('patient_id', String(params.patient_id));
+    const qs = sp.toString();
+    const data = await request<{ payments: DebtPayment[] }>(
+      `/api/billing/debt-payments${qs ? `?${qs}` : ''}`
+    );
+    return data.payments;
+  },
+
+  async recordDebtPayment(payload: {
+    patient_id: number;
+    ticket_id?: number | null;
+    fecha: string;
+    monto: number;
+    metodo_pago: SimplePaymentMethod;
+    nota?: string;
+  }): Promise<{ payment: DebtPayment; saldo_pendiente: number }> {
+    return request<{ payment: DebtPayment; saldo_pendiente: number }>('/api/billing/debt-payments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async listExpenses(params: { from?: string; to?: string } = {}): Promise<Expense[]> {
+    const sp = new URLSearchParams();
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    const qs = sp.toString();
+    const data = await request<{ expenses: Expense[] }>(
+      `/api/billing/expenses${qs ? `?${qs}` : ''}`
+    );
+    return data.expenses;
+  },
+
+  async createExpense(payload: {
+    fecha: string;
+    categoria: string;
+    descripcion: string;
+    monto: number;
+    metodo_pago: SimplePaymentMethod;
+  }): Promise<Expense> {
+    const data = await request<{ expense: Expense }>('/api/billing/expenses', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.expense;
+  },
+
+  async deleteExpense(id: number): Promise<void> {
+    await request(`/api/billing/expenses/${id}`, { method: 'DELETE' });
+  },
+
+  async getCashRegisterReport(from: string, to: string): Promise<CashRegisterReport> {
+    return request<CashRegisterReport>(
+      `/api/billing/cash-register?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    );
+  },
+
+  // --- Phase 6: OCR Scanner & Global Document Search ---
+  async uploadPatientDocument(
+    patientId: number,
+    payload: UploadDocumentPayload
+  ): Promise<PatientDocument> {
+    const data = await request<{ document: PatientDocument }>(
+      `/api/patients/${patientId}/documents/upload`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.document;
+  },
+
+  async updateDocumentOcr(
+    documentId: number,
+    payload: { titulo?: string; tipo?: DocumentType; ocr_text?: string; fecha_documento?: string }
+  ): Promise<PatientDocument> {
+    const data = await request<{ document: PatientDocument }>(`/api/documents/${documentId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.document;
+  },
+
+  async searchDocuments(params: {
+    q?: string;
+    tipo?: DocumentType | 'all';
+    patient_id?: number;
+  } = {}): Promise<{ results: DocumentSearchResult[]; total: number; elapsedMs: number }> {
+    const sp = new URLSearchParams();
+    if (params.q && params.q.trim()) sp.set('q', params.q.trim());
+    if (params.tipo && params.tipo !== 'all') sp.set('tipo', params.tipo);
+    if (params.patient_id) sp.set('patient_id', String(params.patient_id));
+    const qs = sp.toString();
+    return request<{ results: DocumentSearchResult[]; total: number; elapsedMs: number }>(
+      `/api/documents/search${qs ? `?${qs}` : ''}`
+    );
   },
 };

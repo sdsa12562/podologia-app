@@ -186,6 +186,17 @@ CREATE TABLE IF NOT EXISTS inventory_items (
   activo INTEGER DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS inventory_movements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+  tipo_movimiento TEXT CHECK(tipo_movimiento IN ('entrada', 'salida', 'ajuste', 'venta')) NOT NULL,
+  cantidad INTEGER NOT NULL,
+  stock_resultante INTEGER NOT NULL,
+  motivo TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS services_catalog (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL,
@@ -290,6 +301,7 @@ export function initDb(dataDir: string): Database.Database {
 
   db.exec(SCHEMA_SQL);
   seedDefaultUsers(db);
+  seedDefaultServices(db);
 
   dbInstance = db;
   currentDataDir = dataDir;
@@ -325,6 +337,38 @@ function seedDefaultUsers(db: Database.Database): void {
 
   seed();
   console.log('[db] Seeded default accounts: podologa, asistente');
+}
+
+function seedDefaultServices(db: Database.Database): void {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM services_catalog').get() as {
+    count: number;
+  };
+  if (row.count > 0) {
+    return;
+  }
+
+  const insert = db.prepare(`
+    INSERT INTO services_catalog (nombre, precio_base, activo)
+    VALUES (@nombre, @precio_base, 1)
+  `);
+
+  const defaults = [
+    { nombre: 'Quiropodia completa', precio_base: 450 },
+    { nombre: 'Atención de pie diabético', precio_base: 500 },
+    { nombre: 'Espiculotomía (Uña encarnada)', precio_base: 550 },
+    { nombre: 'Tratamiento de onicomicosis', precio_base: 480 },
+    { nombre: 'Tratamiento de verruga plantar', precio_base: 450 },
+    { nombre: 'Curación y seguimiento', precio_base: 250 },
+    { nombre: 'Ortonixia / Corrección ungueal', precio_base: 650 },
+  ];
+
+  const seedTx = db.transaction(() => {
+    for (const svc of defaults) {
+      insert.run(svc);
+    }
+  });
+  seedTx();
+  console.log('[db] Seeded default clinical services catalog');
 }
 
 export function closeDb(): void {
