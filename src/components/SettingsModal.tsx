@@ -189,7 +189,10 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.6');
+  const [appVersion, setAppVersion] = useState<string>('1.0.7');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<
+    'appearance' | 'clinic' | 'backups' | 'security' | 'system'
+  >('appearance');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -740,17 +743,17 @@ export function SettingsModal({
         }
       }}
     >
-      <div className="relative flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+      <div className="relative flex h-[86vh] max-h-[820px] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
               <Sliders className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-xl font-extrabold text-slate-900">Configuración</h2>
+              <h2 className="text-lg font-extrabold text-slate-900">Configuración</h2>
               <p className="text-xs font-medium text-slate-500">
-                Apariencia, tamaño de interfaz, pie de página y respaldos locales
+                Personaliza la clínica, respaldos, seguridad y actualizaciones
               </p>
             </div>
           </div>
@@ -759,32 +762,69 @@ export function SettingsModal({
             onClick={onClose}
             disabled={restoring}
             aria-label="Cerrar configuración"
-            className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 space-y-6 overflow-y-auto p-6">
-          {feedback && (
+        {/* 2-Pane Body: Sleek Left Navigation Rail + Focused Right Panel */}
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <nav
+            aria-label="Secciones de configuración"
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50/80 p-2.5 md:w-56 md:flex-col md:border-b-0 md:border-r md:p-3.5"
+          >
+            {(
+              [
+                { id: 'appearance', label: 'Apariencia', icon: Palette },
+                { id: 'clinic', label: 'Clínica y Firma', icon: PenTool },
+                { id: 'backups', label: 'Respaldos', icon: Database },
+                { id: 'security', label: 'Seguridad y Usuarios', icon: KeyRound },
+                { id: 'system', label: 'Sistema', icon: ArrowUpCircle },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeSettingsTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSettingsTab(item.id)}
+                  className={`flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2 text-left text-xs font-bold transition md:w-full ${
+                    active
+                      ? 'bg-white text-emerald-800 shadow-sm ring-1 ring-emerald-200'
+                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active ? 'text-emerald-700' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                  {item.id === 'system' && updateResult?.updateAvailable && (
+                    <span className="keep-circle ml-auto h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Focused Right Panel */}
+          <div className="flex-1 space-y-5 overflow-y-auto p-6">
+          {feedback?.type === 'error' && (
             <div
-              role="status"
-              className={`flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm font-semibold ${
-                feedback.type === 'success'
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                  : 'border-red-300 bg-red-50 text-red-800'
-              }`}
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
             >
-              {feedback.type === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
-              )}
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
               <span className="break-all">{feedback.text}</span>
             </div>
           )}
 
+          {/* TAB 1: APARIENCIA */}
+          {activeSettingsTab === 'appearance' && (
+          <>
           {/* Section 1: Appearance (Day / Night + Interface Font Size) */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Day / Night Mode */}
@@ -970,8 +1010,11 @@ export function SettingsModal({
               </div>
             </section>
           </div>
+          </>
+          )}
 
-          {/* Section 1B: Screen Lock & Privacy (Idle Auto-Lock) */}
+          {/* TAB 4A: Screen Lock & Privacy (Idle Auto-Lock) */}
+          {activeSettingsTab === 'security' && (
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1023,8 +1066,10 @@ export function SettingsModal({
               })}
             </div>
           </section>
+          )}
 
-          {/* Section 2: Custom Footer */}
+          {/* TAB 2A: CLÍNICA Y FIRMA — Custom Footer */}
+          {activeSettingsTab === 'clinic' && (
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-bold text-slate-900">Pie de página personalizado</h3>
@@ -1060,7 +1105,11 @@ export function SettingsModal({
               )}
             </div>
           </section>
+          )}
 
+          {/* TAB 3: RESPALDOS — Data Folder & Storage + Backups */}
+          {activeSettingsTab === 'backups' && (
+          <>
           {/* Section 3: Data Folder & Storage */}
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1372,9 +1421,11 @@ export function SettingsModal({
               )}
             </div>
           </section>
+          </>
+          )}
 
-          {/* Section 4: Saved Professional Signature (Admin-only) */}
-          {isAdmin && (
+          {/* TAB 2B: CLÍNICA Y FIRMA — Saved Professional Signature (Admin-only) */}
+          {activeSettingsTab === 'clinic' && isAdmin && (
             <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1471,7 +1522,8 @@ export function SettingsModal({
             </section>
           )}
 
-          {/* Section 5: Security — Password & Staff Management */}
+          {/* TAB 4B: SEGURIDAD Y USUARIOS — Password & Staff Management */}
+          {activeSettingsTab === 'security' && (
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-4 flex items-center gap-2">
               <KeyRound className="h-5 w-5 text-emerald-600" />
@@ -1699,7 +1751,10 @@ export function SettingsModal({
               </div>
             )}
           </section>
-          {/* Section 6: App Updates (GitHub Releases) & 1-Page Quick Guide PDF */}
+          )}
+
+          {/* TAB 5: SISTEMA — App Updates (GitHub Releases) & 1-Page Quick Guide PDF */}
+          {activeSettingsTab === 'system' && (
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -1921,6 +1976,8 @@ export function SettingsModal({
               </div>
             )}
           </section>
+          )}
+          </div>
         </div>
 
         {/* Footer */}

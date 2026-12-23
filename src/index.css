@@ -49,6 +49,21 @@
     -webkit-app-region: no-drag;
   }
 
+  /* Frameless title bar strictly synced to app theme (html.dark), never OS prefers-color-scheme */
+  .app-titlebar {
+    background-color: #f6f8f7;
+    border-color: rgba(203, 213, 225, 0.75);
+  }
+  .app-titlebar-title {
+    color: #0f172a;
+  }
+  .app-titlebar-sub {
+    color: #64748b;
+  }
+  .app-splash {
+    background: linear-gradient(135deg, #ecfdf5 0%, #f6f8f7 52%, #f0fdfa 100%);
+  }
+
   h1,
   h2,
   h3,
@@ -376,8 +391,21 @@ html.dark .shadow-sm {
     0 6px 18px -4px rgba(2, 6, 23, 0.45);
 }
 
-html.dark .bg-\[\#f6f8f7\]\/95 {
-  background-color: rgba(9, 15, 29, 0.96) !important;
+html.dark .app-titlebar {
+  background-color: #090f1d !important;
+  border-color: rgba(30, 41, 59, 0.9) !important;
+}
+html.dark .app-titlebar-title {
+  color: #f1f5f9 !important;
+}
+html.dark .app-titlebar-sub {
+  color: #94a3b8 !important;
+}
+html.dark .app-splash {
+  background: linear-gradient(135deg, #090f1d 0%, #0b1324 55%, #0d1d2e 100%) !important;
+}
+html.dark .ring-\[\#f6f8f7\] {
+  --tw-ring-color: #090f1d !important;
 }
 
 html.dark .bg-white,

@@ -573,53 +573,66 @@ export function AgendaPage({
         </div>
       </header>
 
-      {/* Main Module Tabs */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+      {/* Sleek Underline Module Tabs */}
+      <div
+        role="tablist"
+        aria-label="Secciones de agenda"
+        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'schedule'}
           onClick={() => setActiveTab('schedule')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
             activeTab === 'schedule'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
+              ? 'border-emerald-700 font-extrabold text-emerald-800'
+              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
           }`}
         >
-          <Calendar className="h-4 w-4" />
-          <span>Agenda ({summary.total})</span>
+          <Calendar className={`h-4 w-4 ${activeTab === 'schedule' ? 'text-emerald-700' : 'text-slate-400'}`} />
+          <span>Agenda</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+              activeTab === 'schedule'
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-slate-200/80 text-slate-600'
+            }`}
+          >
+            {summary.total}
+          </span>
         </button>
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'absences'}
           onClick={() => setActiveTab('absences')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
             activeTab === 'absences'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
+              ? 'border-emerald-700 font-extrabold text-emerald-800'
+              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
           }`}
         >
-          <UserX className="h-4 w-4" />
+          <UserX className={`h-4 w-4 ${activeTab === 'absences' ? 'text-emerald-700' : 'text-slate-400'}`} />
           <span>Inasistencias y cancelaciones</span>
         </button>
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'recurrent'}
           onClick={() => setActiveTab('recurrent')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
             activeTab === 'recurrent'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
+              ? 'border-emerald-700 font-extrabold text-emerald-800'
+              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
           }`}
         >
-          <RefreshCw className="h-4 w-4" />
+          <RefreshCw className={`h-4 w-4 ${activeTab === 'recurrent' ? 'text-emerald-700' : 'text-slate-400'}`} />
           <span>Seguimiento recurrentes</span>
           {overdueCount > 0 && (
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${
-                activeTab === 'recurrent'
-                  ? 'bg-white text-emerald-800'
-                  : 'bg-red-100 text-red-800'
-              }`}
-            >
+            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-extrabold text-red-800 tabular-nums">
               {overdueCount}
             </span>
           )}

@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { PdfViewerModal } from '../components/ConsentModal';
 import { SignaturePad } from '../components/SignaturePad';
+import { toast } from '../components/ToastProvider';
 import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type { DocumentSearchResult, Patient, PatientDocument, User } from '../types';
 
@@ -290,9 +291,9 @@ export function CartaConsentimientoPage({
 
       setLastSavedDoc(document);
       setViewingDoc(document);
-      setNotice(
-        `Carta ${folio} guardada en el expediente de ${selectedPatient.apellidos}, ${selectedPatient.nombres}. Puedes descargarla en PDF ahora o en cualquier momento.`
-      );
+      const savedText = `Carta ${folio} guardada en el expediente de ${selectedPatient.apellidos}, ${selectedPatient.nombres}.`;
+      setNotice(savedText);
+      toast.success(savedText);
       setEnfermedad('');
       setOtroProcedimientoDetalle('');
       setMasajeDetalle('');
@@ -333,6 +334,7 @@ export function CartaConsentimientoPage({
     try {
       await apiClient.deleteDocument(id);
       setConsentsHistory((prev) => prev.filter((d) => d.id !== id));
+      toast.success('Carta de consentimiento eliminada.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar la carta.');
     }
@@ -364,22 +366,20 @@ export function CartaConsentimientoPage({
         </div>
       )}
 
-      {notice && (
+      {lastSavedDoc && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-            <span>{notice}</span>
+            <span>{notice || 'Carta de consentimiento guardada en el expediente.'}</span>
           </div>
-          {lastSavedDoc && (
-            <button
-              type="button"
-              onClick={() => void handleDownloadDocPdf(lastSavedDoc)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
-            >
-              <Download className="h-4 w-4" />
-              <span>Descargar PDF ahora</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleDownloadDocPdf(lastSavedDoc)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+          >
+            <Download className="h-4 w-4" />
+            <span>Descargar PDF ahora</span>
+          </button>
         </div>
       )}
 

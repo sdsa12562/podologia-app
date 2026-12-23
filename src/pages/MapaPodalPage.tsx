@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { PodogramaEditor } from '../components/PodogramaEditor';
+import { toast } from '../components/ToastProvider';
 import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type { Patient, PodogramaData, PodogramaReport, User } from '../types';
 
@@ -206,7 +207,6 @@ export function MapaPodalPage({
   const [savingRecord, setSavingRecord] = useState(false);
   const [savingPdf, setSavingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [viewingReport, setViewingReport] = useState<PodogramaReport | null>(null);
 
   const hydratedPatientIdRef = useRef<number | null>(null);
@@ -368,7 +368,6 @@ export function MapaPodalPage({
 
   async function handleSaveToExpediente() {
     setError(null);
-    setNotice(null);
 
     if (!selectedPatient) {
       setError('Selecciona primero el expediente del paciente.');
@@ -391,7 +390,7 @@ export function MapaPodalPage({
         recomendaciones: recomendaciones.trim(),
         generate_pdf: false,
       });
-      setNotice(
+      toast.success(
         `Mapa Podal (${created.folio}) guardado en el expediente con fecha ${created.fecha}.`
       );
       await loadReports();
@@ -404,7 +403,6 @@ export function MapaPodalPage({
 
   async function handleSavePdf() {
     setError(null);
-    setNotice(null);
 
     if (!selectedPatient) {
       setError('Selecciona primero el expediente del paciente.');
@@ -428,7 +426,7 @@ export function MapaPodalPage({
         generate_pdf: true,
       });
       setViewingReport(created);
-      setNotice(
+      toast.success(
         `PDF del Mapa Podal (${created.folio}) generado y listo para descargar o enviar por WhatsApp.`
       );
       await loadReports();
@@ -444,6 +442,7 @@ export function MapaPodalPage({
     try {
       await apiClient.deletePodogramaReport(id);
       setReports((prev) => prev.filter((r) => r.id !== id));
+      toast.success('Informe de Mapa Podal eliminado.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar el informe.');
     }
@@ -472,13 +471,6 @@ export function MapaPodalPage({
           className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
         >
           {error}
-        </div>
-      )}
-
-      {notice && (
-        <div className="flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
-          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-          <span>{notice}</span>
         </div>
       )}
 

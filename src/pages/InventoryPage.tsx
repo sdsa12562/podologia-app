@@ -341,31 +341,57 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+      {/* Sleek Underline Tabs */}
+      <div
+        role="tablist"
+        aria-label="Secciones de inventario"
+        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'items'}
           onClick={() => setActiveTab('items')}
-          className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
             activeTab === 'items'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
+              ? 'border-emerald-700 font-extrabold text-emerald-800'
+              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
           }`}
         >
-          <Package className="h-4 w-4" />
-          <span>Catálogo y existencias ({items.length})</span>
+          <Package className={`h-4 w-4 ${activeTab === 'items' ? 'text-emerald-700' : 'text-slate-400'}`} />
+          <span>Catálogo y existencias</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+              activeTab === 'items'
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-slate-200/80 text-slate-600'
+            }`}
+          >
+            {items.length}
+          </span>
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'movements'}
           onClick={() => setActiveTab('movements')}
-          className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
             activeTab === 'movements'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
+              ? 'border-emerald-700 font-extrabold text-emerald-800'
+              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
           }`}
         >
-          <History className="h-4 w-4" />
-          <span>Historial de movimientos ({movements.length})</span>
+          <History className={`h-4 w-4 ${activeTab === 'movements' ? 'text-emerald-700' : 'text-slate-400'}`} />
+          <span>Historial de movimientos</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+              activeTab === 'movements'
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-slate-200/80 text-slate-600'
+            }`}
+          >
+            {movements.length}
+          </span>
         </button>
       </div>
 

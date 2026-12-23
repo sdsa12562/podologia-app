@@ -27,6 +27,7 @@ import {
   Stethoscope,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
@@ -47,7 +48,7 @@ import type {
   VisitPhoto,
 } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
-import { BeforeAfterCurtain } from './BeforeAfterCurtain';
+import { BeforeAfterCurtain, ZoomableImageModal } from './BeforeAfterCurtain';
 import { MobileQrUploadModal } from './MobileQrUploadModal';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
@@ -444,6 +445,12 @@ export function VisitFormModal({
     afterSrc: string;
     title: string;
     subtitle?: string;
+  } | null>(null);
+  const [zoomPhotoPreview, setZoomPhotoPreview] = useState<{
+    src: string;
+    title: string;
+    badge: string;
+    badgeClassName?: string;
   } | null>(null);
   const beforeFileRef = useRef<HTMLInputElement | null>(null);
   const afterFileRef = useRef<HTMLInputElement | null>(null);
@@ -2257,11 +2264,37 @@ export function VisitFormModal({
                         </div>
                       </div>
                       {pediBeforePhoto ? (
-                        <img
-                          src={pediBeforePhoto.dataUrl}
-                          alt="Pedigrafía Antes"
-                          className="h-36 w-full rounded-xl object-cover shadow-sm"
-                        />
+                        <div className="group relative overflow-hidden rounded-xl">
+                          <img
+                            src={pediBeforePhoto.dataUrl}
+                            alt="Pedigrafía Antes"
+                            onClick={() =>
+                              setZoomPhotoPreview({
+                                src: pediBeforePhoto.dataUrl,
+                                title: 'Pedigrafía · Huella Plantar (Antes)',
+                                badge: 'PEDIGRAFÍA ANTES',
+                                badgeClassName: 'bg-amber-100 text-amber-900 border-amber-300',
+                              })
+                            }
+                            className="h-36 w-full cursor-zoom-in rounded-xl object-cover shadow-sm transition group-hover:brightness-95"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomPhotoPreview({
+                                src: pediBeforePhoto.dataUrl,
+                                title: 'Pedigrafía · Huella Plantar (Antes)',
+                                badge: 'PEDIGRAFÍA ANTES',
+                                badgeClassName: 'bg-amber-100 text-amber-900 border-amber-300',
+                              })
+                            }
+                            title="Ampliar y hacer zoom"
+                            className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2 py-1 text-[10px] font-bold text-white shadow hover:bg-slate-900"
+                          >
+                            <ZoomIn className="h-3 w-3" />
+                            <span>Zoom</span>
+                          </button>
+                        </div>
                       ) : (
                         <div className="grid h-32 grid-cols-2 gap-2">
                           <button
@@ -2312,11 +2345,37 @@ export function VisitFormModal({
                         </div>
                       </div>
                       {pediAfterPhoto ? (
-                        <img
-                          src={pediAfterPhoto.dataUrl}
-                          alt="Pedigrafía Después"
-                          className="h-36 w-full rounded-xl object-cover shadow-sm"
-                        />
+                        <div className="group relative overflow-hidden rounded-xl">
+                          <img
+                            src={pediAfterPhoto.dataUrl}
+                            alt="Pedigrafía Después"
+                            onClick={() =>
+                              setZoomPhotoPreview({
+                                src: pediAfterPhoto.dataUrl,
+                                title: 'Pedigrafía · Huella Plantar (Después)',
+                                badge: 'PEDIGRAFÍA DESPUÉS',
+                                badgeClassName: 'bg-teal-100 text-teal-900 border-teal-300',
+                              })
+                            }
+                            className="h-36 w-full cursor-zoom-in rounded-xl object-cover shadow-sm transition group-hover:brightness-95"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomPhotoPreview({
+                                src: pediAfterPhoto.dataUrl,
+                                title: 'Pedigrafía · Huella Plantar (Después)',
+                                badge: 'PEDIGRAFÍA DESPUÉS',
+                                badgeClassName: 'bg-teal-100 text-teal-900 border-teal-300',
+                              })
+                            }
+                            title="Ampliar y hacer zoom"
+                            className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2 py-1 text-[10px] font-bold text-white shadow hover:bg-slate-900"
+                          >
+                            <ZoomIn className="h-3 w-3" />
+                            <span>Zoom</span>
+                          </button>
+                        </div>
                       ) : (
                         <div className="grid h-32 grid-cols-2 gap-2">
                           <button
@@ -2453,11 +2512,37 @@ export function VisitFormModal({
                           </div>
                         </div>
                         {stagedBeforePhoto ? (
-                          <img
-                            src={stagedBeforePhoto.dataUrl}
-                            alt="Foto Antes"
-                            className="h-44 w-full rounded-xl object-cover shadow-sm"
-                          />
+                          <div className="group relative overflow-hidden rounded-xl">
+                            <img
+                              src={stagedBeforePhoto.dataUrl}
+                              alt="Foto Antes"
+                              onClick={() =>
+                                setZoomPhotoPreview({
+                                  src: stagedBeforePhoto.dataUrl,
+                                  title: 'Fotografía de Consulta (Antes)',
+                                  badge: 'ANTES',
+                                  badgeClassName: 'bg-amber-100 text-amber-900 border-amber-300',
+                                })
+                              }
+                              className="h-44 w-full cursor-zoom-in rounded-xl object-cover shadow-sm transition group-hover:brightness-95"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomPhotoPreview({
+                                  src: stagedBeforePhoto.dataUrl,
+                                  title: 'Fotografía de Consulta (Antes)',
+                                  badge: 'ANTES',
+                                  badgeClassName: 'bg-amber-100 text-amber-900 border-amber-300',
+                                })
+                              }
+                              title="Ampliar y hacer zoom"
+                              className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-[11px] font-bold text-white shadow hover:bg-slate-900"
+                            >
+                              <ZoomIn className="h-3.5 w-3.5" />
+                              <span>Zoom</span>
+                            </button>
+                          </div>
                         ) : (
                           <div className="grid h-44 grid-cols-2 gap-2">
                             <button
@@ -2509,11 +2594,37 @@ export function VisitFormModal({
                           </div>
                         </div>
                         {stagedAfterPhoto ? (
-                          <img
-                            src={stagedAfterPhoto.dataUrl}
-                            alt="Foto Después"
-                            className="h-44 w-full rounded-xl object-cover shadow-sm"
-                          />
+                          <div className="group relative overflow-hidden rounded-xl">
+                            <img
+                              src={stagedAfterPhoto.dataUrl}
+                              alt="Foto Después"
+                              onClick={() =>
+                                setZoomPhotoPreview({
+                                  src: stagedAfterPhoto.dataUrl,
+                                  title: 'Fotografía de Consulta (Después)',
+                                  badge: 'DESPUÉS',
+                                  badgeClassName: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+                                })
+                              }
+                              className="h-44 w-full cursor-zoom-in rounded-xl object-cover shadow-sm transition group-hover:brightness-95"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomPhotoPreview({
+                                  src: stagedAfterPhoto.dataUrl,
+                                  title: 'Fotografía de Consulta (Después)',
+                                  badge: 'DESPUÉS',
+                                  badgeClassName: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+                                })
+                              }
+                              title="Ampliar y hacer zoom"
+                              className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-[11px] font-bold text-white shadow hover:bg-slate-900"
+                            >
+                              <ZoomIn className="h-3.5 w-3.5" />
+                              <span>Zoom</span>
+                            </button>
+                          </div>
                         ) : (
                           <div className="grid h-44 grid-cols-2 gap-2">
                             <button
@@ -3306,6 +3417,16 @@ export function VisitFormModal({
             title={curtainPreview.title}
             subtitle={curtainPreview.subtitle}
             onClose={() => setCurtainPreview(null)}
+          />
+        )}
+
+        {zoomPhotoPreview && (
+          <ZoomableImageModal
+            src={zoomPhotoPreview.src}
+            title={zoomPhotoPreview.title}
+            badge={zoomPhotoPreview.badge}
+            badgeClassName={zoomPhotoPreview.badgeClassName}
+            onClose={() => setZoomPhotoPreview(null)}
           />
         )}
 

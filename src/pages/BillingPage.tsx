@@ -918,8 +918,12 @@ export function BillingPage({
         </p>
       </header>
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+      {/* Sleek Underline Tabs */}
+      <div
+        role="tablist"
+        aria-label="Secciones de cobros"
+        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+      >
         {(
           [
             { key: 'pos', label: 'Cobrar (POS)', icon: CreditCard },
@@ -934,14 +938,16 @@ export function BillingPage({
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-sm font-bold transition ${
+              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
                 active
-                  ? 'bg-emerald-700 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100'
+                  ? 'border-emerald-700 font-extrabold text-emerald-800'
+                  : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-emerald-700' : 'text-slate-400'}`} />
               <span>{tab.label}</span>
             </button>
           );

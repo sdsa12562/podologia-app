@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Clock,
   CreditCard,
   Download,
   Edit3,
@@ -26,14 +27,15 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
-import { MedicalAlertBanner } from '../components/MedicalAlertBanner';
+import { hasRealAlertText, MedicalAlertBanner } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
 import { SkeletonPatientDetail } from '../components/Skeletons';
+import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import { toast } from '../components/ToastProvider';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
@@ -183,6 +185,24 @@ export function PatientDetailPage({
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [linkedAppointmentId, setLinkedAppointmentId] = useState<number | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [headerScrolledPast, setHeaderScrolledPast] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || loading || !patient) {
+      setHeaderScrolledPast(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setHeaderScrolledPast(!entry.isIntersecting);
+      },
+      { threshold: 0, rootMargin: '-44px 0px 0px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loading, patient]);
 
   useEffect(() => {
     if (successNotice) {
@@ -579,49 +599,141 @@ export function PatientDetailPage({
     );
   }
 
+  const latestVisitDate = visits.length > 0 ? visits[0].fecha : null;
+  const daysSinceLastVisit = (() => {
+    if (!latestVisitDate || !/^\d{4}-\d{2}-\d{2}$/.test(latestVisitDate)) return null;
+    const [y, m, d] = latestVisitDate.split('-').map(Number);
+    const diff = Math.floor((Date.now() - new Date(y, m - 1, d).getTime()) / (1000 * 60 * 60 * 24));
+    return diff >= 0 ? diff : 0;
+  })();
+  const initials = `${(patient.nombres || '').trim().charAt(0)}${(patient.apellidos || '').trim().charAt(0)}`.toUpperCase() || 'PX';
+  const hasAllergyFlag = hasRealAlertText(patient.alergias_medicamentos);
+  const hasFramelessBar = isFramelessWindowsDesktop();
+
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
+      {/* Slim Sticky Patient Safety Header — only appears when scrolled past the main patient header */}
+      {headerScrolledPast && (
+        <div
+          className={`fixed left-0 right-0 z-30 border-b border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-md backdrop-blur-md transition-all sm:px-8 ${
+            hasFramelessBar ? 'top-9' : 'top-0'
+          }`}
+        >
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="keep-circle flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-extrabold text-emerald-800">
+                {initials}
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-sm font-extrabold text-slate-900">
+                    {patient.apellidos}, {patient.nombres}
+                  </span>
+                  {patient.es_vip === 1 && (
+                    <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-300 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+                      <Star className="h-2.5 w-2.5 fill-amber-800" />
+                      VIP
+                    </span>
+                  )}
+                  {patient.tiene_diabetes === 1 && (
+                    <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                      DIABETES
+                    </span>
+                  )}
+                  {patient.tiene_leucemia === 1 && (
+                    <span className="rounded-md bg-purple-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                      LEUCEMIA
+                    </span>
+                  )}
+                  {hasAllergyFlag && (
+                    <span className="max-w-[200px] truncate rounded-md border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-extrabold text-red-800">
+                      ALERGIA: {patient.alergias_medicamentos}
+                    </span>
+                  )}
+                  {patient.fuera_de_competencia === 1 && (
+                    <span className="rounded-md bg-red-800 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                      FUERA DE COMPETENCIA
+                    </span>
+                  )}
+                  {patient.saldo_pendiente > 0 && (
+                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+                      ADEUDO {formatMxn(patient.saldo_pendiente)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVisit(null);
+                setVisitModalOpen(true);
+              }}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Nueva consulta</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Pinned High-Contrast Medical Safety Banner */}
       <MedicalAlertBanner
         patient={patient}
         onEditAlerts={currentUser.role === 'podologa' ? () => setEditSection('alerts') : undefined}
       />
 
-      {/* Top Action Bar — Volver on left, Editar & Eliminar aligned side-by-side on top right at all window sizes */}
+      {/* Top Action Bar — Volver on left, Expediente PDF + Editar & Eliminar grouped on top right */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-4 w-4" />
             <span>Volver a expedientes</span>
           </button>
 
-          {currentUser.role === 'podologa' && (
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setEditSection('personal')}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-              >
-                <Edit3 className="h-4 w-4" />
-                <span>Editar</span>
-              </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={downloadingFullChart}
+              onClick={() => void handleDownloadFullChartPdf()}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-900 disabled:opacity-50"
+              title="Descargar historial clínico completo del paciente en PDF"
+            >
+              <Download className="h-4 w-4 text-emerald-700" />
+              <span>{downloadingFullChart ? 'Generando PDF...' : 'Expediente PDF'}</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-red-200 bg-white px-4 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>Eliminar</span>
-              </button>
-            </div>
-          )}
+            {currentUser.role === 'podologa' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setEditSection('personal')}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
+                >
+                  <Edit3 className="h-4 w-4 text-slate-500" />
+                  <span>Editar</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-red-200/80 bg-white px-4 py-2 text-sm font-bold text-red-700 shadow-sm transition hover:bg-red-50"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>Eliminar</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
+        {/* Calm Clinical Hierarchy: 1 solid primary CTA (+ Nueva consulta) + 4 crisp neutral cards with colored icons */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
           <button
             type="button"
@@ -646,9 +758,9 @@ export function PatientDetailPage({
                   telefono: patient.telefono,
                 })
               }
-              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-3.5 py-2 text-center text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2 text-center text-sm font-bold text-slate-800 shadow-sm transition hover:border-cyan-300 hover:bg-slate-50"
             >
-              <Footprints className="h-4 w-4 shrink-0" />
+              <Footprints className="h-4 w-4 shrink-0 text-cyan-600" />
               <span className="truncate">Mapa Podal</span>
             </button>
           )}
@@ -656,9 +768,9 @@ export function PatientDetailPage({
           <button
             type="button"
             onClick={() => setScheduleModalOpen(true)}
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-center text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2 text-center text-sm font-bold text-slate-800 shadow-sm transition hover:border-emerald-300 hover:bg-slate-50"
           >
-            <CalendarPlus className="h-4 w-4 shrink-0" />
+            <CalendarPlus className="h-4 w-4 shrink-0 text-emerald-600" />
             <span className="truncate">Agendar cita</span>
           </button>
 
@@ -676,9 +788,9 @@ export function PatientDetailPage({
                 setConsentModalOpen(true);
               }
             }}
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-3.5 py-2 text-center text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2 text-center text-sm font-bold text-slate-800 shadow-sm transition hover:border-teal-300 hover:bg-slate-50"
           >
-            <FileCheck2 className="h-4 w-4 shrink-0" />
+            <FileCheck2 className="h-4 w-4 shrink-0 text-teal-600" />
             <span className="truncate">Consentimiento</span>
           </button>
 
@@ -693,9 +805,9 @@ export function PatientDetailPage({
                   telefono: patient.telefono,
                 })
               }
-              className="col-span-2 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-center text-sm font-bold text-amber-950 transition hover:bg-amber-100 sm:col-span-1"
+              className="col-span-2 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2 text-center text-sm font-bold text-slate-800 shadow-sm transition hover:border-amber-300 hover:bg-slate-50 sm:col-span-1"
             >
-              <CreditCard className="h-4 w-4 shrink-0" />
+              <CreditCard className="h-4 w-4 shrink-0 text-amber-600" />
               <span className="truncate">Cobrar</span>
             </button>
           )}
@@ -712,7 +824,7 @@ export function PatientDetailPage({
       )}
 
       {/* Patient Identity Header */}
-      <header className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+      <header ref={headerRef} className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
@@ -734,22 +846,13 @@ export function PatientDetailPage({
             </div>
           </div>
 
+          {/* Pure Status Badges (Actions moved cleanly to top bar) */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={downloadingFullChart}
-              onClick={() => void handleDownloadFullChartPdf()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-900 shadow-sm transition hover:bg-emerald-100 disabled:opacity-50"
-              title="Descargar historial clínico completo del paciente en PDF"
-            >
-              <Download className="h-4 w-4" />
-              <span>{downloadingFullChart ? 'Generando PDF...' : 'Expediente completo (PDF)'}</span>
-            </button>
             <span
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold ${
                 patient.estado_expediente === 'activo'
-                  ? 'border border-emerald-300 bg-emerald-100 text-emerald-900'
-                  : 'border border-slate-300 bg-slate-200 text-slate-700'
+                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border border-slate-300 bg-slate-100 text-slate-700'
               }`}
               title={
                 patient.estado_expediente === 'activo'
@@ -765,8 +868,8 @@ export function PatientDetailPage({
               {patient.estado_expediente === 'activo' ? 'Expediente Activo' : 'Expediente Inactivo'}
             </span>
             {patient.es_vip === 1 && (
-              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-3.5 py-2 text-sm font-extrabold text-amber-950 shadow-sm">
-                <Star className="h-4 w-4 fill-amber-700 text-amber-800" />
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm">
+                <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                 Paciente VIP
                 {patient.precio_congelado_vip !== null
                   ? ` (${formatMxn(patient.precio_congelado_vip)})`
@@ -774,15 +877,15 @@ export function PatientDetailPage({
               </span>
             )}
             {patient.es_recurrente === 1 && (
-              <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-100 px-3.5 py-2 text-sm font-bold text-emerald-900">
-                <RefreshCw className="h-4 w-4" />
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900">
+                <RefreshCw className="h-3.5 w-3.5" />
                 Cada {patient.frecuencia_dias} días
               </span>
             )}
           </div>
         </div>
 
-        {/* Clinical & Loyalty Summary Strip */}
+        {/* Clinical & Loyalty Summary Strip (4th slot = Última visita / Seguimiento instead of duplicate VIP) */}
         <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
             <p className="text-xs font-semibold text-slate-500">Consultas completadas</p>
@@ -802,49 +905,35 @@ export function PatientDetailPage({
             <p className="mt-1 text-2xl font-extrabold text-slate-900">
               {patient.contador_lealtad} / 6
             </p>
-            {patient.recompensa_disponible === 1 && (
+            {patient.recompensa_disponible === 1 ? (
               <p className="mt-0.5 text-xs font-bold text-emerald-700">
                 ¡7mo servicio gratis listo!
+              </p>
+            ) : (
+              <p className="mt-0.5 text-xs font-medium text-slate-500">
+                {patient.es_vip === 1
+                  ? 'Tarifa VIP activa'
+                  : `${patient.visits_current_year ?? 0}/3 para VIP`}
               </p>
             )}
           </div>
 
-          <div
-            className={`rounded-2xl border p-3.5 ${
-              patient.es_vip === 1
-                ? 'border-amber-400 bg-gradient-to-br from-amber-100 via-yellow-50 to-amber-100 shadow-sm'
-                : 'border-slate-200 bg-slate-50'
-            }`}
-          >
-            <p
-              className={`flex items-center gap-1 text-xs font-semibold ${
-                patient.es_vip === 1 ? 'text-amber-900' : 'text-slate-500'
-              }`}
-            >
-              {patient.es_vip === 1 && (
-                <Star className="h-3.5 w-3.5 fill-amber-600 text-amber-700" />
-              )}
-              Estado VIP
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+            <p className="flex items-center gap-1 text-xs font-semibold text-slate-500">
+              <Clock className="h-3.5 w-3.5 text-sky-700" />
+              Última visita
             </p>
-            <p
-              className={`mt-1 text-lg font-extrabold ${
-                patient.es_vip === 1 ? 'text-amber-950' : 'text-slate-900'
-              }`}
-            >
-              {patient.es_vip === 1 ? 'VIP' : 'Estándar'}
+            <p className="mt-1 text-base font-extrabold text-slate-900">
+              {latestVisitDate ? formatDateEs(latestVisitDate) : 'Sin consultas'}
             </p>
-            <p
-              className={`mt-0.5 text-xs ${
-                patient.es_vip === 1 ? 'font-semibold text-amber-900' : 'text-slate-500'
-              }`}
-            >
-              {patient.es_vip === 1
-                ? patient.precio_congelado_vip !== null
-                  ? `Precio: ${formatMxn(patient.precio_congelado_vip)}`
-                  : patient.is_auto_vip === 1
-                    ? `${patient.visits_current_year ?? 3} consultas en ${new Date().getFullYear()}`
-                    : 'Paciente distinguido'
-                : `${patient.visits_current_year ?? 0}/3 consultas en ${new Date().getFullYear()}`}
+            <p className="mt-0.5 text-xs font-medium text-slate-500">
+              {daysSinceLastVisit !== null
+                ? daysSinceLastVisit === 0
+                  ? 'Atendido hoy'
+                  : `Hace ${daysSinceLastVisit} día(s)`
+                : patient.es_recurrente === 1
+                  ? `Frecuencia: cada ${patient.frecuencia_dias} días`
+                  : 'Expediente nuevo'}
             </p>
           </div>
 
@@ -883,80 +972,58 @@ export function PatientDetailPage({
         </div>
       </header>
 
-      {/* Clinical Workspace Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-        <button
-          type="button"
-          onClick={() => setActiveTab('visits')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
-            activeTab === 'visits'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <ClipboardList className="h-4 w-4" />
-          <span>Consultas clínicas ({visits.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('podograma')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
-            activeTab === 'podograma'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Footprints className="h-4 w-4" />
-          <span>Mapa Podal ({podogramaReports.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('billing')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
-            activeTab === 'billing'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <CreditCard className="h-4 w-4" />
-          <span>Cobros ({tickets.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('documents')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
-            activeTab === 'documents'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <FileCheck2 className="h-4 w-4" />
-          <span>Consentimientos y PDFs ({documents.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('profile')}
-          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
-            activeTab === 'profile'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <User className="h-4 w-4" />
-          <span>Datos personales y familiar</span>
-        </button>
+      {/* Sleek Underline Tabs — clear 3-tier hierarchy (Sidebar → Primary CTA → Underline View Switch) */}
+      <div
+        role="tablist"
+        aria-label="Secciones del expediente"
+        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+      >
+        {(
+          [
+            { id: 'visits', label: 'Consultas clínicas', count: visits.length, icon: ClipboardList },
+            { id: 'podograma', label: 'Mapa Podal', count: podogramaReports.length, icon: Footprints },
+            { id: 'billing', label: 'Cobros', count: tickets.length, icon: CreditCard },
+            { id: 'documents', label: 'Consentimientos y PDFs', count: documents.length, icon: FileCheck2 },
+            { id: 'profile', label: 'Datos y familiar', count: null, icon: User },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+                active
+                  ? 'border-emerald-700 font-extrabold text-emerald-800'
+                  : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+              }`}
+            >
+              <Icon className={`h-4 w-4 ${active ? 'text-emerald-700' : 'text-slate-400'}`} />
+              <span>{tab.label}</span>
+              {tab.count !== null && (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                    active ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-200/80 text-slate-600'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* TAB 1: Clinical Visits Timeline */}
+      {/* TAB 1: Clinical Visits Vertical Medical Timeline */}
       {activeTab === 'visits' && (
         <section className="space-y-4">
           {visits.length === 0 ? (
-            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+            <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70">
                 <Stethoscope className="h-7 w-7" />
               </div>
               <h3 className="mt-4 text-lg font-extrabold text-slate-900">
@@ -979,18 +1046,34 @@ export function PatientDetailPage({
               </button>
             </div>
           ) : (
-            visits.map((visit) => {
-              const expanded = expandedVisitIds.has(visit.id);
-              const hasPodograma =
-                visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
-              const linkedTicket =
-                tickets.find((tk) => tk.visit_id === visit.id && tk.estado !== 'cancelado') ?? null;
+            <div className="relative space-y-4 pl-6 sm:pl-8">
+              {/* Vertical Timeline Rail */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-6 left-[9px] top-6 w-0.5 bg-gradient-to-b from-emerald-400 via-slate-200 to-slate-200 sm:left-[13px]"
+              />
+              {visits.map((visit, visitIdx) => {
+                const expanded = expandedVisitIds.has(visit.id);
+                const hasPodograma =
+                  visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
+                const linkedTicket =
+                  tickets.find((tk) => tk.visit_id === visit.id && tk.estado !== 'cancelado') ?? null;
 
-              return (
-                <article
-                  key={visit.id}
-                  className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
-                >
+                return (
+                  <div key={visit.id} className="relative">
+                    {/* Timeline Node Dot */}
+                    <span
+                      aria-hidden="true"
+                      className={`keep-circle absolute -left-6 top-6 flex h-5 w-5 items-center justify-center rounded-full ring-4 ring-[#f6f8f7] sm:-left-8 ${
+                        visitIdx === 0
+                          ? 'bg-emerald-600 shadow-sm'
+                          : 'border-2 border-emerald-500 bg-white'
+                      }`}
+                    >
+                      {visitIdx === 0 && <span className="keep-circle h-2 w-2 rounded-full bg-white" />}
+                    </span>
+
+                    <article className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm">
                   {/* Visit Summary Bar */}
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
                     <button
@@ -1303,9 +1386,11 @@ export function PatientDetailPage({
                       />
                     </div>
                   )}
-                </article>
-              );
-            })
+                    </article>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </section>
       )}

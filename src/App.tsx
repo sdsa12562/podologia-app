@@ -328,10 +328,10 @@ export function App() {
     return (
       <>
         <TitleBar />
-        <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-50/90 via-[#f6f8f7] to-teal-50/80 p-6 text-center dark:from-[#090f1d] dark:via-[#090f1d] dark:to-[#0d192c]">
+        <div className="app-splash relative flex min-h-screen flex-col items-center justify-center overflow-hidden p-6 text-center">
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute h-80 w-80 rounded-full bg-emerald-300/25 blur-3xl dark:bg-emerald-500/10"
+            className="pointer-events-none absolute h-80 w-80 rounded-full bg-emerald-300/25 blur-3xl"
           />
           <div className="relative z-10 flex flex-col items-center">
             <img
