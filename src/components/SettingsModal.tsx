@@ -1,12 +1,16 @@
 import {
   AlertTriangle,
+  ArrowUpCircle,
+  BookOpen,
   CheckCircle2,
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   KeyRound,
   Moon,
+  Palette,
   PenTool,
   RefreshCw,
   RotateCcw,
@@ -23,7 +27,15 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
-import type { AppSettings, BackupFileInfo, StorageStats, User } from '../types';
+import type {
+  AccentColor,
+  AppSettings,
+  BackupFileInfo,
+  StorageStats,
+  UpdateCheckResult,
+  UpdateProgressEvent,
+  User,
+} from '../types';
 import { SignaturePad } from './SignaturePad';
 
 interface SettingsModalProps {
@@ -32,8 +44,46 @@ interface SettingsModalProps {
   settings: AppSettings;
   onClose: () => void;
   onSettingsUpdated: (next: AppSettings) => void;
+  onUpdateStatusChange?: (hasUpdate: boolean) => void;
   onDataRestored: () => void;
 }
+
+const ACCENT_PRESETS: {
+  value: AccentColor;
+  label: string;
+  desc: string;
+  primary: string;
+  soft: string;
+}[] = [
+  {
+    value: 'emerald',
+    label: 'Esmeralda',
+    desc: 'Verde clínico clásico',
+    primary: '#047857',
+    soft: '#d1fae5',
+  },
+  {
+    value: 'turquoise',
+    label: 'Turquesa Logo',
+    desc: 'A juego con el logotipo',
+    primary: '#0f766e',
+    soft: '#ccfbf1',
+  },
+  {
+    value: 'blue',
+    label: 'Azul Clínico',
+    desc: 'Fresco y profesional',
+    primary: '#0369a1',
+    soft: '#e0f2fe',
+  },
+  {
+    value: 'sage',
+    label: 'Salvia Suave',
+    desc: 'Botánico y relajante',
+    primary: '#355f42',
+    soft: '#e1efe4',
+  },
+];
 
 const FONT_SIZE_OPTIONS: {
   value: AppSettings['font_size'];
@@ -78,6 +128,7 @@ export function SettingsModal({
   settings,
   onClose,
   onSettingsUpdated,
+  onUpdateStatusChange,
   onDataRestored,
 }: SettingsModalProps) {
   const isAdmin = user.role === 'podologa';
@@ -125,6 +176,127 @@ export function SettingsModal({
   const [savingStaff, setSavingStaff] = useState(false);
   const [resettingUserId, setResettingUserId] = useState<number | null>(null);
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
+
+  // App updates state (GitHub Releases + local .exe fallback)
+  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [showTokenInput, setShowTokenInput] = useState(false);
+  const [githubTokenDraft, setGithubTokenDraft] = useState('');
+  const [savingToken, setSavingToken] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    if (window.podologiaAPI?.getAppConfig) {
+      window.podologiaAPI
+        .getAppConfig()
+        .then((cfg) => {
+          if (cfg.version) setAppVersion(cfg.version);
+        })
+        .catch(() => {});
+    }
+    const unsub = window.podologiaAPI?.onUpdateProgress?.((prog) => {
+      setUpdateProgress(prog);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [open]);
+
+  async function handleCheckForUpdates() {
+    if (!window.podologiaAPI?.checkForUpdates) {
+      setFeedback({
+        type: 'error',
+        text: 'El verificador de actualizaciones funciona desde la aplicación de escritorio instalada.',
+      });
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateProgress(null);
+    setFeedback(null);
+    try {
+      const res = await window.podologiaAPI.checkForUpdates();
+      setUpdateResult(res);
+      onUpdateStatusChange?.(Boolean(res.ok && res.updateAvailable));
+      if (res.needsToken && isAdmin) {
+        setShowTokenInput(true);
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo buscar actualizaciones.',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleDownloadAndInstallUpdate() {
+    if (!window.podologiaAPI?.downloadAndInstallUpdate || !updateResult) return;
+    setInstallingUpdate(true);
+    setUpdateProgress({ percent: 0, downloadedBytes: 0, totalBytes: updateResult.assetSizeBytes || 0 });
+    setFeedback(null);
+    try {
+      const res = await window.podologiaAPI.downloadAndInstallUpdate({
+        downloadUrl: updateResult.downloadUrl,
+        assetId: updateResult.assetId,
+        assetName: updateResult.assetName,
+        version: updateResult.latestVersion || undefined,
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: res.error || 'No se pudo descargar e instalar la actualización.',
+        });
+        setInstallingUpdate(false);
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error al iniciar la actualización.',
+      });
+      setInstallingUpdate(false);
+    }
+  }
+
+  async function handleInstallLocalExe() {
+    if (!window.podologiaAPI?.installLocalUpdateExe) return;
+    setFeedback(null);
+    const res = await window.podologiaAPI.installLocalUpdateExe();
+    if (!res.ok && !res.canceled) {
+      setFeedback({
+        type: 'error',
+        text: res.error || 'No se pudo iniciar el instalador seleccionado.',
+      });
+    }
+  }
+
+  async function handleSaveGithubToken(tokenValue: string) {
+    if (!isAdmin) return;
+    setSavingToken(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.updateSettings({ github_update_token: tokenValue });
+      onSettingsUpdated(res.settings);
+      setGithubTokenDraft('');
+      setShowTokenInput(false);
+      setFeedback({
+        type: 'success',
+        text: tokenValue.trim()
+          ? 'Token de GitHub guardado de forma local. Ahora puedes buscar actualizaciones en 1 clic.'
+          : 'Token de GitHub eliminado.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar el token.',
+      });
+    } finally {
+      setSavingToken(false);
+    }
+  }
 
   useEffect(() => {
     setFooterDraft(settings.custom_footer);
@@ -687,18 +859,66 @@ export function SettingsModal({
             </section>
           </div>
 
-          {/* Section 1B: Border / Bar Corner Style (Rounded vs Rectangular) */}
-          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Estilo de barras y tarjetas
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Elige entre barras y tarjetas con bordes redondeados o diseño rectangular recto.
-                </p>
+          {/* Section 1B: Border / Bar Corner Style & Curated Clinic Color Accents */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Curated Clinic Color Accents */}
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Palette className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Color de acento de la clínica</h3>
+                  <p className="text-xs text-slate-500">
+                    Combina la interfaz con la paleta del logotipo en Modo Día y Modo Noche.
+                  </p>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:w-80">
+              <div className="grid grid-cols-2 gap-2.5">
+                {ACCENT_PRESETS.map((preset) => {
+                  const active = (settings.accent_color ?? 'emerald') === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      disabled={savingPref}
+                      onClick={() =>
+                        void handleUpdatePreference(
+                          { accent_color: preset.value },
+                          `Acento "${preset.label}" aplicado.`
+                        )
+                      }
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border-2 px-3 py-2 text-left transition ${
+                        active
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        className="keep-circle flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-inner"
+                        style={{ backgroundColor: preset.soft, border: `2px solid ${preset.primary}` }}
+                      >
+                        <span
+                          className="keep-circle h-3.5 w-3.5 rounded-full"
+                          style={{ backgroundColor: preset.primary }}
+                        />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-extrabold">{preset.label}</span>
+                        <span className="block truncate text-[10px] text-slate-500">{preset.desc}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Border / Bar Corner Style (Rounded vs Rectangular) */}
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <h3 className="text-base font-bold text-slate-900">Estilo de barras y tarjetas</h3>
+              <p className="mb-4 mt-1 text-xs text-slate-500">
+                Elige entre bordes redondeados o diseño rectangular recto (los puntos del Mapa Podal
+                se mantienen siempre circulares).
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   disabled={savingPref}
@@ -708,7 +928,7 @@ export function SettingsModal({
                       'Estilo redondeado aplicado.'
                     )
                   }
-                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
+                  className={`flex min-h-[54px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
                     (settings.border_style ?? 'rounded') === 'rounded'
                       ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -726,7 +946,7 @@ export function SettingsModal({
                       'Estilo rectangular aplicado.'
                     )
                   }
-                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
+                  className={`flex min-h-[54px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
                     settings.border_style === 'square'
                       ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -736,8 +956,8 @@ export function SettingsModal({
                   <span>Rectangular</span>
                 </button>
               </div>
-            </div>
-          </section>
+            </section>
+          </div>
 
           {/* Section 2: Custom Footer */}
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
@@ -1411,6 +1631,212 @@ export function SettingsModal({
                     </div>
                   </div>
                 </form>
+              </div>
+            )}
+          </section>
+          {/* Section 6: App Updates (GitHub Releases) & 1-Page Quick Guide PDF */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <ArrowUpCircle className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Actualizaciones del sistema (GitHub)
+                    </h3>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-900">
+                      v{appVersion}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Al subir una nueva versión (ej. 1.0.1) a GitHub, presiona Buscar actualizaciones
+                    para instalarla sin perder expedientes ni fotos.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingUpdate || installingUpdate}
+                  onClick={() => void handleCheckForUpdates()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-4 w-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  <span>{checkingUpdate ? 'Buscando...' : 'Buscar actualizaciones'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={installingUpdate}
+                  onClick={() => void handleInstallLocalExe()}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Instalar .exe local</span>
+                </button>
+
+                <a
+                  href="./assets/Guia_Rapida_Cuidando_Tus_Pies.pdf"
+                  download="Guia_Rapida_Cuidando_Tus_Pies.pdf"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Guía rápida (PDF)</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Update Check Result Banner */}
+            {updateResult && (
+              <div
+                className={`mt-3 rounded-xl border p-4 ${
+                  !updateResult.ok
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : updateResult.updateAvailable
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              >
+                {!updateResult.ok ? (
+                  <p className="text-xs font-semibold">{updateResult.error}</p>
+                ) : updateResult.updateAvailable ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-extrabold">
+                          ¡Nueva versión disponible: v{updateResult.latestVersion}!
+                        </p>
+                        <p className="text-xs opacity-85">
+                          Actual: v{updateResult.currentVersion} → Nueva: v{updateResult.latestVersion}
+                          {updateResult.assetSizeBytes
+                            ? ` · ${formatBytes(updateResult.assetSizeBytes)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(updateResult.downloadUrl || updateResult.assetId) && (
+                          <button
+                            type="button"
+                            disabled={installingUpdate}
+                            onClick={() => void handleDownloadAndInstallUpdate()}
+                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            <Download className="h-4 w-4" />
+                            <span>
+                              {installingUpdate
+                                ? `Descargando (${updateProgress?.percent ?? 0}%)...`
+                                : `Descargar e instalar v${updateResult.latestVersion}`}
+                            </span>
+                          </button>
+                        )}
+                        {updateResult.htmlUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.podologiaAPI?.openExternalUrl
+                                ? void window.podologiaAPI.openExternalUrl(updateResult.htmlUrl!)
+                                : window.open(updateResult.htmlUrl, '_blank', 'noopener,noreferrer')
+                            }
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Ver en GitHub</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {updateResult.releaseNotes && (
+                      <p className="whitespace-pre-line rounded-lg bg-white/80 p-2.5 text-xs text-slate-700">
+                        {updateResult.releaseNotes}
+                      </p>
+                    )}
+
+                    {installingUpdate && updateProgress && (
+                      <div className="space-y-1">
+                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-emerald-200">
+                          <div
+                            className="h-full bg-emerald-700 transition-all duration-150"
+                            style={{ width: `${updateProgress.percent}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] font-semibold">
+                          Descargado: {formatBytes(updateProgress.downloadedBytes)}
+                          {updateProgress.totalBytes > 0
+                            ? ` / ${formatBytes(updateProgress.totalBytes)} (${updateProgress.percent}%)`
+                            : ''}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>
+                      Tu aplicación está actualizada (v{updateResult.currentVersion}).
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Admin-only optional GitHub Token for private repositories */}
+            {isAdmin && (
+              <div className="mt-3 border-t border-slate-200 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Conexión GitHub:{' '}
+                    <strong className="text-slate-700">
+                      {settings.has_github_token
+                        ? 'Token configurado (listo para repositorio privado)'
+                        : 'Sin token (solo repositorios públicos)'}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowTokenInput((v) => !v)}
+                      className="text-[11px] font-bold text-emerald-700 hover:underline"
+                    >
+                      {showTokenInput
+                        ? 'Ocultar'
+                        : settings.has_github_token
+                        ? 'Cambiar token'
+                        : 'Configurar token de GitHub'}
+                    </button>
+                    {settings.has_github_token && (
+                      <button
+                        type="button"
+                        disabled={savingToken}
+                        onClick={() => void handleSaveGithubToken('')}
+                        className="text-[11px] font-bold text-red-600 hover:underline"
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showTokenInput && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={githubTokenDraft}
+                      onChange={(e) => setGithubTokenDraft(e.target.value)}
+                      placeholder="Pega tu Fine-Grained Token de GitHub (ghp_... o github_pat_...)"
+                      className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingToken || !githubTokenDraft.trim()}
+                      onClick={() => void handleSaveGithubToken(githubTokenDraft)}
+                      className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      {savingToken ? 'Guardando...' : 'Guardar token'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>

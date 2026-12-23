@@ -1,6 +1,8 @@
 import {
   BarChart3,
   Calendar,
+  ChevronsLeft,
+  ChevronsRight,
   CreditCard,
   FileSignature,
   Footprints,
@@ -8,12 +10,13 @@ import {
   Package,
   ScanLine,
   ScrollText,
+  Search,
   Settings,
   ShieldCheck,
   UserCircle2,
   Users,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { User } from '../types';
 
 export type ActiveNavSection =
@@ -27,139 +30,408 @@ export type ActiveNavSection =
   | 'reports'
   | 'logs';
 
+export interface SidebarBadges {
+  agendaTodayPending: number;
+  inventoryAlertCount: number;
+  inventoryAlertCritical: boolean;
+  updateAvailable?: boolean;
+}
+
 interface LayoutProps {
   user: User;
   activeNav: ActiveNavSection;
   onSelectNav: (nav: ActiveNavSection) => void;
   onOpenSettings: () => void;
+  onOpenQuickSearch: () => void;
   onLogout: () => void;
+  badges?: SidebarBadges;
   customFooter?: string;
   children: ReactNode;
 }
 
-const NAV_ITEMS: {
+interface NavItemDef {
   key: ActiveNavSection;
   label: string;
+  shortLabel?: string;
   icon: typeof Users;
   adminOnly?: boolean;
-}[] = [
-  { key: 'patients', label: 'Expedientes', icon: Users },
-  { key: 'mapa_podal', label: 'Mapa Podal', icon: Footprints },
-  { key: 'consentimiento', label: 'Carta de consentimiento', icon: FileSignature },
-  { key: 'inventory', label: 'Inventario', icon: Package },
-  { key: 'billing', label: 'Cobros', icon: CreditCard },
-  { key: 'ocr', label: 'Escáner OCR', icon: ScanLine },
-  { key: 'reports', label: 'Reportes', icon: BarChart3 },
-  { key: 'agenda', label: 'Agenda e inasistencias', icon: Calendar },
-  { key: 'logs', label: 'Bitácora (Logs)', icon: ScrollText, adminOnly: true },
+}
+
+interface NavGroupDef {
+  id: string;
+  label: string;
+  items: NavItemDef[];
+}
+
+const NAV_GROUPS: NavGroupDef[] = [
+  {
+    id: 'clinica',
+    label: 'Clínica',
+    items: [
+      { key: 'patients', label: 'Expedientes', icon: Users },
+      { key: 'mapa_podal', label: 'Mapa Podal', icon: Footprints },
+      { key: 'consentimiento', label: 'Carta de consentimiento', shortLabel: 'Consentimiento', icon: FileSignature },
+      { key: 'agenda', label: 'Agenda e inasistencias', shortLabel: 'Agenda', icon: Calendar },
+    ],
+  },
+  {
+    id: 'operacion',
+    label: 'Operación',
+    items: [
+      { key: 'billing', label: 'Cobros', icon: CreditCard },
+      { key: 'inventory', label: 'Inventario', icon: Package },
+      { key: 'ocr', label: 'Escáner OCR', icon: ScanLine },
+    ],
+  },
+  {
+    id: 'administracion',
+    label: 'Administración',
+    items: [
+      { key: 'reports', label: 'Reportes', icon: BarChart3 },
+      { key: 'logs', label: 'Bitácora (Logs)', shortLabel: 'Bitácora', icon: ScrollText, adminOnly: true },
+    ],
+  },
 ];
+
+const SIDEBAR_COLLAPSED_KEY = 'podologia_sidebar_collapsed';
+
+function loadSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export function Layout({
   user,
   activeNav,
   onSelectNav,
   onOpenSettings,
+  onOpenQuickSearch,
   onLogout,
+  badges,
   customFooter,
   children,
 }: LayoutProps) {
+  const [collapsed, setCollapsed] = useState<boolean>(() => loadSidebarCollapsed());
   const isAdmin = user.role === 'podologa';
   const roleLabel = isAdmin ? 'Podóloga (Administradora)' : 'Asistente';
-  const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  function renderNavBadge(key: ActiveNavSection, active: boolean) {
+    if (key === 'agenda' && badges && badges.agendaTodayPending > 0) {
+      return (
+        <span
+          title={`${badges.agendaTodayPending} cita(s) pendiente(s) hoy`}
+          className={`keep-circle inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums ${
+            active
+              ? 'bg-white/25 text-white'
+              : 'bg-emerald-100 text-emerald-800'
+          }`}
+        >
+          {badges.agendaTodayPending}
+        </span>
+      );
+    }
+
+    if (key === 'inventory' && badges && badges.inventoryAlertCount > 0) {
+      return (
+        <span
+          title={`${badges.inventoryAlertCount} artículo(s) con Stock Bajo o Por caducar`}
+          className={`keep-circle inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums ${
+            active
+              ? 'bg-white/25 text-white'
+              : badges.inventoryAlertCritical
+              ? 'bg-red-100 text-red-700'
+              : 'bg-amber-100 text-amber-800'
+          }`}
+        >
+          {badges.inventoryAlertCount}
+        </span>
+      );
+    }
+
+    return null;
+  }
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Touch-friendly Clinical Sidebar (viewport-locked with sticky bottom settings/logout) */}
-      <aside className="sticky top-0 flex h-screen w-72 shrink-0 flex-col border-r border-slate-200 bg-white">
-        <div className="shrink-0 border-b border-slate-200 px-5 py-5">
-          <div className="flex items-center gap-3">
-            <img
-              src="./assets/logo.png"
-              alt="Cuidando Tus Pies"
-              className="h-12 w-12 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-emerald-200"
-            />
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
-                Cuidando Tus Pies
-              </h1>
-              <p className="truncate text-xs font-medium text-emerald-700">
-                Podología Clínica Integral
-              </p>
+      {/* Touch-friendly Clinical Sidebar (viewport-locked, collapsible icon-rail, sticky bottom) */}
+      <aside
+        className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 ${
+          collapsed ? 'w-20' : 'w-72'
+        }`}
+      >
+        {/* Top Clinic Brand + Collapse Toggle */}
+        <div
+          className={`shrink-0 border-b border-slate-200 ${
+            collapsed ? 'flex flex-col items-center gap-2 px-2 py-3.5' : 'px-4 py-4'
+          }`}
+        >
+          <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between gap-2'}`}>
+            <div className="flex min-w-0 items-center gap-3">
+              <img
+                src="./assets/logo.png"
+                alt="Cuidando Tus Pies"
+                className={`keep-circle shrink-0 rounded-full object-cover shadow-sm ring-2 ring-emerald-200 ${
+                  collapsed ? 'h-10 w-10' : 'h-11 w-11'
+                }`}
+              />
+              {!collapsed && (
+                <div className="min-w-0">
+                  <h1 className="truncate text-base font-extrabold tracking-tight text-slate-900">
+                    Cuidando Tus Pies
+                  </h1>
+                  <p className="truncate text-[11px] font-semibold text-emerald-700">
+                    Podología Clínica Integral
+                  </p>
+                </div>
+              )}
             </div>
+
+            {!collapsed && (
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Contraer barra lateral"
+                aria-label="Contraer barra lateral"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+              >
+                <ChevronsLeft className="h-4 w-4" />
+              </button>
+            )}
           </div>
+
+          {collapsed && (
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              title="Expandir barra lateral"
+              aria-label="Expandir barra lateral"
+              className="flex h-8 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+            >
+              <ChevronsRight className="h-4 w-4" />
+            </button>
+          )}
+
+          {/* Global Quick-Jump Search Trigger (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={onOpenQuickSearch}
+            title="Buscar paciente o módulo (Ctrl+K)"
+            className={`mt-3 flex items-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500 transition hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800 ${
+              collapsed
+                ? 'h-10 w-10 justify-center p-0'
+                : 'min-h-[40px] w-full justify-between gap-2 px-3 py-1.5 text-left text-xs font-semibold'
+            }`}
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search className="h-4 w-4 shrink-0 text-emerald-700" />
+              {!collapsed && <span className="truncate">Buscar paciente...</span>}
+            </span>
+            {!collapsed && (
+              <kbd className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500">
+                Ctrl+K
+              </kbd>
+            )}
+          </button>
         </div>
 
-        <nav className="flex-1 space-y-1.5 overflow-y-auto p-4" aria-label="Navegación principal">
-          <p className="px-3 pb-1 text-xs font-bold uppercase tracking-wider text-slate-400">
-            Módulos clínicos
-          </p>
-          {visibleItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeNav === item.key;
+        {/* Grouped Scrollable Navigation */}
+        <nav
+          className={`flex-1 overflow-y-auto ${collapsed ? 'space-y-3 px-2 py-3' : 'space-y-4 p-3.5'}`}
+          aria-label="Navegación principal"
+        >
+          {NAV_GROUPS.map((group, groupIdx) => {
+            const visibleItems = group.items.filter((item) => !item.adminOnly || isAdmin);
+            if (visibleItems.length === 0) return null;
+
             return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => onSelectNav(item.key)}
-                className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-left text-sm font-semibold transition ${
-                  active
-                    ? 'bg-emerald-700 text-white shadow-sm'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
+              <div
+                key={group.id}
+                className={groupIdx > 0 ? 'border-t border-slate-100 pt-3' : ''}
               >
-                <span className="flex items-center gap-3">
-                  <Icon className="h-5 w-5 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {item.adminOnly && (
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                      active ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
-                    }`}
-                  >
-                    Admin
-                  </span>
+                {!collapsed && (
+                  <p className="mb-1.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
+                    {group.label}
+                  </p>
                 )}
-              </button>
+
+                <div className="space-y-1">
+                  {visibleItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeNav === item.key;
+                    const badge = renderNavBadge(item.key, active);
+
+                    if (collapsed) {
+                      const dotCount =
+                        item.key === 'agenda'
+                          ? badges?.agendaTodayPending ?? 0
+                          : item.key === 'inventory'
+                          ? badges?.inventoryAlertCount ?? 0
+                          : 0;
+                      const dotColor =
+                        item.key === 'inventory'
+                          ? badges?.inventoryAlertCritical
+                            ? 'bg-red-600 text-white'
+                            : 'bg-amber-500 text-white'
+                          : 'bg-emerald-600 text-white';
+
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => onSelectNav(item.key)}
+                          title={item.label}
+                          aria-label={item.label}
+                          className={`relative mx-auto flex h-12 w-12 items-center justify-center rounded-xl transition ${
+                            active
+                              ? 'bg-emerald-700 text-white shadow-sm'
+                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          }`}
+                        >
+                          <Icon className="h-5 w-5" />
+                          {dotCount > 0 && (
+                            <span
+                              className={`keep-circle absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold tabular-nums shadow-sm ${dotColor}`}
+                            >
+                              {dotCount > 99 ? '99+' : dotCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => onSelectNav(item.key)}
+                        className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-sm font-semibold transition ${
+                          active
+                            ? 'bg-emerald-700 text-white shadow-sm'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-3">
+                          <Icon className="h-[18px] w-[18px] shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {badge}
+                          {item.adminOnly && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              Admin
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </nav>
 
-        {/* Active user card & logout pinned at bottom */}
-        <div className="shrink-0 border-t border-slate-200 bg-white p-4">
-          <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
-              {isAdmin ? (
-                <ShieldCheck className="h-5 w-5" />
-              ) : (
-                <UserCircle2 className="h-5 w-5" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-slate-900">{user.nombre_completo}</p>
-              <p className="truncate text-xs font-medium text-slate-500">{roleLabel}</p>
-            </div>
-          </div>
+        {/* Active user card, Settings & Logout pinned at bottom */}
+        <div className={`shrink-0 border-t border-slate-200 bg-white ${collapsed ? 'p-2.5' : 'p-4'}`}>
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              <div
+                title={`${user.nombre_completo} · ${roleLabel}`}
+                className="keep-circle flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-800"
+              >
+                {isAdmin ? (
+                  <ShieldCheck className="h-5 w-5" />
+                ) : (
+                  <UserCircle2 className="h-5 w-5" />
+                )}
+              </div>
 
-          <div className="space-y-2">
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
-            >
-              <Settings className="h-4 w-4" />
-              <span>Configuración</span>
-            </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Configuración y actualizaciones"
+                aria-label="Configuración"
+                className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
+              >
+                <Settings className="h-4 w-4" />
+                {badges?.updateAvailable && (
+                  <span className="keep-circle absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-600 ring-2 ring-white" />
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={onLogout}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Cerrar sesión</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
+                className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3">
+                <div className="keep-circle flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
+                  {isAdmin ? (
+                    <ShieldCheck className="h-5 w-5" />
+                  ) : (
+                    <UserCircle2 className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-slate-900">{user.nombre_completo}</p>
+                  <p className="truncate text-xs font-medium text-slate-500">{roleLabel}</p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="relative flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
+                >
+                  <Settings className="h-4 w-4" />
+                  <span>Configuración</span>
+                  {badges?.updateAvailable && (
+                    <span className="keep-circle ml-1 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                      Nueva
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>Cerrar sesión</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </aside>
 

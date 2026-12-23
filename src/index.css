@@ -25,7 +25,33 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 antialiased transition-colors duration-200;
+    @apply bg-slate-50 font-sans text-slate-900 antialiased transition-colors duration-200;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+
+  /* Crisp aligned tabular numerals for prices, KPIs, stock counts, dates & tables */
+  table,
+  td,
+  th,
+  input[type='number'],
+  .tabular-nums,
+  [data-kpi],
+  .kpi-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Also enable tabular numerals globally on numeric badges/totals */
+  main,
+  aside,
+  [role='dialog'] {
+    font-variant-numeric: tabular-nums;
   }
 
   button,
@@ -34,7 +60,91 @@
   }
 }
 
-/* Optional Rectangular UI Mode (replaces rounded bars, cards, buttons, and inputs with crisp corners) */
+/* ============================================================================
+   Custom Thin Theme-Aware Desktop Scrollbars (6-8px)
+   ============================================================================ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.72);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html.dark * {
+  scrollbar-color: rgba(71, 85, 105, 0.7) transparent;
+}
+
+html.dark *::-webkit-scrollbar-thumb {
+  background-color: rgba(71, 85, 105, 0.65);
+}
+
+html.dark *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.9);
+}
+
+/* ============================================================================
+   Subtle 150ms Modal Motion (Fade backdrop + gentle scale on panel)
+   ============================================================================ */
+@keyframes modalBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalPanelPop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+[role='dialog'] {
+  animation: modalBackdropFade 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[role='dialog'] > div {
+  animation: modalPanelPop 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [role='dialog'],
+  [role='dialog'] > div {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+   Optional Rectangular UI Mode (keeps circular Mapa Podal pinpoints & avatars)
+   ============================================================================ */
 html[data-border-style='square'] .rounded-3xl {
   border-radius: 4px !important;
 }
@@ -63,7 +173,140 @@ html[data-border-style='square'] div.rounded-full:not(.keep-circle):not([class*=
   border-radius: 9999px !important;
 }
 
-/* Crisp clinical Night Mode palette with high-contrast pass across all tinted cards, alerts, VIP & charts */
+/* ============================================================================
+   Curated Clinic Color Accents (Day & Night Mode)
+   Presets: emerald (default) | turquoise (Turquesa Logo) | blue (Azul Clínico) | sage (Salvia Suave)
+   ============================================================================ */
+html[data-accent='turquoise'] {
+  --acc-50: #f0fdfa;
+  --acc-100: #ccfbf1;
+  --acc-200: #99f6e4;
+  --acc-300: #5eead4;
+  --acc-400: #2dd4bf;
+  --acc-500: #14b8a6;
+  --acc-600: #0d9488;
+  --acc-700: #0f766e;
+  --acc-800: #115e59;
+  --acc-900: #134e4a;
+  --acc-dark-50: rgba(17, 94, 89, 0.42);
+  --acc-dark-100: rgba(15, 118, 110, 0.55);
+  --acc-dark-border: rgba(45, 212, 191, 0.45);
+  --acc-dark-text-strong: #99f6e4;
+  --acc-dark-text-mid: #5eead4;
+}
+
+html[data-accent='blue'] {
+  --acc-50: #f0f9ff;
+  --acc-100: #e0f2fe;
+  --acc-200: #bae6fd;
+  --acc-300: #7dd3fc;
+  --acc-400: #38bdf8;
+  --acc-500: #0ea5e9;
+  --acc-600: #0284c7;
+  --acc-700: #0369a1;
+  --acc-800: #075985;
+  --acc-900: #0c4a6e;
+  --acc-dark-50: rgba(12, 74, 110, 0.42);
+  --acc-dark-100: rgba(7, 89, 133, 0.55);
+  --acc-dark-border: rgba(56, 189, 248, 0.45);
+  --acc-dark-text-strong: #bae6fd;
+  --acc-dark-text-mid: #7dd3fc;
+}
+
+html[data-accent='sage'] {
+  --acc-50: #f3f8f4;
+  --acc-100: #e1efe4;
+  --acc-200: #c3dfc9;
+  --acc-300: #99c6a4;
+  --acc-400: #6fa87e;
+  --acc-500: #4f8c61;
+  --acc-600: #3f734f;
+  --acc-700: #355f42;
+  --acc-800: #2b4d36;
+  --acc-900: #223d2b;
+  --acc-dark-50: rgba(43, 77, 54, 0.45);
+  --acc-dark-100: rgba(53, 95, 66, 0.58);
+  --acc-dark-border: rgba(111, 168, 126, 0.48);
+  --acc-dark-text-strong: #c3dfc9;
+  --acc-dark-text-mid: #99c6a4;
+}
+
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/70,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/50,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/40 {
+  background-color: var(--acc-50) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-100 {
+  background-color: var(--acc-100) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-500 {
+  background-color: var(--acc-500) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-600 {
+  background-color: var(--acc-600) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-700 {
+  background-color: var(--acc-700) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-800,
+html[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-800:hover {
+  background-color: var(--acc-800) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-700:hover {
+  background-color: var(--acc-700) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-50:hover {
+  background-color: var(--acc-50) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-100:hover {
+  background-color: var(--acc-100) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .text-emerald-600 {
+  color: var(--acc-600) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .text-emerald-700 {
+  color: var(--acc-700) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .text-emerald-800,
+html[data-accent]:not([data-accent='emerald']) .hover\:text-emerald-800:hover {
+  color: var(--acc-800) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .text-emerald-900,
+html[data-accent]:not([data-accent='emerald']) .text-emerald-950 {
+  color: var(--acc-900) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-200 {
+  border-color: var(--acc-200) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-300 {
+  border-color: var(--acc-300) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-400,
+html[data-accent]:not([data-accent='emerald']) .hover\:border-emerald-400:hover {
+  border-color: var(--acc-400) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-500 {
+  border-color: var(--acc-500) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-600,
+html[data-accent]:not([data-accent='emerald']) .focus\:border-emerald-600:focus {
+  border-color: var(--acc-600) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-700 {
+  border-color: var(--acc-700) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .ring-emerald-100 {
+  --tw-ring-color: var(--acc-100) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .ring-emerald-200,
+html[data-accent]:not([data-accent='emerald']) .focus\:ring-emerald-200:focus {
+  --tw-ring-color: var(--acc-200) !important;
+}
+
+/* ============================================================================
+   Crisp Clinical Night Mode Palette (High-Contrast Pass)
+   ============================================================================ */
 html.dark {
   color-scheme: dark;
 }
@@ -145,7 +388,7 @@ html.dark .hover\:bg-slate-100:hover {
   background-color: #1e293b !important;
 }
 
-/* Emerald / Green clinical cards & banners in dark mode */
+/* Primary accent tinted cards & banners in dark mode (default emerald) */
 html.dark .bg-emerald-50,
 html.dark .bg-emerald-50\/70,
 html.dark .bg-emerald-50\/50,
@@ -168,6 +411,29 @@ html.dark .text-emerald-700 {
   color: #6ee7b7 !important;
 }
 
+/* Dark mode overrides for non-emerald accent presets */
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/70,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/50,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/40 {
+  background-color: var(--acc-dark-50) !important;
+}
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-100 {
+  background-color: var(--acc-dark-100) !important;
+}
+html.dark[data-accent]:not([data-accent='emerald']) .border-emerald-200,
+html.dark[data-accent]:not([data-accent='emerald']) .border-emerald-300 {
+  border-color: var(--acc-dark-border) !important;
+}
+html.dark[data-accent]:not([data-accent='emerald']) .text-emerald-950,
+html.dark[data-accent]:not([data-accent='emerald']) .text-emerald-900,
+html.dark[data-accent]:not([data-accent='emerald']) .text-emerald-800 {
+  color: var(--acc-dark-text-strong) !important;
+}
+html.dark[data-accent]:not([data-accent='emerald']) .text-emerald-700 {
+  color: var(--acc-dark-text-mid) !important;
+}
+
 /* Amber / Golden VIP cards, badges & buttons in dark mode */
 html.dark .bg-amber-50,
 html.dark .bg-amber-50\/70,
@@ -183,7 +449,6 @@ html.dark .border-amber-300,
 html.dark .border-amber-400 {
   border-color: rgba(245, 158, 11, 0.55) !important;
 }
-/* Keep golden VIP gradient badges vivid with dark ink while brightening amber text on dark cards */
 html.dark .text-amber-950:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']),
 html.dark .text-amber-900:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']),
 html.dark .text-amber-800:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']) {

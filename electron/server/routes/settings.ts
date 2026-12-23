@@ -19,6 +19,7 @@ router.use(requireAuth);
 const VALID_THEMES = new Set(['light', 'dark']);
 const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
 const VALID_BORDER_STYLES = new Set(['rounded', 'square']);
+const VALID_ACCENT_COLORS = new Set(['emerald', 'turquoise', 'blue', 'sage']);
 
 function getLocalDateIso(offsetDays = 0): string {
   const d = new Date();
@@ -37,6 +38,7 @@ function readAllSettings() {
     theme: getSetting('theme', 'light') as 'light' | 'dark',
     font_size: getSetting('font_size', 'normal') as 'small' | 'normal' | 'large' | 'xlarge',
     border_style: getSetting('border_style', 'rounded') as 'rounded' | 'square',
+    accent_color: getSetting('accent_color', 'emerald') as 'emerald' | 'turquoise' | 'blue' | 'sage',
     custom_footer: getSetting(
       'custom_footer',
       'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
@@ -47,6 +49,7 @@ function readAllSettings() {
     last_auto_backup_date: lastAutoDate,
     next_auto_backup_date: autoEnabled ? (lastAutoDate === todayIso ? tomorrowIso : todayIso) : '',
     professional_signature_data_url: getSetting('professional_signature_data_url', ''),
+    has_github_token: getSetting('github_update_token', '').trim().length > 0,
   };
 }
 
@@ -82,6 +85,21 @@ router.put('/', (req, res) => {
   if (typeof body.border_style === 'string' && VALID_BORDER_STYLES.has(body.border_style)) {
     setSetting('border_style', body.border_style);
     changed.push(`bordes=${body.border_style}`);
+  }
+  if (typeof body.accent_color === 'string' && VALID_ACCENT_COLORS.has(body.accent_color)) {
+    setSetting('accent_color', body.accent_color);
+    changed.push(`acento=${body.accent_color}`);
+  }
+  if (typeof body.github_update_token === 'string') {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede configurar el token de actualizaciones.',
+      });
+      return;
+    }
+    const trimmed = body.github_update_token.trim();
+    setSetting('github_update_token', trimmed);
+    changed.push(trimmed ? 'github_token=configurado' : 'github_token=eliminado');
   }
   if (typeof body.custom_footer === 'string') {
     if (!isAdmin) {

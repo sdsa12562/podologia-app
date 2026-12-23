@@ -1,0 +1,77 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read package.json version
+        id: pkg
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $ver = $pkg.version
+          $tag = "v$ver"
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Check if release tag already exists
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            echo "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $tag already exists. Skipping build."
+          } else {
+            echo "exists=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $tag not found yet. Will build and publish installer."
+          }
+
+      - name: Setup Node.js 22
+        if: steps.check.outputs.exists == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.check.outputs.exists == 'false'
+        run: npm ci
+
+      - name: Run build and tests
+        if: steps.check.outputs.exists == 'false'
+        run: npm run test:all && npm run build
+
+      - name: Package Windows NSIS installer
+        if: steps.check.outputs.exists == 'false'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --win nsis
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $ver = "${{ steps.pkg.outputs.version }}"
+          $exe = "release/CuidandoTusPies-Setup-$ver.exe"
+          gh release create $tag $exe `
+            --title "Cuidando Tus Pies v$ver" `
+            --notes "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus datos y expedientes locales se conservan intactos al actualizar."

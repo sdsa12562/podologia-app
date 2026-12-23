@@ -613,10 +613,13 @@ export interface PodogramaDraft {
   updated_at: string;
 }
 
+export type AccentColor = 'emerald' | 'turquoise' | 'blue' | 'sage';
+
 export interface AppSettings {
   theme: 'light' | 'dark';
   font_size: 'small' | 'normal' | 'large' | 'xlarge';
   border_style?: 'rounded' | 'square';
+  accent_color?: AccentColor;
   custom_footer: string;
   auto_backup_enabled: boolean;
   auto_backup_retention: number;
@@ -624,6 +627,32 @@ export interface AppSettings {
   last_auto_backup_date: string;
   next_auto_backup_date?: string;
   professional_signature_data_url?: string;
+  has_github_token?: boolean;
+  github_update_token?: string;
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  source?: 'release' | 'branch';
+  releaseName?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  htmlUrl?: string;
+  assetId?: number;
+  assetName?: string;
+  assetSizeBytes?: number;
+  downloadUrl?: string;
+  needsToken?: boolean;
+  error?: string;
+}
+
+export interface UpdateProgressEvent {
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
 }
 
 export interface DuplicatePatientMatch {
@@ -729,9 +758,19 @@ declare global {
         dataDir: string;
       }>;
       openDataDir?: () => Promise<{ ok: boolean; error?: string }>;
+      openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       selectBackupDir?: () => Promise<string | null>;
       selectRestoreFile?: () => Promise<string | null>;
       triggerNativeDictation?: () => Promise<{ ok: boolean; reason?: string }>;
+      checkForUpdates?: () => Promise<UpdateCheckResult>;
+      downloadAndInstallUpdate?: (payload: {
+        downloadUrl?: string;
+        assetId?: number;
+        assetName?: string;
+        version?: string;
+      }) => Promise<{ ok: boolean; error?: string }>;
+      installLocalUpdateExe?: () => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
+      onUpdateProgress?: (cb: (progress: UpdateProgressEvent) => void) => () => void;
     };
   }
 }

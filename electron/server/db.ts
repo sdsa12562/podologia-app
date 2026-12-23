@@ -494,12 +494,14 @@ function seedDefaultSettings(db: Database.Database): void {
     ['theme', 'light'],
     ['font_size', 'normal'],
     ['border_style', 'rounded'],
+    ['accent_color', 'emerald'],
     ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
     ['auto_backup_enabled', '1'],
     ['auto_backup_retention', '7'],
     ['auto_backup_dir', ''],
     ['last_auto_backup_date', ''],
     ['professional_signature_data_url', ''],
+    ['github_update_token', ''],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {

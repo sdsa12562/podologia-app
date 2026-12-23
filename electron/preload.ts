@@ -7,12 +7,54 @@ export interface AppConfig {
   dataDir: string;
 }
 
+export interface UpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  source?: 'release' | 'branch';
+  releaseName?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  htmlUrl?: string;
+  assetId?: number;
+  assetName?: string;
+  assetSizeBytes?: number;
+  downloadUrl?: string;
+  needsToken?: boolean;
+  error?: string;
+}
+
+export interface UpdateProgressEvent {
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 contextBridge.exposeInMainWorld('podologiaAPI', {
   getAppConfig: (): Promise<AppConfig> => ipcRenderer.invoke('app:getConfig'),
   openDataDir: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('app:openDataDir'),
+  openExternalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('app:openExternalUrl', url),
   selectBackupDir: (): Promise<string | null> => ipcRenderer.invoke('app:selectBackupDir'),
   selectRestoreFile: (): Promise<string | null> => ipcRenderer.invoke('app:selectRestoreFile'),
   triggerNativeDictation: (): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('app:triggerNativeDictation'),
+  checkForUpdates: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('app:checkForUpdates'),
+  downloadAndInstallUpdate: (payload: {
+    downloadUrl?: string;
+    assetId?: number;
+    assetName?: string;
+    version?: string;
+  }): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('app:downloadAndInstallUpdate', payload),
+  installLocalUpdateExe: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('app:installLocalUpdateExe'),
+  onUpdateProgress: (cb: (progress: UpdateProgressEvent) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: UpdateProgressEvent) =>
+      cb(progress);
+    ipcRenderer.on('app:updateProgress', handler);
+    return () => ipcRenderer.removeListener('app:updateProgress', handler);
+  },
 });

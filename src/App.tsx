@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiClient, getStoredToken } from './api/client';
-import { Layout, type ActiveNavSection } from './components/Layout';
+import { Layout, type ActiveNavSection, type SidebarBadges } from './components/Layout';
+import { QuickSearchModal } from './components/QuickSearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { AgendaPage } from './pages/AgendaPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -19,6 +20,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   font_size: 'normal',
   border_style: 'rounded',
+  accent_color: 'emerald',
   custom_footer: 'Cuidando Tus Pies · Podología Clínica',
   auto_backup_enabled: true,
   auto_backup_retention: 7,
@@ -43,6 +45,7 @@ function applyUiSettings(settings: AppSettings) {
   document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   document.documentElement.dataset.fontSize = settings.font_size;
   document.documentElement.dataset.borderStyle = settings.border_style || 'rounded';
+  document.documentElement.dataset.accent = settings.accent_color || 'emerald';
   try {
     window.localStorage.setItem(
       SETTINGS_CACHE_KEY,
@@ -50,12 +53,20 @@ function applyUiSettings(settings: AppSettings) {
         theme: settings.theme,
         font_size: settings.font_size,
         border_style: settings.border_style || 'rounded',
+        accent_color: settings.accent_color || 'emerald',
         custom_footer: settings.custom_footer,
       })
     );
   } catch {
     // ignore storage errors
   }
+}
+
+function todayIsoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
 }
 
 interface PatientPreset {
@@ -78,11 +89,64 @@ export function App() {
   const [billingPresetPatient, setBillingPresetPatient] = useState<PatientPreset | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadCachedSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
+  const [sidebarBadges, setSidebarBadges] = useState<SidebarBadges>({
+    agendaTodayPending: 0,
+    inventoryAlertCount: 0,
+    inventoryAlertCritical: false,
+    updateAvailable: false,
+  });
 
   useEffect(() => {
     applyUiSettings(settings);
   }, [settings]);
+
+  // Global Ctrl+K / Cmd+K Quick-Jump Search shortcut
+  useEffect(() => {
+    if (!user) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user]);
+
+  const refreshSidebarBadges = useCallback(async () => {
+    if (!user) return;
+    try {
+      const today = todayIsoDate();
+      const [apptRes, invRes] = await Promise.all([
+        apiClient.listAppointments({ date: today }).catch(() => null),
+        apiClient.listInventory().catch(() => null),
+      ]);
+
+      setSidebarBadges((prev) => ({
+        ...prev,
+        agendaTodayPending: apptRes ? apptRes.summary.programada : prev.agendaTodayPending,
+        inventoryAlertCount: invRes
+          ? invRes.summary.low_stock + invRes.summary.expiring_soon + invRes.summary.expired
+          : prev.inventoryAlertCount,
+        inventoryAlertCritical: invRes
+          ? invRes.summary.out_of_stock > 0 || invRes.summary.expired > 0
+          : prev.inventoryAlertCritical,
+      }));
+    } catch {
+      // keep previous counts quietly
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    void refreshSidebarBadges();
+    const interval = window.setInterval(() => {
+      void refreshSidebarBadges();
+    }, 60000);
+    return () => window.clearInterval(interval);
+  }, [user, activeNav, dataVersion, refreshSidebarBadges]);
 
   useEffect(() => {
     if (!user) return;
@@ -141,6 +205,7 @@ export function App() {
     setMapaPresetPatient(null);
     setConsentPresetPatient(null);
     setBillingPresetPatient(null);
+    setQuickSearchOpen(false);
     setActiveNav('patients');
     setUser(null);
   }
@@ -204,7 +269,7 @@ export function App() {
   if (checkingSession) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-base font-semibold text-slate-600">
-        Iniciando Podología Clínica...
+        Iniciando Cuidando Tus Pies...
       </div>
     );
   }
@@ -220,7 +285,9 @@ export function App() {
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenQuickSearch={() => setQuickSearchOpen(true)}
         onLogout={() => void handleLogout()}
+        badges={sidebarBadges}
         customFooter={settings.custom_footer}
       >
         <div key={dataVersion}>
@@ -293,12 +360,23 @@ export function App() {
         </div>
       </Layout>
 
+      <QuickSearchModal
+        open={quickSearchOpen}
+        isAdmin={user.role === 'podologa'}
+        onClose={() => setQuickSearchOpen(false)}
+        onOpenPatient={handleOpenPatient}
+        onSelectNav={handleSelectNav}
+      />
+
       <SettingsModal
         open={settingsOpen}
         user={user}
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onSettingsUpdated={(next) => setSettings(next)}
+        onUpdateStatusChange={(hasUpdate) =>
+          setSidebarBadges((prev) => ({ ...prev, updateAvailable: hasUpdate }))
+        }
         onDataRestored={() => {
           setSelectedPatientId(null);
           setDataVersion((v) => v + 1);

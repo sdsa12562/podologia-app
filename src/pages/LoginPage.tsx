@@ -5,6 +5,7 @@ import {
   HelpCircle,
   Lock,
   ShieldCheck,
+  Sparkles,
   UserCircle2,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -20,6 +21,13 @@ const FALLBACK_PROFILES: User[] = [
   { id: 2, username: 'asistente', role: 'asistente', nombre_completo: 'Asistente de Clínica' },
 ];
 
+function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Buenos días';
+  if (hour < 19) return 'Buenas tardes';
+  return 'Buenas noches';
+}
+
 export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [profiles, setProfiles] = useState<User[]>(FALLBACK_PROFILES);
   const [selectedUsername, setSelectedUsername] = useState<string>('podologa');
@@ -29,6 +37,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [showInitialHint, setShowInitialHint] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const greeting = getTimeGreeting();
 
   useEffect(() => {
     let active = true;
@@ -71,24 +80,46 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-emerald-50 via-slate-50 to-teal-50 p-4 sm:p-8">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-10">
-        {/* Clinical Branding */}
-        <div className="mb-8 text-center">
-          <img
-            src="./assets/logo.png"
-            alt="Cuidando Tus Pies"
-            className="mx-auto mb-4 h-24 w-24 rounded-full object-cover shadow-lg ring-4 ring-emerald-100"
-          />
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-50/90 via-slate-50 to-teal-50/90 p-4 sm:p-8">
+      {/* Soft ambient logo-inspired green-to-teal glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-emerald-200/35 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-teal-200/35 blur-3xl"
+      />
+
+      <div className="relative z-10 w-full max-w-lg rounded-3xl border border-slate-200/90 bg-white/95 p-6 shadow-[0_20px_60px_-15px_rgba(15,23,42,0.14)] backdrop-blur-sm sm:p-10">
+        {/* Clinical Branding + Warm Greeting */}
+        <div className="mb-7 text-center">
+          <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
+            <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+            <span>{greeting}, bienvenida a tu clínica</span>
+          </div>
+
+          <div className="relative mx-auto mb-3.5 h-24 w-24">
+            <div
+              aria-hidden="true"
+              className="keep-circle absolute -inset-1.5 rounded-full bg-gradient-to-tr from-emerald-400/40 via-teal-300/35 to-cyan-300/35 blur-md"
+            />
+            <img
+              src="./assets/logo.png"
+              alt="Cuidando Tus Pies"
+              className="keep-circle relative h-24 w-24 rounded-full object-cover shadow-md ring-4 ring-white"
+            />
+          </div>
+
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Cuidando Tus Pies
           </h1>
-          <p className="mt-1.5 text-sm font-medium text-slate-500">
-            Podología Clínica · Sistema local de expedientes
+          <p className="mt-1 text-sm font-medium text-slate-500">
+            Podología Clínica Integral · Sistema local de expedientes
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-5">
           {/* 1-Tap Role Selection Cards */}
           <div>
             <label className="mb-2.5 block text-sm font-bold text-slate-800">
@@ -113,9 +144,9 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     }`}
                   >
                     <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition ${
                         isSelected
-                          ? 'bg-emerald-700 text-white'
+                          ? 'bg-emerald-700 text-white shadow-sm'
                           : 'bg-slate-100 text-slate-600'
                       }`}
                     >
@@ -153,7 +184,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Ingresa tu contraseña"
-                className="min-h-[54px] w-full rounded-2xl border border-slate-300 bg-white pl-12 pr-14 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                className="min-h-[54px] w-full rounded-2xl border border-slate-300 bg-white pl-12 pr-14 text-base text-slate-900 transition focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
               />
               <button
                 type="button"

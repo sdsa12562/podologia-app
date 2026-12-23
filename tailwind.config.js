@@ -5,11 +5,17 @@ export default {
     extend: {
       fontFamily: {
         sans: [
+          '"Inter"',
           '-apple-system',
           'BlinkMacSystemFont',
           '"Segoe UI"',
           'Roboto',
-          'Inter',
+          'system-ui',
+          'sans-serif',
+        ],
+        display: [
+          '"Plus Jakarta Sans"',
+          '"Inter"',
           'system-ui',
           'sans-serif',
         ],

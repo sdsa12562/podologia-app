@@ -1,11 +1,158 @@
 import { spawn } from 'child_process';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import fs from 'fs';
+import http from 'http';
+import https from 'https';
+import os from 'os';
 import path from 'path';
 import { startEmbeddedServer, type StartedServer } from './server/app';
 import { runAutoDailyBackupIfNeeded } from './server/backup';
-import { closeDb, initDb } from './server/db';
+import { closeDb, getSetting, initDb } from './server/db';
 import { closeMobileBridgeServer, ensureLanBridgeServer } from './server/routes/mobileBridge';
+
+const GITHUB_OWNER = 'sdsa12562';
+const GITHUB_REPO = 'podologia-app';
+
+function compareSemver(a: string, b: string): number {
+  const cleanA = a.replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const cleanB = b.replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const maxLen = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < maxLen; i++) {
+    const va = cleanA[i] ?? 0;
+    const vb = cleanB[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function fetchGitHubJson<T>(
+  apiPath: string,
+  token: string
+): Promise<{ status: number; data: T | null; error?: string }> {
+  return new Promise((resolve) => {
+    const headers: Record<string, string> = {
+      'User-Agent': 'CuidandoTusPies-Updater',
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const req = https.request(
+      {
+        hostname: 'api.github.com',
+        path: apiPath,
+        method: 'GET',
+        headers,
+        timeout: 15000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          try {
+            const parsed = raw ? (JSON.parse(raw) as T) : null;
+            resolve({ status, data: parsed });
+          } catch {
+            resolve({ status, data: null, error: raw.slice(0, 200) });
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tiempo de espera agotado al conectar con GitHub.'));
+    });
+    req.on('error', (err) => {
+      resolve({ status: 0, data: null, error: err.message });
+    });
+    req.end();
+  });
+}
+
+function downloadFileWithRedirects(
+  urlStr: string,
+  destPath: string,
+  headers: Record<string, string>,
+  onProgress: (downloadedBytes: number, totalBytes: number) => void,
+  redirectsLeft = 5
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const parsedUrl = new URL(urlStr);
+    const client = parsedUrl.protocol === 'http:' ? http : https;
+    const isGitHubApi = parsedUrl.hostname === 'api.github.com';
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'CuidandoTusPies-Updater',
+      ...(isGitHubApi ? headers : {}),
+    };
+
+    const req = client.request(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || undefined,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'GET',
+        headers: reqHeaders,
+        timeout: 60000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            reject(new Error('Demasiadas redirecciones al descargar la actualización.'));
+            return;
+          }
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          downloadFileWithRedirects(nextUrl, destPath, headers, onProgress, redirectsLeft - 1)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Error HTTP ${status} al descargar el instalador desde GitHub.`));
+          return;
+        }
+
+        const totalBytes = Number(res.headers['content-length'] || 0);
+        let downloadedBytes = 0;
+        const out = fs.createWriteStream(destPath);
+        res.on('data', (chunk: Buffer) => {
+          downloadedBytes += chunk.length;
+          onProgress(downloadedBytes, totalBytes);
+        });
+        res.pipe(out);
+        out.on('finish', () => {
+          out.close(() => resolve());
+        });
+        out.on('error', (err) => {
+          fs.rmSync(destPath, { force: true });
+          reject(err);
+        });
+        res.on('error', (err) => {
+          out.destroy();
+          fs.rmSync(destPath, { force: true });
+          reject(err);
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tiempo de espera agotado durante la descarga.'));
+    });
+    req.on('error', (err) => {
+      fs.rmSync(destPath, { force: true });
+      reject(err);
+    });
+    req.end();
+  });
+}
 
 let mainWindow: BrowserWindow | null = null;
 let embeddedServer: StartedServer | null = null;
@@ -59,6 +206,28 @@ async function createMainWindow(serverUrl: string): Promise<void> {
 
   mainWindow = win;
 
+  // Open WhatsApp (wa.me) and all external http(s) links in the user's real browser / WhatsApp Desktop
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+      return { action: 'deny' };
+    }
+    return { action: 'allow' };
+  });
+
+  win.webContents.on('will-navigate', (event, url) => {
+    try {
+      const targetOrigin = new URL(url).origin;
+      const appOrigin = new URL(process.env.VITE_DEV_SERVER_URL || serverUrl).origin;
+      if (targetOrigin !== appOrigin && /^https?:\/\//i.test(url)) {
+        event.preventDefault();
+        void shell.openExternal(url);
+      }
+    } catch {
+      // ignore invalid URLs
+    }
+  });
+
   win.once('ready-to-show', () => {
     win.show();
   });
@@ -106,6 +275,218 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle('app:openDataDir', async () => {
     const errMsg = await shell.openPath(dataDir);
     return { ok: !errMsg, error: errMsg || undefined };
+  });
+
+  ipcMain.handle('app:openExternalUrl', async (_event, url: string) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) {
+      return { ok: false, error: 'URL externa inválida.' };
+    }
+    try {
+      await shell.openExternal(url.trim());
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo abrir el enlace.' };
+    }
+  });
+
+  ipcMain.handle('app:checkForUpdates', async () => {
+    const currentVersion = app.getVersion();
+    const token = getSetting('github_update_token', '').trim();
+
+    interface GhAsset {
+      id: number;
+      name: string;
+      size: number;
+      browser_download_url: string;
+    }
+    interface GhRelease {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+      assets?: GhAsset[];
+    }
+
+    const relRes = await fetchGitHubJson<GhRelease>(
+      `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
+      token
+    );
+
+    if (relRes.status === 200 && relRes.data?.tag_name) {
+      const latestVersion = relRes.data.tag_name.replace(/^v/i, '');
+      const exeAsset = (relRes.data.assets || []).find((a) =>
+        a.name.toLowerCase().endsWith('.exe')
+      );
+      const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+      return {
+        ok: true,
+        currentVersion,
+        latestVersion,
+        updateAvailable,
+        source: 'release' as const,
+        releaseName: relRes.data.name || `v${latestVersion}`,
+        releaseNotes: relRes.data.body || '',
+        publishedAt: relRes.data.published_at || '',
+        htmlUrl: relRes.data.html_url || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
+        assetId: exeAsset?.id,
+        assetName: exeAsset?.name,
+        assetSizeBytes: exeAsset?.size,
+        downloadUrl: exeAsset?.browser_download_url,
+      };
+    }
+
+    // Fallback: check package.json on main branch in case a commit was pushed before a Release was built
+    const pkgRes = await fetchGitHubJson<{ content?: string; html_url?: string }>(
+      `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/package.json`,
+      token
+    );
+
+    if (pkgRes.status === 200 && pkgRes.data?.content) {
+      try {
+        const decoded = Buffer.from(pkgRes.data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+        const pkgJson = JSON.parse(decoded) as { version?: string };
+        const branchVersion = (pkgJson.version || currentVersion).trim();
+        const updateAvailable = compareSemver(branchVersion, currentVersion) > 0;
+        return {
+          ok: true,
+          currentVersion,
+          latestVersion: branchVersion,
+          updateAvailable,
+          source: 'branch' as const,
+          releaseName: `Versión en GitHub (${branchVersion})`,
+          releaseNotes: updateAvailable
+            ? 'Se detectó una nueva versión en GitHub (main). El instalador .exe se genera automáticamente en GitHub Releases (tarda ~3 min tras hacer push).'
+            : 'Ya tienes instalada la última versión publicada en GitHub.',
+          htmlUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
+        };
+      } catch {
+        // fall through to error handling
+      }
+    }
+
+    if (relRes.status === 404 || relRes.status === 401 || relRes.status === 403 || pkgRes.status === 404) {
+      return {
+        ok: false,
+        currentVersion,
+        latestVersion: null,
+        updateAvailable: false,
+        needsToken: !token,
+        htmlUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
+        error: token
+          ? 'No se pudo acceder a las versiones en GitHub. Verifica que el token tenga permiso de lectura (Contents / Releases) o que exista un Release publicado.'
+          : 'El repositorio de GitHub es privado. Agrega un Token de GitHub (solo lectura) abajo para habilitar actualizaciones en 1 clic, o instala un archivo .exe local.',
+      };
+    }
+
+    return {
+      ok: false,
+      currentVersion,
+      latestVersion: null,
+      updateAvailable: false,
+      error:
+        relRes.error ||
+        pkgRes.error ||
+        'No se pudo conectar con GitHub. Verifica tu conexión a internet.',
+    };
+  });
+
+  ipcMain.handle(
+    'app:downloadAndInstallUpdate',
+    async (
+      _event,
+      payload: { downloadUrl?: string; assetId?: number; assetName?: string; version?: string }
+    ) => {
+      const token = getSetting('github_update_token', '').trim();
+      const targetUrl =
+        payload.assetId && token
+          ? `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/assets/${payload.assetId}`
+          : payload.downloadUrl || '';
+
+      if (!targetUrl) {
+        return { ok: false, error: 'Este release no contiene un instalador .exe descargable.' };
+      }
+
+      const safeName = (payload.assetName || `CuidandoTusPies-Update-${payload.version || 'latest'}.exe`).replace(
+        /[^a-zA-Z0-9._-]/g,
+        '_'
+      );
+      const destPath = path.join(os.tmpdir(), safeName);
+      const headers: Record<string, string> = {};
+      if (token && targetUrl.startsWith('https://api.github.com/')) {
+        headers.Authorization = `Bearer ${token}`;
+        headers.Accept = 'application/octet-stream';
+      }
+
+      try {
+        await downloadFileWithRedirects(targetUrl, destPath, headers, (downloadedBytes, totalBytes) => {
+          const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+          mainWindow?.webContents.send('app:updateProgress', {
+            percent,
+            downloadedBytes,
+            totalBytes,
+          });
+        });
+
+        const stat = fs.statSync(destPath);
+        const magic = Buffer.alloc(2);
+        const fd = fs.openSync(destPath, 'r');
+        fs.readSync(fd, magic, 0, 2, 0);
+        fs.closeSync(fd);
+        if (stat.size < 1024 * 1024 || magic.toString('ascii') !== 'MZ') {
+          fs.rmSync(destPath, { force: true });
+          return {
+            ok: false,
+            error: 'El archivo descargado no es un instalador de Windows válido.',
+          };
+        }
+
+        const child = spawn(destPath, [], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+
+        setTimeout(() => {
+          app.quit();
+        }, 450);
+
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'No se pudo descargar e iniciar el instalador.',
+        };
+      }
+    }
+  );
+
+  ipcMain.handle('app:installLocalUpdateExe', async () => {
+    const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+      title: 'Seleccionar instalador de actualización (.exe)',
+      properties: ['openFile'],
+      filters: [{ name: 'Instalador de Windows (.exe)', extensions: ['exe'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    const exePath = result.filePaths[0];
+    try {
+      const child = spawn(exePath, [], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      setTimeout(() => {
+        app.quit();
+      }, 450);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo iniciar el instalador seleccionado.',
+      };
+    }
   });
 
   ipcMain.handle('app:selectBackupDir', async () => {

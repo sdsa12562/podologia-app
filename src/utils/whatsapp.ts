@@ -11,5 +11,9 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message: stri
 
 export function openWhatsAppChat(phone: string | null | undefined, message: string): void {
   const url = buildWhatsAppUrl(phone, message);
+  if (window.podologiaAPI?.openExternalUrl) {
+    void window.podologiaAPI.openExternalUrl(url);
+    return;
+  }
   window.open(url, '_blank', 'noopener,noreferrer');
 }
