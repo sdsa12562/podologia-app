@@ -61,11 +61,25 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: npm run test:all && npm run build
 
+      - name: Pre-extract winCodeSign cache without macOS symlinks
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:LOCALAPPDATA 'electron-builder\Cache\winCodeSign\winCodeSign-2.6.0'
+          if (-not (Test-Path $cacheDir)) {
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            $archive = Join-Path $env:TEMP 'winCodeSign-2.6.0.7z'
+            Invoke-WebRequest -Uri 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z' -OutFile $archive
+            & 7z x $archive "-o$cacheDir" '-x!darwin' -y | Out-Null
+            Remove-Item $archive -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "winCodeSign cache ready at $cacheDir"
+
       - name: Package Windows NSIS installer
         if: steps.check.outputs.exists == 'false'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder --win nsis
+        run: npx electron-builder --win nsis --publish never
 
       - name: Publish GitHub Release
         if: steps.check.outputs.exists == 'false'

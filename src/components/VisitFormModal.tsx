@@ -17,6 +17,7 @@ import {
   Minus,
   Package,
   Plus,
+  QrCode,
   Receipt,
   Save,
   ShoppingBag,
@@ -43,6 +44,7 @@ import type {
   VisitPhoto,
 } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
+import { MobileQrUploadModal } from './MobileQrUploadModal';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
 import { VisitPhotosPanel } from './VisitPhotosPanel';
@@ -369,6 +371,7 @@ export function VisitFormModal({
   const [procedimientos, setProcedimientos] = useState<string[]>(
     initialVisit?.procedimientos ?? []
   );
+  const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
   const [customProcedure, setCustomProcedure] = useState('');
   const [podograma, setPodograma] = useState<PodogramaData>(
     initialVisit?.podograma ?? { markers: [], observaciones: '' }
@@ -399,6 +402,7 @@ export function VisitFormModal({
   const [visitComparisonsLive, setVisitComparisonsLive] = useState<PhotoComparison[]>(
     initialVisit?.comparisons ?? []
   );
+  const [qrPhotoSlot, setQrPhotoSlot] = useState<'antes' | 'despues' | null>(null);
   const beforeFileRef = useRef<HTMLInputElement | null>(null);
   const afterFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -460,6 +464,10 @@ export function VisitFormModal({
       .then(([svcs, ins, prods]) => {
         if (!active) return;
         setServicesCatalog(svcs);
+        if (initialVisit?.procedimientos?.length) {
+          const matched = matchProceduresToServices(initialVisit.procedimientos, svcs);
+          setSelectedServiceIds(matched.map((s) => s.id));
+        }
         setClinicalSupplies(ins.items);
         setRetailProducts(prods.items);
       })
@@ -620,6 +628,22 @@ export function VisitFormModal({
     }
   }
 
+  function toggleServiceProcedure(svc: ServiceCatalogItem) {
+    const isCurrentlySelected =
+      selectedServiceIds.includes(svc.id) ||
+      procedimientos.some((p) => normText(p) === normText(svc.nombre));
+
+    if (isCurrentlySelected) {
+      setSelectedServiceIds((prev) => prev.filter((id) => id !== svc.id));
+      setProcedimientos((prev) => prev.filter((p) => normText(p) !== normText(svc.nombre)));
+    } else {
+      setSelectedServiceIds((prev) => (prev.includes(svc.id) ? prev : [...prev, svc.id]));
+      setProcedimientos((prev) =>
+        prev.some((p) => normText(p) === normText(svc.nombre)) ? prev : [...prev, svc.nombre]
+      );
+    }
+  }
+
   function toggleProcedure(proc: string) {
     setProcedimientos((prev) =>
       prev.includes(proc) ? prev.filter((p) => p !== proc) : [...prev, proc]
@@ -706,7 +730,16 @@ export function VisitFormModal({
   }
 
   function prefillCartFromProcedures() {
-    const matched = matchProceduresToServices(procedimientos, servicesCatalog);
+    const activeSvcs = servicesCatalog.filter((s) => s.activo === 1);
+    const byId = new Map<number, ServiceCatalogItem>();
+    for (const id of selectedServiceIds) {
+      const found = activeSvcs.find((s) => s.id === id);
+      if (found) byId.set(found.id, found);
+    }
+    for (const svc of matchProceduresToServices(procedimientos, activeSvcs)) {
+      byId.set(svc.id, svc);
+    }
+    const matched = Array.from(byId.values());
     const lines: CheckoutCartLine[] = matched.map((svc) => {
       const isVipApplied =
         patient.es_vip === 1 &&
@@ -1576,19 +1609,34 @@ export function VisitFormModal({
                 </div>
               </div>
 
-              {/* Procedures Checklist */}
+              {/* Procedures Checklist — Exact match with Servicios Clínicos (no prices shown; auto-added to Step 3 Cart) */}
               <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
-                  Procedimientos realizados (se precargan en el cobro automático)
+                  Servicios clínicos realizados (se agregan automáticamente al carrito del Paso 3)
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {COMMON_PROCEDURES.map((proc) => {
-                    const selected = procedimientos.includes(proc);
+                  {(servicesCatalog.filter((s) => s.activo === 1).length > 0
+                    ? servicesCatalog.filter((s) => s.activo === 1)
+                    : COMMON_PROCEDURES.map((nombre, i) => ({
+                        id: -(i + 1),
+                        nombre,
+                        precio_base: 0,
+                        precio_vip: null,
+                        activo: 1,
+                      }))
+                  ).map((svc) => {
+                    const selected =
+                      (svc.id > 0 && selectedServiceIds.includes(svc.id)) ||
+                      procedimientos.some((p) => normText(p) === normText(svc.nombre));
                     return (
                       <button
-                        key={proc}
+                        key={svc.id}
                         type="button"
-                        onClick={() => toggleProcedure(proc)}
+                        onClick={() =>
+                          svc.id > 0
+                            ? toggleServiceProcedure(svc)
+                            : toggleProcedure(svc.nombre)
+                        }
                         className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
                           selected
                             ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
@@ -1596,13 +1644,19 @@ export function VisitFormModal({
                         }`}
                       >
                         {selected && <Check className="h-3.5 w-3.5" />}
-                        <span>{proc}</span>
+                        <span>{svc.nombre}</span>
                       </button>
                     );
                   })}
 
                   {procedimientos
-                    .filter((p) => !COMMON_PROCEDURES.includes(p))
+                    .filter((p) => {
+                      const activeList = servicesCatalog.filter((s) => s.activo === 1);
+                      if (activeList.length > 0) {
+                        return !activeList.some((s) => normText(s.nombre) === normText(p));
+                      }
+                      return !COMMON_PROCEDURES.includes(p);
+                    })
                     .map((proc) => (
                       <button
                         key={proc}
@@ -1766,20 +1820,31 @@ export function VisitFormModal({
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       {/* BEFORE slot */}
                       <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
-                        <div className="mb-2 flex items-center justify-between">
+                        <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="rounded-lg bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold uppercase text-amber-900">
                             Antes
                           </span>
-                          {stagedBeforePhoto && (
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setStagedBeforePhoto(null)}
-                              className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                              onClick={() => setQrPhotoSlot('antes')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                              title="Tomar o enviar foto ANTES desde tu celular por Wi-Fi local (QR)"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Quitar
+                              <QrCode className="h-3.5 w-3.5" />
+                              <span>Celular (QR)</span>
                             </button>
-                          )}
+                            {stagedBeforePhoto && (
+                              <button
+                                type="button"
+                                onClick={() => setStagedBeforePhoto(null)}
+                                className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Quitar
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {stagedBeforePhoto ? (
                           <img
@@ -1788,33 +1853,54 @@ export function VisitFormModal({
                             className="h-44 w-full rounded-xl object-cover shadow-sm"
                           />
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => beforeFileRef.current?.click()}
-                            className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-amber-300 bg-white text-xs font-bold text-amber-900 transition hover:bg-amber-50"
-                          >
-                            <Camera className="h-6 w-6 text-amber-600" />
-                            <span>Subir foto ANTES</span>
-                          </button>
+                          <div className="grid h-44 grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => beforeFileRef.current?.click()}
+                              className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-amber-300 bg-white px-2 text-center text-xs font-bold text-amber-900 transition hover:bg-amber-50"
+                            >
+                              <Camera className="h-5 w-5 text-amber-600" />
+                              <span>Desde PC</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrPhotoSlot('antes')}
+                              className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-amber-400 bg-amber-50/70 px-2 text-center text-xs font-bold text-amber-950 transition hover:bg-amber-100"
+                            >
+                              <QrCode className="h-5 w-5 text-amber-700" />
+                              <span>Desde celular (QR)</span>
+                            </button>
+                          </div>
                         )}
                       </div>
 
                       {/* AFTER slot */}
                       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3">
-                        <div className="mb-2 flex items-center justify-between">
+                        <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold uppercase text-emerald-900">
                             Después
                           </span>
-                          {stagedAfterPhoto && (
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setStagedAfterPhoto(null)}
-                              className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                              onClick={() => setQrPhotoSlot('despues')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                              title="Tomar o enviar foto DESPUÉS desde tu celular por Wi-Fi local (QR)"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Quitar
+                              <QrCode className="h-3.5 w-3.5" />
+                              <span>Celular (QR)</span>
                             </button>
-                          )}
+                            {stagedAfterPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => setStagedAfterPhoto(null)}
+                                className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Quitar
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {stagedAfterPhoto ? (
                           <img
@@ -1823,14 +1909,24 @@ export function VisitFormModal({
                             className="h-44 w-full rounded-xl object-cover shadow-sm"
                           />
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => afterFileRef.current?.click()}
-                            className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-300 bg-white text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
-                          >
-                            <Camera className="h-6 w-6 text-emerald-600" />
-                            <span>Subir foto DESPUÉS</span>
-                          </button>
+                          <div className="grid h-44 grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => afterFileRef.current?.click()}
+                              className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-emerald-300 bg-white px-2 text-center text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+                            >
+                              <Camera className="h-5 w-5 text-emerald-600" />
+                              <span>Desde PC</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrPhotoSlot('despues')}
+                              className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/70 px-2 text-center text-xs font-bold text-emerald-950 transition hover:bg-emerald-100"
+                            >
+                              <QrCode className="h-5 w-5 text-emerald-700" />
+                              <span>Desde celular (QR)</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -2554,6 +2650,30 @@ export function VisitFormModal({
             </div>
           </>
         )}
+
+        {/* Phone QR Photo Upload Modal for Before & After slots during New Consultation */}
+        <MobileQrUploadModal
+          open={qrPhotoSlot !== null}
+          target="ocr"
+          momento={qrPhotoSlot ?? 'antes'}
+          patientName={`${patient.nombres} ${patient.apellidos} (${
+            qrPhotoSlot === 'despues' ? 'Foto DESPUÉS' : 'Foto ANTES'
+          })`}
+          onOcrFileReceived={(file) => {
+            const entry = {
+              dataUrl: file.dataUrl,
+              filename: file.name || `celular-${qrPhotoSlot || 'foto'}.jpg`,
+              nota: '',
+            };
+            if (qrPhotoSlot === 'despues') {
+              setStagedAfterPhoto(entry);
+            } else {
+              setStagedBeforePhoto(entry);
+            }
+            setQrPhotoSlot(null);
+          }}
+          onClose={() => setQrPhotoSlot(null)}
+        />
 
         {/* Unsaved-changes guard overlay */}
         {confirmDiscardOpen && (

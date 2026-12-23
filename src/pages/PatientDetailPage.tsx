@@ -45,6 +45,7 @@ import type {
   PatientPayload,
   PhotoComparison,
   PodogramaReport,
+  SimplePaymentMethod,
   Ticket,
   User as AuthUser,
   Visit,
@@ -180,6 +181,65 @@ export function PatientDetailPage({
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [linkedAppointmentId, setLinkedAppointmentId] = useState<number | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  // Direct Abono / Balance Payment modal right on the Expediente
+  const [abonoModalOpen, setAbonoModalOpen] = useState(false);
+  const [abonoAmountInput, setAbonoAmountInput] = useState('');
+  const [abonoMethod, setAbonoMethod] = useState<SimplePaymentMethod>('efectivo');
+  const [abonoNote, setAbonoNote] = useState('');
+  const [savingAbono, setSavingAbono] = useState(false);
+  const [abonoError, setAbonoError] = useState<string | null>(null);
+
+  function openAbonoModal() {
+    if (!patient || patient.saldo_pendiente <= 0) return;
+    setAbonoAmountInput(patient.saldo_pendiente.toFixed(2));
+    setAbonoMethod('efectivo');
+    setAbonoNote('');
+    setAbonoError(null);
+    setAbonoModalOpen(true);
+  }
+
+  async function handleSubmitAbono(event: React.FormEvent) {
+    event.preventDefault();
+    if (!patient) return;
+    setAbonoError(null);
+    const parsed = Number(abonoAmountInput.replace(',', '.').trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setAbonoError('Ingresa un monto válido mayor a $0.00.');
+      return;
+    }
+    const maxPayable = Math.round(patient.saldo_pendiente * 100) / 100;
+    const monto = Math.min(maxPayable, Math.round(parsed * 100) / 100);
+
+    setSavingAbono(true);
+    try {
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+        now.getDate()
+      ).padStart(2, '0')}`;
+      const res = await apiClient.recordDebtPayment({
+        patient_id: patient.id,
+        fecha: todayIso,
+        monto,
+        metodo_pago: abonoMethod,
+        nota: abonoNote.trim() || undefined,
+      });
+      setPatient((prev) => (prev ? { ...prev, saldo_pendiente: res.saldo_pendiente } : prev));
+      setDebtPayments((prev) => [res.payment, ...prev]);
+      setAbonoModalOpen(false);
+      setSuccessNotice(
+        res.saldo_pendiente <= 0
+          ? `¡Saldo liquidado! Se registró el pago de ${formatMxn(monto)} (${abonoMethod}).`
+          : `Abono de ${formatMxn(monto)} registrado (${abonoMethod}). Saldo restante: ${formatMxn(
+              res.saldo_pendiente
+            )}.`
+      );
+    } catch (err) {
+      setAbonoError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
+    } finally {
+      setSavingAbono(false);
+    }
+  }
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -809,6 +869,16 @@ export function PatientDetailPage({
             >
               {formatMxn(patient.saldo_pendiente)}
             </p>
+            {patient.saldo_pendiente > 0 && (
+              <button
+                type="button"
+                onClick={openAbonoModal}
+                className="mt-2 inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl bg-red-700 px-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-red-800"
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                <span>Pagar / Abonar saldo</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -1301,23 +1371,35 @@ export function PatientDetailPage({
                 expediente.
               </p>
             </div>
-            {onOpenBilling && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenBilling({
-                    id: patient.id,
-                    apellidos: patient.apellidos,
-                    nombres: patient.nombres,
-                    telefono: patient.telefono,
-                  })
-                }
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
-              >
-                <CreditCard className="h-4 w-4" />
-                <span>Nuevo cobro</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {patient.saldo_pendiente > 0 && (
+                <button
+                  type="button"
+                  onClick={openAbonoModal}
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-red-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-red-800"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>Pagar saldo ({formatMxn(patient.saldo_pendiente)})</span>
+                </button>
+              )}
+              {onOpenBilling && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenBilling({
+                      id: patient.id,
+                      apellidos: patient.apellidos,
+                      nombres: patient.nombres,
+                      telefono: patient.telefono,
+                    })
+                  }
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>Nuevo cobro</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {tickets.length === 0 ? (
@@ -1807,6 +1889,152 @@ export function PatientDetailPage({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Direct Abono / Balance Payment Modal */}
+      {abonoModalOpen && patient && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Registrar abono a saldo pendiente"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingAbono) setAbonoModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={(e) => void handleSubmitAbono(e)}
+            className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div className="border-b border-slate-200 px-6 py-4">
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Pagar / Abonar saldo pendiente
+              </h3>
+              <p className="mt-0.5 text-xs font-medium text-slate-500">
+                {patient.apellidos}, {patient.nombres}
+              </p>
+            </div>
+
+            <div className="space-y-4 p-6">
+              <div className="flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
+                <span className="text-xs font-bold uppercase tracking-wider text-red-800">
+                  Saldo pendiente actual
+                </span>
+                <span className="text-xl font-extrabold text-red-700">
+                  {formatMxn(patient.saldo_pendiente)}
+                </span>
+              </div>
+
+              {abonoError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800">
+                  {abonoError}
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Monto que paga el paciente (MXN) *
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAbonoAmountInput(patient.saldo_pendiente.toFixed(2))}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      Liquidar todo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAbonoAmountInput((patient.saldo_pendiente / 2).toFixed(2))
+                      }
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      50%
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={abonoAmountInput}
+                  onChange={(e) =>
+                    setAbonoAmountInput(e.target.value.replace(',', '.').replace(/[^\d.]/g, ''))
+                  }
+                  placeholder="0.00"
+                  className="min-h-[50px] w-full rounded-2xl border border-slate-300 bg-white px-4 text-lg font-extrabold text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                />
+                {(() => {
+                  const val = Number(abonoAmountInput.replace(',', '.')) || 0;
+                  const remaining = Math.max(0, Math.round((patient.saldo_pendiente - val) * 100) / 100);
+                  return (
+                    <p className="mt-1.5 text-xs font-semibold text-slate-600">
+                      Nuevo saldo restante:{' '}
+                      <strong className={remaining <= 0 ? 'text-emerald-700' : 'text-amber-700'}>
+                        {formatMxn(remaining)} {remaining <= 0 ? '(Liquidado)' : ''}
+                      </strong>
+                    </p>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Método de pago
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setAbonoMethod(m)}
+                      className={`min-h-[42px] rounded-xl border text-xs font-bold capitalize transition ${
+                        abonoMethod === m
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Nota (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={abonoNote}
+                  onChange={(e) => setAbonoNote(e.target.value)}
+                  placeholder="Ej. Pagó saldo pendiente en recepción"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+              <button
+                type="button"
+                disabled={savingAbono}
+                onClick={() => setAbonoModalOpen(false)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingAbono}
+                className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+              >
+                {savingAbono ? 'Registrando...' : 'Confirmar pago'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
