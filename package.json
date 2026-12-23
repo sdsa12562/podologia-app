@@ -1,6 +1,6 @@
 {
   "name": "podologia-app",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Standalone clinical management application for Podology Clinic",
   "private": true,
   "main": "dist-electron/main.js",
@@ -21,7 +21,8 @@
     "test:phase456": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/phase456.verify.js",
     "test:scale": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/scale700.verify.js",
     "test:whatsapp": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/whatsappBot.verify.js",
-    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp"
+    "test:risk": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/riskAssessment.verify.js",
+    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp && npm run test:risk"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

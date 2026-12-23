@@ -337,12 +337,26 @@ CREATE TABLE IF NOT EXISTS whatsapp_logs (
   estimated_cost_mxn REAL DEFAULT 0,
   sent_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS risk_assessments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
+  fecha TEXT NOT NULL,
+  assessment_json TEXT NOT NULL,
+  sensibilidad_conservada INTEGER,
+  observaciones TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
 -- Secondary performance indexes for 700+ patients / multi-year clinical scale
 CREATE INDEX IF NOT EXISTS idx_patients_archivado
   ON patients (archivado);
+CREATE INDEX IF NOT EXISTS idx_risk_assessments_patient_fecha
+  ON risk_assessments (patient_id, fecha DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_sent_at
   ON whatsapp_logs (sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_patient_rule

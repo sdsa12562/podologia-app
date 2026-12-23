@@ -510,12 +510,23 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
     const podogramaReports = db
       .prepare('SELECT * FROM podograma_reports WHERE patient_id = ? ORDER BY fecha DESC, id DESC')
       .all(id) as PodogramaReportRecord[];
+    const riskAssessments = db
+      .prepare(
+        'SELECT fecha, sensibilidad_conservada, observaciones, assessment_json FROM risk_assessments WHERE patient_id = ? ORDER BY fecha DESC, id DESC'
+      )
+      .all(id) as {
+      fecha: string;
+      sensibilidad_conservada: number | null;
+      observaciones: string | null;
+      assessment_json: string;
+    }[];
 
     const today = getLocalTodayIso();
     const pdfBuf = await generateFullChartPdfBuffer({
       patient,
       visits,
       podogramaReports,
+      riskAssessments,
       generatedDate: today,
       generatedBy: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
     });

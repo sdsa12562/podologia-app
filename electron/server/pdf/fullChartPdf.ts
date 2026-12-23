@@ -48,10 +48,18 @@ function parsePodograma(json: string | null): PodogramaData {
   }
 }
 
+export interface FullChartRiskAssessment {
+  fecha: string;
+  sensibilidad_conservada: number | null;
+  observaciones: string | null;
+  assessment_json: string;
+}
+
 export interface FullChartPdfInput {
   patient: PatientRecord;
   visits: VisitRecord[];
   podogramaReports: PodogramaReportRecord[];
+  riskAssessments?: FullChartRiskAssessment[];
   generatedDate: string;
   generatedBy: string;
 }
@@ -193,6 +201,70 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
         ensureSpace(16);
         doc.text(sanitizePdfText(`- ${a}`), leftX, doc.y, { width: pageWidth });
         doc.moveDown(0.15);
+      }
+    }
+
+    // 2B. Factor de Riesgo (Sensibilidad Protectora)
+    if (input.riskAssessments && input.riskAssessments.length > 0) {
+      drawSectionTitle(
+        `Factor de Riesgo - Sensibilidad Protectora (${input.riskAssessments.length})`
+      );
+      for (const ra of input.riskAssessments.slice(0, 4)) {
+        ensureSpace(54);
+        const estadoLabel =
+          ra.sensibilidad_conservada === 1
+            ? 'Sensibilidad protectora CONSERVADA'
+            : ra.sensibilidad_conservada === 0
+              ? 'PERDIDA de sensibilidad protectora (Riesgo)'
+              : 'Evaluacion registrada';
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8.8)
+          .fillColor(ra.sensibilidad_conservada === 0 ? '#991b1b' : '#0f766e')
+          .text(sanitizePdfText(`${ra.fecha} - ${estadoLabel}`), leftX, doc.y, {
+            width: pageWidth,
+          });
+        try {
+          const parsed = JSON.parse(ra.assessment_json) as {
+            monofilamento?: {
+              derecho?: Record<string, { ensayo1?: string | null; ensayo2?: string | null; ensayo3?: string | null }>;
+              izquierdo?: Record<string, { ensayo1?: string | null; ensayo2?: string | null; ensayo3?: string | null }>;
+            };
+            diapason?: {
+              derecho?: { ensayo1?: string | null; ensayo2?: string | null; ensayo3?: string | null };
+              izquierdo?: { ensayo1?: string | null; ensayo2?: string | null; ensayo3?: string | null };
+            };
+          };
+          const scoreOf = (t?: { ensayo1?: string | null; ensayo2?: string | null; ensayo3?: string | null }) => {
+            if (!t) return '-';
+            const arr = [t.ensayo1, t.ensayo2, t.ensayo3];
+            const comp = arr.filter((x) => x === 'acierto' || x === 'error').length;
+            if (comp === 0) return '-';
+            return `${arr.filter((x) => x === 'acierto').length}/3`;
+          };
+          const md = parsed.monofilamento?.derecho;
+          const mi = parsed.monofilamento?.izquierdo;
+          const monoLine = `   Monofilamento 10 g: 1er dedo (PD ${scoreOf(md?.pulpejo_1er_dedo)} | PI ${scoreOf(mi?.pulpejo_1er_dedo)}), 1er meta (PD ${scoreOf(md?.cabeza_1er_meta)} | PI ${scoreOf(mi?.cabeza_1er_meta)}), 5to meta (PD ${scoreOf(md?.cabeza_5to_meta)} | PI ${scoreOf(mi?.cabeza_5to_meta)})`;
+          const diapLine = `   Diapason 128 Hz (Dorso 1er dedo): PD ${scoreOf(parsed.diapason?.derecho)} | PI ${scoreOf(parsed.diapason?.izquierdo)}`;
+          doc
+            .font('Helvetica')
+            .fontSize(8.2)
+            .fillColor('#334155')
+            .text(sanitizePdfText(monoLine), leftX, doc.y, { width: pageWidth })
+            .text(sanitizePdfText(diapLine), leftX, doc.y, { width: pageWidth });
+        } catch {
+          // ignore parse error
+        }
+        if (ra.observaciones?.trim()) {
+          doc
+            .font('Helvetica')
+            .fontSize(8.2)
+            .fillColor('#475569')
+            .text(sanitizePdfText(`   Observaciones: ${ra.observaciones.trim()}`), leftX, doc.y, {
+              width: pageWidth,
+            });
+        }
+        doc.moveDown(0.35);
       }
     }
 

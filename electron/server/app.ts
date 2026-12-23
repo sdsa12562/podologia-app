@@ -13,6 +13,7 @@ import mobileBridgeRoutes from './routes/mobileBridge';
 import patientsRoutes from './routes/patients';
 import podogramaRoutes from './routes/podograma';
 import reportsRoutes from './routes/reports';
+import riskAssessmentsRoutes from './routes/riskAssessments';
 import settingsRoutes from './routes/settings';
 import visitsRoutes from './routes/visits';
 import whatsappBotRoutes from './routes/whatsappBot';
@@ -66,6 +67,7 @@ export function createExpressApp(staticDir?: string): express.Express {
   app.use('/api/settings', settingsRoutes);
   app.use('/api/mobile-bridge', mobileBridgeRoutes);
   app.use('/api/reports', reportsRoutes);
+  app.use('/api/risk-assessments', riskAssessmentsRoutes);
   app.use('/api/whatsapp-bot', whatsappBotRoutes);
   app.use('/api', visitsRoutes);
   app.use('/api', documentsRoutes);

@@ -33,12 +33,15 @@ import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type {
   DiabeticFootAssessment,
+  FactorDeRiesgoData,
   InventoryItem,
   Patient,
   PatientDocument,
+  PatientRiskAssessmentsResponse,
   PaymentMethod,
   PhotoComparison,
   PodogramaData,
+  RiskAssessmentRecord,
   ServiceCatalogItem,
   Ticket,
   TicketItemType,
@@ -49,6 +52,11 @@ import type {
 } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { BeforeAfterCurtain, ZoomableImageModal } from './BeforeAfterCurtain';
+import {
+  computeOverallProtectiveSensitivity,
+  createEmptyFactorDeRiesgo,
+  FactorDeRiesgoEditor,
+} from './FactorDeRiesgoEditor';
 import { MobileQrUploadModal } from './MobileQrUploadModal';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
@@ -332,6 +340,8 @@ interface VisitFormModalProps {
   initialVisit?: Visit | null;
   previousPodograma?: PodogramaData | null;
   existingConsents?: PatientDocument[];
+  riskStatus?: PatientRiskAssessmentsResponse | null;
+  onRiskAssessmentSaved?: (record: RiskAssessmentRecord) => void;
   onConsentSigned?: (doc: PatientDocument) => void;
   onSubmit: (payload: VisitPayload, keepModalOpen?: boolean) => Promise<Visit | void>;
   onTicketCreated?: (ticket: Ticket, updatedPatient: Patient) => void;
@@ -344,6 +354,8 @@ export function VisitFormModal({
   initialVisit,
   previousPodograma = null,
   existingConsents = [],
+  riskStatus = null,
+  onRiskAssessmentSaved,
   onConsentSigned,
   onSubmit,
   onTicketCreated,
@@ -353,8 +365,17 @@ export function VisitFormModal({
   const isAdmin = currentUserRole === 'podologa';
   const latestConsent = existingConsents.find((d) => d.tipo === 'consentimiento') ?? null;
 
-  const [step, setStep] = useState<'consent' | 'diagnosis' | 'checkout' | 'done'>(
-    isEditing ? 'diagnosis' : 'consent'
+  const [liveRiskStatus, setLiveRiskStatus] = useState<PatientRiskAssessmentsResponse | null>(
+    riskStatus
+  );
+  const [riskData, setRiskData] = useState<FactorDeRiesgoData>(() => createEmptyFactorDeRiesgo());
+  const [savingRisk, setSavingRisk] = useState(false);
+  const [savedRiskRecord, setSavedRiskRecord] = useState<RiskAssessmentRecord | null>(null);
+  const [skippedRiskStep, setSkippedRiskStep] = useState(false);
+
+  const initialNeedsRisk = !isEditing && Boolean(riskStatus?.dueForAssessment);
+  const [step, setStep] = useState<'risk' | 'consent' | 'diagnosis' | 'checkout' | 'done'>(
+    isEditing ? 'diagnosis' : initialNeedsRisk ? 'risk' : 'consent'
   );
   const [showNewConsentForm, setShowNewConsentForm] = useState<boolean>(!latestConsent);
   const [signedConsentDoc, setSignedConsentDoc] = useState<PatientDocument | null>(latestConsent);
@@ -524,15 +545,34 @@ export function VisitFormModal({
       })
       .catch(() => undefined);
 
+    // Fetch live Factor de Riesgo semiannual schedule if not supplied by parent
+    if (!isEditing && !riskStatus) {
+      apiClient
+        .getPatientRiskAssessments(patient.id)
+        .then((rs) => {
+          if (!active) return;
+          setLiveRiskStatus(rs);
+          if (rs.dueForAssessment) {
+            setStep((curr) => (curr === 'consent' ? 'risk' : curr));
+          }
+        })
+        .catch(() => undefined);
+    }
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [isEditing, patient.id, riskStatus]);
+
+  const riskOverall = computeOverallProtectiveSensitivity(riskData);
+  const riskHasInput =
+    riskOverall.evaluatedCount > 0 || riskData.observaciones.trim().length > 0;
 
   const isDirty =
     step !== 'done' &&
     !savedVisit &&
-    (Boolean(patientSigUrl) ||
+    ((!savedRiskRecord && riskHasInput) ||
+      Boolean(patientSigUrl) ||
       motivoConsulta.trim() !== (initialVisit?.motivo_consulta ?? '') ||
       diagnostico.trim() !== (initialVisit?.diagnostico ?? '') ||
       pedigrafia.trim() !== (initialVisit?.pedigrafia ?? '') ||
@@ -550,7 +590,7 @@ export function VisitFormModal({
       Object.values(usedSupplies).some((q) => q > 0));
 
   function requestClose() {
-    if (saving || savingConsent || submittingCheckout) return;
+    if (saving || savingConsent || savingRisk || submittingCheckout) return;
     if (isDirty) {
       setConfirmDiscardOpen(true);
     } else {
@@ -611,6 +651,41 @@ export function VisitFormModal({
       setMixEfectivo(montoPagado.toFixed(2));
     }
   }, [metodoPago, montoPagado, mixTarjeta, mixTransferencia]);
+
+  async function handleSaveRiskStep() {
+    setError(null);
+    if (riskOverall.evaluatedCount === 0 && !riskData.observaciones.trim()) {
+      setError(
+        'Marca al menos un sitio en Monofilamento de 10 g, Diapasón de 128 Hz, otra modalidad o escribe una observación clínica.'
+      );
+      return;
+    }
+    setSavingRisk(true);
+    try {
+      const payload = {
+        patient_id: patient.id,
+        visit_id: savedVisit?.id ?? null,
+        fecha,
+        assessment: riskData,
+        sensibilidad_conservada: riskOverall.conservada,
+        observaciones: riskData.observaciones.trim(),
+      };
+      const saved = savedRiskRecord
+        ? await apiClient.updateRiskAssessment(savedRiskRecord.id, payload)
+        : await apiClient.createRiskAssessment(payload);
+      setSavedRiskRecord(saved);
+      onRiskAssessmentSaved?.(saved);
+      setStep('consent');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la evaluación de Factor de Riesgo.'
+      );
+    } finally {
+      setSavingRisk(false);
+    }
+  }
 
   function appendDictation(
     setter: React.Dispatch<React.SetStateAction<string>>,
@@ -991,6 +1066,11 @@ export function VisitFormModal({
 
       if (result) {
         setSavedVisit(result);
+        if (savedRiskRecord && !savedRiskRecord.visit_id) {
+          void apiClient
+            .updateRiskAssessment(savedRiskRecord.id, { visit_id: result.id })
+            .catch(() => undefined);
+        }
         await deductUsedSupplies(result.id);
         await uploadStagedBeforeAfter(result.id);
       }
@@ -1239,13 +1319,15 @@ export function VisitFormModal({
               <h2 className="text-lg font-extrabold text-slate-900">
                 {isEditing && step === 'diagnosis'
                   ? 'Editar consulta clínica'
-                  : step === 'consent'
-                    ? 'Paso 1: Carta de consentimiento informado'
-                    : step === 'diagnosis'
-                      ? 'Paso 2: Diagnóstico, Mapa Podal e insumos'
-                      : step === 'checkout'
-                        ? 'Paso 3: Cobro integrado de la consulta'
-                        : 'Cierre de consulta · Próxima cita y WhatsApp'}
+                  : step === 'risk'
+                    ? 'Paso 1: Factor de Riesgo (Sensibilidad Protectora)'
+                    : step === 'consent'
+                      ? 'Paso 2: Carta de consentimiento informado'
+                      : step === 'diagnosis'
+                        ? 'Paso 3: Diagnóstico, Mapa Podal e insumos'
+                        : step === 'checkout'
+                          ? 'Paso 4: Cobro integrado de la consulta'
+                          : 'Cierre de consulta · Próxima cita y WhatsApp'}
               </h2>
               <p className="text-xs font-medium text-slate-500">
                 Paciente: {patient.apellidos}, {patient.nombres} (Expediente #{patient.id})
@@ -1263,9 +1345,41 @@ export function VisitFormModal({
           </button>
         </div>
 
-        {/* 3-Step Flow Progress Bar */}
+        {/* 4-Step Flow Progress Bar (Factor de Riesgo -> Consentimiento -> Diagnóstico -> Cobro) */}
         {!isEditing && (
-          <div className="grid shrink-0 grid-cols-3 gap-2 border-b border-slate-200 bg-slate-50 px-6 py-2.5">
+          <div className="grid shrink-0 grid-cols-2 gap-2 border-b border-slate-200 bg-slate-50 px-6 py-2.5 sm:grid-cols-4">
+            <button
+              type="button"
+              disabled={step === 'checkout' || step === 'done'}
+              onClick={() => {
+                setError(null);
+                setStep('risk');
+              }}
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition disabled:opacity-75 ${
+                step === 'risk'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : savedRiskRecord || (liveRiskStatus && !liveRiskStatus.dueForAssessment)
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : skippedRiskStep
+                      ? 'border border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border border-teal-300 bg-white text-teal-800 hover:bg-teal-50'
+              }`}
+              title={
+                liveRiskStatus?.dueReason === 'first_time'
+                  ? 'Primera evaluación de Factor de Riesgo requerida'
+                  : liveRiskStatus?.dueReason === 'semiannual_due'
+                    ? 'Revisión semestral (cada 6 meses) pendiente'
+                    : 'Factor de Riesgo vigente (toca para realizar una nueva evaluación)'
+              }
+            >
+              {savedRiskRecord || (liveRiskStatus && !liveRiskStatus.dueForAssessment) ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Activity className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">1. Factor de Riesgo</span>
+            </button>
+
             <button
               type="button"
               disabled={step === 'checkout' || step === 'done'}
@@ -1276,7 +1390,9 @@ export function VisitFormModal({
               className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition disabled:opacity-75 ${
                 step === 'consent'
                   ? 'bg-emerald-700 text-white shadow-sm'
-                  : 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : signedConsentDoc
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
               }`}
             >
               {signedConsentDoc ? (
@@ -1284,7 +1400,7 @@ export function VisitFormModal({
               ) : (
                 <FileSignature className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="truncate">1. Consentimiento</span>
+              <span className="truncate">2. Consentimiento</span>
             </button>
 
             <button
@@ -1313,7 +1429,7 @@ export function VisitFormModal({
               ) : (
                 <Lock className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="truncate">2. Diagnóstico</span>
+              <span className="truncate">3. Diagnóstico</span>
             </button>
 
             <div
@@ -1328,12 +1444,80 @@ export function VisitFormModal({
               ) : (
                 <CreditCard className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="truncate">3. Cobro y cita</span>
+              <span className="truncate">4. Cobro y cita</span>
             </div>
           </div>
         )}
 
-        {/* STEP 1: INTEGRATED CARTA DE CONSENTIMIENTO */}
+        {/* STEP 1: FACTOR DE RIESGO (First timers & every 6 months prior to consentimiento) */}
+        {step === 'risk' && !isEditing && (
+          <>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
+
+              <FactorDeRiesgoEditor
+                value={riskData}
+                onChange={setRiskData}
+                dueBadge={
+                  liveRiskStatus?.dueReason === 'first_time'
+                    ? 'Requerido: Primera vez'
+                    : liveRiskStatus?.dueReason === 'semiannual_due'
+                      ? `Revisión semestral (hace ${Math.floor((liveRiskStatus.daysSinceLast ?? 180) / 30)} meses)`
+                      : liveRiskStatus?.lastAssessmentDate
+                        ? `Última evaluación: ${liveRiskStatus.lastAssessmentDate}`
+                        : 'Evaluación semestral'
+                }
+              />
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+              <button
+                type="button"
+                disabled={savingRisk}
+                onClick={requestClose}
+                className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={savingRisk}
+                  onClick={() => {
+                    setError(null);
+                    setSkippedRiskStep(true);
+                    setStep('consent');
+                  }}
+                  className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Omitir por hoy → Consentimiento
+                </button>
+                <button
+                  type="button"
+                  disabled={savingRisk}
+                  onClick={() => void handleSaveRiskStep()}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-teal-800 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>
+                    {savingRisk
+                      ? 'Guardando evaluación...'
+                      : 'Guardar Factor de Riesgo y continuar →'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* STEP 2: INTEGRATED CARTA DE CONSENTIMIENTO */}
         {step === 'consent' && !isEditing && (
           <>
             <div className="flex-1 space-y-5 overflow-y-auto p-6">

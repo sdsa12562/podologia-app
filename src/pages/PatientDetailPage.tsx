@@ -1,11 +1,14 @@
 import {
+  Activity,
   AlertCircle,
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowLeft,
   Award,
   CalendarDays,
   CalendarPlus,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
@@ -23,17 +26,25 @@ import {
   Plus,
   Receipt,
   RefreshCw,
+  Save,
   ScanLine,
   Star,
   Stethoscope,
   Trash2,
   User,
   Users,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
+import {
+  computeOverallProtectiveSensitivity,
+  createEmptyFactorDeRiesgo,
+  FactorDeRiesgoEditor,
+  normalizeFactorDeRiesgo,
+} from '../components/FactorDeRiesgoEditor';
 import { hasRealAlertText, MedicalAlertBanner } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
@@ -47,11 +58,14 @@ import { TicketPdfModal } from './BillingPage';
 import type {
   AppointmentPayload,
   DebtPayment,
+  FactorDeRiesgoData,
   Patient,
   PatientDocument,
   PatientPayload,
+  PatientRiskAssessmentsResponse,
   PhotoComparison,
   PodogramaReport,
+  RiskAssessmentRecord,
   SimplePaymentMethod,
   Ticket,
   User as AuthUser,
@@ -94,7 +108,7 @@ interface PatientDetailPageProps {
   onDeleted: () => void;
 }
 
-type DetailTab = 'visits' | 'podograma' | 'billing' | 'documents' | 'profile';
+type DetailTab = 'visits' | 'risk' | 'podograma' | 'billing' | 'documents' | 'profile';
 
 function formatMxn(amount: number): string {
   return new Intl.NumberFormat('es-MX', {
@@ -160,6 +174,13 @@ export function PatientDetailPage({
   const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
+  const [riskInfo, setRiskInfo] = useState<PatientRiskAssessmentsResponse | null>(null);
+  const [expandedRiskIds, setExpandedRiskIds] = useState<Set<number>>(new Set());
+  const [newRiskModalOpen, setNewRiskModalOpen] = useState(false);
+  const [newRiskDraft, setNewRiskDraft] = useState<FactorDeRiesgoData>(() =>
+    createEmptyFactorDeRiesgo()
+  );
+  const [savingStandaloneRisk, setSavingStandaloneRisk] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -299,20 +320,26 @@ export function PatientDetailPage({
     setLoading(true);
     setError(null);
     try {
-      const [patientData, visitsData, docsData, podoData, ticketsData, debtData] = await Promise.all([
-        apiClient.getPatient(patientId),
-        apiClient.listVisits(patientId),
-        apiClient.listDocuments(patientId),
-        apiClient.listPodogramaReports(patientId),
-        apiClient.listTickets({ patient_id: patientId }),
-        apiClient.listDebtPayments({ patient_id: patientId }),
-      ]);
+      const [patientData, visitsData, docsData, podoData, ticketsData, debtData, riskData] =
+        await Promise.all([
+          apiClient.getPatient(patientId),
+          apiClient.listVisits(patientId),
+          apiClient.listDocuments(patientId),
+          apiClient.listPodogramaReports(patientId),
+          apiClient.listTickets({ patient_id: patientId }),
+          apiClient.listDebtPayments({ patient_id: patientId }),
+          apiClient.getPatientRiskAssessments(patientId),
+        ]);
       setPatient(patientData);
       setVisits(visitsData);
       setDocuments(docsData);
       setPodogramaReports(podoData);
       setTickets(ticketsData);
       setDebtPayments(debtData);
+      setRiskInfo(riskData);
+      setExpandedRiskIds(
+        riskData.assessments.length > 0 ? new Set([riskData.assessments[0].id]) : new Set()
+      );
       // Start Mapa Podal items minimized/collapsed by default so dates are scannable
       setExpandedPodogramaIds(new Set());
       // Expand the most recent visit by default for quick clinical review
@@ -1068,6 +1095,12 @@ export function PatientDetailPage({
         {(
           [
             { id: 'visits', label: 'Consultas clínicas', count: visits.length, icon: ClipboardList },
+            {
+              id: 'risk',
+              label: 'Factor de Riesgo',
+              count: riskInfo?.assessments.length ?? 0,
+              icon: Activity,
+            },
             { id: 'podograma', label: 'Mapa Podal', count: podogramaReports.length, icon: Footprints },
             { id: 'billing', label: 'Cobros', count: tickets.length, icon: CreditCard },
             { id: 'documents', label: 'Consentimientos y PDFs', count: documents.length, icon: FileCheck2 },
@@ -2004,6 +2037,247 @@ export function PatientDetailPage({
         </div>
       )}
 
+      {/* TAB: FACTOR DE RIESGO (Semiannual 6-Month Sensitivity Assessments) */}
+      {activeTab === 'risk' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-teal-200 bg-teal-50/70 p-5 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-teal-700 text-white">
+                <Activity className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Evaluación de Factor de Riesgo (cada 6 meses)
+                  </h3>
+                  {riskInfo?.dueForAssessment ? (
+                    <span className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                      {riskInfo.dueReason === 'first_time'
+                        ? 'Pendiente · Primera vez'
+                        : 'Pendiente · Revisión semestral'}
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                      Al día · Próxima: {formatDateEs(riskInfo?.nextDueDate ?? null)}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Monofilamento de 10 g (3 sitios por pie), Diapasón de 128 Hz (sensibilidad
+                  vibratoria dorsal) y modalidades complementarias. Se solicita automáticamente en
+                  la 1ra consulta y cada 6 meses.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNewRiskDraft(createEmptyFactorDeRiesgo());
+                setNewRiskModalOpen(true);
+              }}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-teal-700 px-5 text-xs font-extrabold text-white shadow-sm hover:bg-teal-800"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Nueva evaluación de Factor de Riesgo</span>
+            </button>
+          </div>
+
+          {!riskInfo || riskInfo.assessments.length === 0 ? (
+            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm">
+              <Activity className="mx-auto h-10 w-10 text-teal-600" />
+              <h4 className="mt-3 text-base font-extrabold text-slate-900">
+                Sin evaluaciones de Factor de Riesgo registradas aún
+              </h4>
+              <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
+                Se abrirá automáticamente como Paso 1 en la próxima consulta, o puedes registrarla
+                ahora mismo.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {riskInfo.assessments.map((rec: RiskAssessmentRecord) => {
+                const expanded = expandedRiskIds.has(rec.id);
+                const normalized = normalizeFactorDeRiesgo(rec.assessment);
+                return (
+                  <article
+                    key={rec.id}
+                    className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedRiskIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(rec.id)) next.delete(rec.id);
+                            else next.add(rec.id);
+                            return next;
+                          })
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-100 text-teal-800">
+                          <Activity className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-slate-900">
+                              {formatDateEs(rec.fecha)}
+                            </span>
+                            {rec.sensibilidad_conservada === true && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-900">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Sensibilidad protectora conservada
+                              </span>
+                            )}
+                            {rec.sensibilidad_conservada === false && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-[11px] font-extrabold text-red-900">
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                                Pérdida de sensibilidad protectora
+                              </span>
+                            )}
+                            {rec.created_by_name && (
+                              <span className="text-xs font-medium text-slate-500">
+                                · {rec.created_by_name}
+                              </span>
+                            )}
+                          </div>
+                          {rec.observaciones && (
+                            <p className="mt-0.5 truncate text-xs text-slate-500">
+                              Obs: {rec.observaciones}
+                            </p>
+                          )}
+                        </div>
+                        {expanded ? (
+                          <ChevronUp className="h-5 w-5 shrink-0 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+                        )}
+                      </button>
+
+                      {currentUser.role === 'podologa' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiClient.deleteRiskAssessment(rec.id);
+                              const refreshed = await apiClient.getPatientRiskAssessments(patient.id);
+                              setRiskInfo(refreshed);
+                              toast.success('Evaluación de Factor de Riesgo eliminada.');
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'No se pudo eliminar la evaluación.'
+                              );
+                            }
+                          }}
+                          className="inline-flex min-h-[36px] items-center rounded-xl border border-red-200 bg-white px-2.5 text-red-700 hover:bg-red-50"
+                          title="Eliminar evaluación"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {expanded && (
+                      <div className="border-t border-slate-200 bg-slate-50/40 p-5">
+                        <FactorDeRiesgoEditor value={normalized} readOnly />
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Standalone New Factor de Riesgo Modal */}
+      {newRiskModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Nueva evaluación de Factor de Riesgo
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Paciente: {patient.apellidos}, {patient.nombres} (Expediente #{patient.id})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewRiskModalOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6">
+              <FactorDeRiesgoEditor value={newRiskDraft} onChange={setNewRiskDraft} />
+            </div>
+            <div className="flex shrink-0 justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-4">
+              <button
+                type="button"
+                disabled={savingStandaloneRisk}
+                onClick={() => setNewRiskModalOpen(false)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingStandaloneRisk}
+                onClick={async () => {
+                  const overall = computeOverallProtectiveSensitivity(newRiskDraft);
+                  if (overall.evaluatedCount === 0 && !newRiskDraft.observaciones.trim()) {
+                    toast.error('Registra al menos un hallazgo u observación antes de guardar.');
+                    return;
+                  }
+                  setSavingStandaloneRisk(true);
+                  try {
+                    const now = new Date();
+                    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+                      2,
+                      '0'
+                    )}-${String(now.getDate()).padStart(2, '0')}`;
+                    await apiClient.createRiskAssessment({
+                      patient_id: patient.id,
+                      fecha: todayIso,
+                      assessment: newRiskDraft,
+                      sensibilidad_conservada: overall.conservada,
+                      observaciones: newRiskDraft.observaciones.trim(),
+                    });
+                    const refreshed = await apiClient.getPatientRiskAssessments(patient.id);
+                    setRiskInfo(refreshed);
+                    if (refreshed.assessments[0]) {
+                      setExpandedRiskIds(new Set([refreshed.assessments[0].id]));
+                    }
+                    setNewRiskModalOpen(false);
+                    toast.success('Evaluación de Factor de Riesgo guardada en el expediente.');
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error ? err.message : 'No se pudo guardar la evaluación.'
+                    );
+                  } finally {
+                    setSavingStandaloneRisk(false);
+                  }
+                }}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-teal-800 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" />
+                <span>{savingStandaloneRisk ? 'Guardando...' : 'Guardar Factor de Riesgo'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Patient Modal */}
       {editSection && (
         <PatientForm
@@ -2029,6 +2303,13 @@ export function PatientDetailPage({
             )?.podograma ?? null
           }
           existingConsents={documents}
+          riskStatus={riskInfo}
+          onRiskAssessmentSaved={() => {
+            void apiClient
+              .getPatientRiskAssessments(patient.id)
+              .then((rs) => setRiskInfo(rs))
+              .catch(() => undefined);
+          }}
           onConsentSigned={(newDoc) => setDocuments((prev) => [newDoc, ...prev])}
           onSubmit={handleSaveVisit}
           onTicketCreated={(newTicket, updatedPat) => {

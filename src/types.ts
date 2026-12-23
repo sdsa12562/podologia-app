@@ -861,6 +861,80 @@ export interface WhatsAppBotStatusResponse {
   logs: WhatsAppLogEntry[];
 }
 
+// --- Factor de Riesgo (Monofilamento 10 g + Diapasón 128 Hz + Modalidades Complementarias) ---
+export type RiskTrialOutcome = 'acierto' | 'error' | null;
+export type MonofilamentSiteKey = 'pulpejo_1er_dedo' | 'cabeza_1er_meta' | 'cabeza_5to_meta';
+export type RiskModalityStatus = 'conservada' | 'disminuida' | 'ausente' | null;
+
+export interface RiskSiteTrials {
+  ensayo1: RiskTrialOutcome;
+  ensayo2: RiskTrialOutcome;
+  ensayo3: RiskTrialOutcome;
+}
+
+export interface DiapasonPinpointMarker {
+  id: string;
+  foot: 'derecho' | 'izquierdo';
+  x: number; // 0..100%
+  y: number; // 0..100%
+  zona: string;
+  trials: RiskSiteTrials;
+}
+
+export interface FactorDeRiesgoData {
+  monofilamento_usado: boolean;
+  monofilamento: {
+    derecho: Record<MonofilamentSiteKey, RiskSiteTrials>;
+    izquierdo: Record<MonofilamentSiteKey, RiskSiteTrials>;
+  };
+  ipswich_usado: boolean;
+  ipswich: {
+    derecho_aciertos: number | null;
+    izquierdo_aciertos: number | null;
+  };
+  diapason_usado: boolean;
+  diapason: {
+    derecho: RiskSiteTrials;
+    izquierdo: RiskSiteTrials;
+    extra_markers: DiapasonPinpointMarker[];
+  };
+  temperatura_usada: boolean;
+  temperatura: {
+    derecho: RiskModalityStatus;
+    izquierdo: RiskModalityStatus;
+  };
+  pinchazo_usado: boolean;
+  pinchazo: {
+    derecho: RiskModalityStatus;
+    izquierdo: RiskModalityStatus;
+  };
+  observaciones: string;
+}
+
+export interface RiskAssessmentRecord {
+  id: number;
+  patient_id: number;
+  visit_id: number | null;
+  fecha: string;
+  assessment: FactorDeRiesgoData;
+  sensibilidad_conservada: boolean | null;
+  observaciones: string;
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface PatientRiskAssessmentsResponse {
+  assessments: RiskAssessmentRecord[];
+  visitsCount: number;
+  lastAssessmentDate: string | null;
+  daysSinceLast: number | null;
+  nextDueDate: string;
+  daysUntilNextDue: number;
+  dueForAssessment: boolean;
+  dueReason: 'first_time' | 'semiannual_due' | 'up_to_date';
+}
+
 declare global {
   interface Window {
     podologiaAPI?: {

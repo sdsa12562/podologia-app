@@ -30,12 +30,15 @@ import type {
   PatientDocument,
   PatientFilter,
   PatientPayload,
+  PatientRiskAssessmentsResponse,
   PatientsListResponse,
   PhotoComparison,
   PhotoMoment,
   PodogramaDraft,
   PodogramaReport,
   RecurrentDueResponse,
+  RiskAssessmentRecord,
+  FactorDeRiesgoData,
   ServiceCatalogItem,
   SettingsResponse,
   SimplePaymentMethod,
@@ -1077,5 +1080,46 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({}),
     });
+  },
+
+  // --- Factor de Riesgo (Semiannual / First-Time Sensitivity Evaluation) ---
+  async getPatientRiskAssessments(patientId: number): Promise<PatientRiskAssessmentsResponse> {
+    return request<PatientRiskAssessmentsResponse>(`/api/risk-assessments/patient/${patientId}`);
+  },
+
+  async createRiskAssessment(payload: {
+    patient_id: number;
+    visit_id?: number | null;
+    fecha: string;
+    assessment: FactorDeRiesgoData;
+    sensibilidad_conservada: boolean | null;
+    observaciones: string;
+  }): Promise<RiskAssessmentRecord> {
+    const data = await request<{ assessment: RiskAssessmentRecord }>('/api/risk-assessments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.assessment;
+  },
+
+  async updateRiskAssessment(
+    id: number,
+    payload: {
+      visit_id?: number | null;
+      fecha?: string;
+      assessment?: FactorDeRiesgoData;
+      sensibilidad_conservada?: boolean | null;
+      observaciones?: string;
+    }
+  ): Promise<RiskAssessmentRecord> {
+    const data = await request<{ assessment: RiskAssessmentRecord }>(`/api/risk-assessments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.assessment;
+  },
+
+  async deleteRiskAssessment(id: number): Promise<void> {
+    await request(`/api/risk-assessments/${id}`, { method: 'DELETE' });
   },
 };
