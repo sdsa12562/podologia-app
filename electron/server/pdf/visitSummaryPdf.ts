@@ -1,40 +1,11 @@
-import fs from 'fs';
-import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
 import type { PatientRecord, PodogramaData, VisitRecord } from '../types';
-
-function resolveClinicLogoPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
-    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
-
-function sanitizePdfText(value: string): string {
-  return value
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2022/g, '-')
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
-}
-
-function parseSignatureBuffer(dataUrl: string): Buffer | null {
-  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
-  if (!m) return null;
-  try {
-    return Buffer.from(m[2], 'base64');
-  } catch {
-    return null;
-  }
-}
+import {
+  drawUnifiedClinicHeader,
+  drawUnifiedFooter,
+  drawUnifiedSignatureBlock,
+  sanitizePdfText,
+} from './pdfTheme';
 
 const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
@@ -87,49 +58,21 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
     const leftX = doc.page.margins.left;
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-    // Header banner with logo
-    doc.rect(leftX, 34, pageWidth, 58).fill('#047857');
-    const logoPath = resolveClinicLogoPath();
-    const titleX = logoPath ? leftX + 64 : leftX + 14;
-    if (logoPath) {
-      try {
-        doc.image(logoPath, leftX + 10, 41, { width: 44, height: 44 });
-      } catch {
-        // ignore logo errors
-      }
-    }
-
     const hasReferral = Boolean(input.visit.referencia_medica?.trim());
     const docTitle = hasReferral
-      ? 'HOJA DE RECOMENDACIONES Y REFERENCIA MEDICA'
-      : 'HOJA DE RECOMENDACIONES Y RESUMEN DE CONSULTA';
+      ? 'Hoja de Recomendaciones y Referencia Médica'
+      : 'Hoja de Recomendaciones y Resumen de Consulta';
 
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(15)
-      .text(sanitizePdfText('CUIDANDO TUS PIES'), titleX, 44);
-    doc
-      .font('Helvetica')
-      .fontSize(9.5)
-      .text(sanitizePdfText(docTitle), titleX, 64);
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(9.5)
-      .text(sanitizePdfText(`Fecha: ${input.visit.fecha}`), leftX, 50, {
-        width: pageWidth - 14,
-        align: 'right',
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(8.5)
-      .text(sanitizePdfText(`Exp. #${input.patient.id}`), leftX, 65, {
-        width: pageWidth - 14,
-        align: 'right',
-      });
+    // Unified Brand Header with circular logo
+    doc.y = drawUnifiedClinicHeader(doc, {
+      leftX,
+      pageWidth,
+      subtitle: docTitle,
+      rightTop: `Fecha: ${input.visit.fecha}`,
+      rightBottom: `Exp. #${input.patient.id}`,
+    });
 
     // Patient Card
-    doc.y = 108;
     doc.roundedRect(leftX, doc.y, pageWidth, 52, 6).fillAndStroke('#f8fafc', '#cbd5e1');
     const infoY = doc.y + 10;
     doc
@@ -300,55 +243,23 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       });
     }
 
-    // Signature Block (automatically embeds Dinorah's saved signature if configured in Settings)
-    const sigY = Math.max(doc.y + 18, doc.page.height - 132);
-    const sigWidth = 240;
-    const sigX = leftX + (pageWidth - sigWidth) / 2;
-    const savedSigDataUrl = getSetting('professional_signature_data_url', '');
-    const sigBuf = savedSigDataUrl ? parseSignatureBuffer(savedSigDataUrl) : null;
-    if (sigBuf) {
-      try {
-        doc.image(sigBuf, sigX + 45, sigY - 12, { fit: [150, 42], align: 'center' });
-      } catch {
-        // ignore invalid image
-      }
+    // Unified Signature Block + Footer
+    if (doc.y > doc.page.height - 135) {
+      doc.addPage();
     }
-    doc
-      .moveTo(sigX, sigY + 34)
-      .lineTo(sigX + sigWidth, sigY + 34)
-      .strokeColor('#64748b')
-      .lineWidth(0.9)
-      .stroke();
-    doc
-      .fillColor('#0f172a')
-      .font('Helvetica-Bold')
-      .fontSize(9.5)
-      .text(sanitizePdfText(input.profesionalNombre), sigX, sigY + 40, {
-        width: sigWidth,
-        align: 'center',
-      });
-    doc
-      .fillColor('#475569')
-      .font('Helvetica')
-      .fontSize(8.2)
-      .text(sanitizePdfText('Podología Clínica · Cuidando Tus Pies'), sigX, sigY + 53, {
-        width: sigWidth,
-        align: 'center',
-      });
+    const sigY = Math.max(doc.y + 18, doc.page.height - 132);
+    drawUnifiedSignatureBlock(doc, {
+      leftX,
+      pageWidth,
+      y: sigY,
+      profesionalNombre: input.profesionalNombre,
+    });
 
-    // Custom Footer from Settings
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies · Podología Clínica'
-    );
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(8)
-      .text(sanitizePdfText(customFooter), leftX, doc.page.height - 38, {
-        width: pageWidth,
-        align: 'center',
-      });
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: `Consulta ${input.visit.fecha} · Exp. #${input.patient.id}`,
+    });
 
     doc.end();
   });

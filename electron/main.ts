@@ -185,7 +185,41 @@ function resolveAppIconPath(): string | undefined {
   return undefined;
 }
 
+function cleanupStaleUpdateInstallers(excludeFileName?: string): void {
+  try {
+    const tmpDir = os.tmpdir();
+    const entries = fs.readdirSync(tmpDir);
+    let freedBytes = 0;
+    let removedCount = 0;
+    for (const name of entries) {
+      if (excludeFileName && name.toLowerCase() === excludeFileName.toLowerCase()) continue;
+      if (/^(CuidandoTusPies-(Setup|Update)-.+\.exe|cuidando-update-.+\.ps1)$/i.test(name)) {
+        const fullPath = path.join(tmpDir, name);
+        try {
+          const st = fs.statSync(fullPath);
+          fs.rmSync(fullPath, { force: true });
+          freedBytes += st.size;
+          removedCount++;
+        } catch {
+          // File may still be in use; will be cleaned on next launch
+        }
+      }
+    }
+    if (removedCount > 0) {
+      console.log(
+        `[updater] Cleaned ${removedCount} old temporary update file(s), freed ${(freedBytes / (1024 * 1024)).toFixed(1)} MB`
+      );
+    }
+  } catch {
+    // Ignore tmpdir enumeration errors
+  }
+}
+
 async function createMainWindow(serverUrl: string): Promise<void> {
+  const initialTheme = getSetting('theme', 'light') === 'dark' ? 'dark' : 'light';
+  const titleBarBg = initialTheme === 'dark' ? '#090f1d' : '#f6f8f7';
+  const titleBarSymbol = initialTheme === 'dark' ? '#e2e8f0' : '#0f172a';
+
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -193,8 +227,18 @@ async function createMainWindow(serverUrl: string): Promise<void> {
     minHeight: 680,
     title: 'Cuidando Tus Pies — Podología Clínica',
     icon: resolveAppIconPath(),
-    backgroundColor: '#f8fafc',
+    backgroundColor: titleBarBg,
     autoHideMenuBar: true,
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: {
+            color: titleBarBg,
+            symbolColor: titleBarSymbol,
+            height: 36,
+          },
+        }
+      : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -286,6 +330,22 @@ async function bootstrap(): Promise<void> {
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'No se pudo abrir el enlace.' };
+    }
+  });
+
+  ipcMain.handle('app:setTitleBarTheme', (_event, theme: 'light' | 'dark') => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+    const isDark = theme === 'dark';
+    const bg = isDark ? '#090f1d' : '#f6f8f7';
+    const sym = isDark ? '#e2e8f0' : '#0f172a';
+    try {
+      mainWindow.setBackgroundColor(bg);
+      if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function') {
+        mainWindow.setTitleBarOverlay({ color: bg, symbolColor: sym, height: 36 });
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
     }
   });
 
@@ -411,6 +471,8 @@ async function bootstrap(): Promise<void> {
         /[^a-zA-Z0-9._-]/g,
         '_'
       );
+      // Remove any older temporary update installers first so updates never accumulate on disk
+      cleanupStaleUpdateInstallers(safeName);
       const destPath = path.join(os.tmpdir(), safeName);
       const headers: Record<string, string> = {};
       if (token && targetUrl.startsWith('https://api.github.com/')) {
@@ -574,6 +636,11 @@ public class WinKeyHelper {
   autoBackupTimer = setInterval(() => {
     void runAutoDailyBackupIfNeeded(dataDir);
   }, 1000 * 60 * 60 * 6);
+
+  // Sweep any leftover temporary update installers after startup so disk space is never wasted
+  setTimeout(() => {
+    cleanupStaleUpdateInstallers();
+  }, 6000);
 
   await createMainWindow(embeddedServer.url);
 }

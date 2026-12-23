@@ -7,9 +7,11 @@ import {
   Clock,
   FileSpreadsheet,
   HeartPulse,
+  LayoutList,
   Package,
   Phone,
   Pill,
+  Rows3,
   Search,
   Star,
   UserPlus,
@@ -22,6 +24,8 @@ import { CsvImportModal } from '../components/CsvImportModal';
 import type { ActiveNavSection } from '../components/Layout';
 import { hasRealAlertText } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
+import { SkeletonCardList } from '../components/Skeletons';
+import { toast } from '../components/ToastProvider';
 import type {
   Appointment,
   InventorySummary,
@@ -78,6 +82,24 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
   const [error, setError] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [density, setDensity] = useState<'comfortable' | 'compact'>(() => {
+    try {
+      return window.localStorage.getItem('podologia_patients_density') === 'compact'
+        ? 'compact'
+        : 'comfortable';
+    } catch {
+      return 'comfortable';
+    }
+  });
+
+  function updateDensity(next: 'comfortable' | 'compact') {
+    setDensity(next);
+    try {
+      window.localStorage.setItem('podologia_patients_density', next);
+    } catch {
+      // ignore
+    }
+  }
 
   // "Resumen de hoy" strip data (today's appointments + inventory alerts)
   const [todayAppointments, setTodayAppointments] = useState<Appointment[]>([]);
@@ -134,6 +156,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
   async function handleCreatePatient(payload: PatientPayload) {
     const created = await apiClient.createPatient(payload);
     setShowNewModal(false);
+    toast.success(`Expediente creado: ${created.apellidos}, ${created.nombres}`);
     onOpenPatient(created.id);
   }
 
@@ -400,7 +423,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
         </div>
       </section>
 
-      {/* Results Count Bar */}
+      {/* Results Count Bar + Row Density Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-sm text-slate-600">
         <p className="font-semibold">
           {loading
@@ -410,9 +433,43 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
               : `${patients.length} expedientes encontrados`}
           {activeLetter ? ` · Apellido con "${activeLetter}"` : ''}
         </p>
-        {elapsedMs !== null && !loading && (
-          <span className="font-mono text-xs text-slate-400">Búsqueda en {elapsedMs} ms</span>
-        )}
+        <div className="flex items-center gap-3">
+          {elapsedMs !== null && !loading && (
+            <span className="font-mono text-xs text-slate-400">Búsqueda en {elapsedMs} ms</span>
+          )}
+          <div
+            className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-sm"
+            role="group"
+            aria-label="Densidad de filas"
+          >
+            <button
+              type="button"
+              onClick={() => updateDensity('comfortable')}
+              title="Vista cómoda"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                density === 'comfortable'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <LayoutList className="h-3.5 w-3.5" />
+              <span>Cómoda</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => updateDensity('compact')}
+              title="Vista compacta para listas largas"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                density === 'compact'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Rows3 className="h-3.5 w-3.5" />
+              <span>Compacta</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {error && (
@@ -425,9 +482,11 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
       )}
 
       {/* Patient Directory List */}
-      {!loading && patients.length === 0 ? (
-        <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+      {loading ? (
+        <SkeletonCardList rows={6} />
+      ) : patients.length === 0 ? (
+        <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70">
             <Users className="h-7 w-7" />
           </div>
           <h3 className="text-lg font-bold text-slate-900">
@@ -438,7 +497,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           <p className="mt-1 text-sm text-slate-500">
             {searchQuery || activeFilter !== 'all' || activeLetter
               ? 'Prueba limpiando los filtros o registra un nuevo expediente.'
-              : 'Crea el primer expediente clínico para comenzar.'}
+              : 'Crea el primer expediente clínico o importa tu directorio CSV para comenzar.'}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-3">
             {(searchQuery || activeFilter !== 'all' || activeLetter) && (
@@ -465,7 +524,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
           {patients.map((patient) => {
             const hasDiabetes = patient.tiene_diabetes === 1;
             const hasHypertension = patient.tiene_hipertension === 1;
@@ -480,17 +539,23 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                 key={patient.id}
                 type="button"
                 onClick={() => onOpenPatient(patient.id)}
-                className={`group flex w-full flex-col justify-between gap-3 rounded-2xl border-2 bg-white p-4 text-left shadow-sm transition hover:border-emerald-500 hover:shadow-md sm:flex-row sm:items-center sm:p-5 ${
+                className={`group flex w-full flex-col justify-between rounded-2xl border bg-white text-left shadow-sm transition hover:border-emerald-500 hover:shadow-md sm:flex-row sm:items-center ${
+                  density === 'compact' ? 'gap-2 px-4 py-2.5' : 'gap-3 p-4 sm:p-5'
+                } ${
                   isOutOfScope
                     ? 'border-red-300 bg-red-50/30'
                     : isVip
                       ? 'border-amber-400 bg-gradient-to-r from-amber-50/40 via-white to-yellow-50/30'
-                      : 'border-slate-200'
+                      : 'border-slate-200/90'
                 }`}
               >
-                <div className="min-w-0 space-y-2">
+                <div className={density === 'compact' ? 'min-w-0 space-y-1' : 'min-w-0 space-y-2'}>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <h3 className="text-lg font-extrabold text-slate-900 group-hover:text-emerald-800">
+                    <h3
+                      className={`font-extrabold text-slate-900 group-hover:text-emerald-800 ${
+                        density === 'compact' ? 'text-sm' : 'text-lg'
+                      }`}
+                    >
                       {patient.apellidos},{' '}
                       <span className="font-semibold text-slate-700">{patient.nombres}</span>
                     </h3>
@@ -612,7 +677,8 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
       <CsvImportModal
         open={showImportModal}
         onClose={() => setShowImportModal(false)}
-        onImported={() => {
+        onImported={(count) => {
+          toast.success(`${count} expediente(s) importado(s) correctamente.`);
           void fetchPatients(searchQuery, activeFilter, activeLetter);
         }}
       />

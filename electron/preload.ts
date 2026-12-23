@@ -33,6 +33,8 @@ export interface UpdateProgressEvent {
 
 contextBridge.exposeInMainWorld('podologiaAPI', {
   getAppConfig: (): Promise<AppConfig> => ipcRenderer.invoke('app:getConfig'),
+  setTitleBarTheme: (theme: 'light' | 'dark'): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('app:setTitleBarTheme', theme),
   openDataDir: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('app:openDataDir'),
   openExternalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>

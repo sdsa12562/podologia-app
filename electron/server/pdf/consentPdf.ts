@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
 import type { PatientRecord } from '../types';
+import { drawCircularClinicLogo, drawUnifiedFooter, PDF_BRAND } from './pdfTheme';
 
 export const CONSENT_PROCEDURES_LIST = [
   'QUIROPODIA',
@@ -16,19 +16,6 @@ export const CONSENT_PROCEDURES_LIST = [
   'ORTONIXIA',
   'OTRO (S)',
 ] as const;
-
-function resolveClinicLogoPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
-    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
 
 export interface ConsentPdfInput {
   outputPath: string;
@@ -129,25 +116,17 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
     const pageW = doc.page.width;
     const pageH = doc.page.height;
 
-    // Top navy accent bar (matching original letterhead)
-    doc.rect(0, 0, pageW, 18).fill('#1e4e79');
+    // Top unified clinic emerald + teal accent bar
+    doc.rect(0, 0, pageW, 18).fill(PDF_BRAND.primary);
+    doc.rect(pageW - 180, 0, 180, 18).fill(PDF_BRAND.teal);
 
-    // Clinic Logo Badge (real uploaded Cuidando Tus Pies logo)
-    const logoPath = resolveClinicLogoPath();
-    if (logoPath) {
-      try {
-        doc.save();
-        doc.circle(90, 114, 62).fill('#2b7bb9');
-        doc.image(logoPath, 34, 58, { width: 112, height: 112 });
-        doc.restore();
-      } catch {
-        doc.circle(90, 114, 56).fill('#1e4e79');
-      }
-    } else {
+    // Crisp circular framed Cuidando Tus Pies logo
+    const drewLogo = drawCircularClinicLogo(doc, 90, 114, 56, PDF_BRAND.teal, 2.5);
+    if (!drewLogo) {
       doc.save();
-      doc.circle(90, 114, 56).fill('#111827');
-      doc.fillColor('#f472b6').font('Helvetica-Bold').fontSize(11).text('CUIDANDO', 34, 88, { width: 112, align: 'center' });
-      doc.fillColor('#38bdf8').font('Helvetica-Bold').fontSize(12).text('TUS PIES', 34, 132, { width: 112, align: 'center' });
+      doc.circle(90, 114, 56).fill(PDF_BRAND.primary);
+      doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(11).text('CUIDANDO', 34, 96, { width: 112, align: 'center' });
+      doc.fillColor('#a7f3d0').font('Helvetica-Bold').fontSize(12).text('TUS PIES', 34, 118, { width: 112, align: 'center' });
       doc.restore();
     }
 
@@ -567,23 +546,13 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
         width: mainW,
       });
 
-    // Bottom footer (supports custom footer from Settings)
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    );
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(7)
-      .text(
-        sanitizePdfText(
-          `${customFooter} | Folio ${input.folio} | Expediente #${input.patient.id}`
-        ),
-        32,
-        pageH - 22,
-        { width: pageW - 64, align: 'center' }
-      );
+    // Unified bottom clinic footer
+    drawUnifiedFooter(doc, {
+      leftX: 32,
+      pageWidth: pageW - 64,
+      extraSuffix: `Folio ${input.folio} · Exp. #${input.patient.id}`,
+      bottomOffset: 24,
+    });
 
     const searchableText = [
       `Carta de Consentimiento Informado Folio ${input.folio}`,

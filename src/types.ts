@@ -775,6 +775,7 @@ declare global {
         platform: string;
         dataDir: string;
       }>;
+      setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<{ ok: boolean }>;
       openDataDir?: () => Promise<{ ok: boolean; error?: string }>;
       openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       selectBackupDir?: () => Promise<string | null>;

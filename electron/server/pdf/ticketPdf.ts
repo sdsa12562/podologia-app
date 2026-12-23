@@ -1,21 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
 import type { PatientRecord, PaymentBreakdown, TicketItemRecord } from '../types';
-
-function resolveClinicLogoPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
-    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
+import {
+  drawUnifiedClinicHeader,
+  drawUnifiedFooter,
+  PDF_BRAND,
+  sanitizePdfText,
+} from './pdfTheme';
 
 export interface TicketPdfInput {
   outputPath: string;
@@ -35,15 +27,6 @@ export interface TicketPdfInput {
   atendidoPor: string;
   contadorLealtadActual: number;
   recompensaDisponibleActual: number;
-}
-
-function sanitizePdfText(value: string): string {
-  return value
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2022/g, '-')
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
 }
 
 function formatMxn(amount: number): string {
@@ -73,93 +56,76 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
     const leftX = doc.page.margins.left;
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-    // Header banner with logo
-    doc.rect(leftX, 36, pageWidth, 54).fill('#047857');
-    const logoPath = resolveClinicLogoPath();
-    const titleX = logoPath ? leftX + 62 : leftX + 14;
-    if (logoPath) {
-      try {
-        doc.image(logoPath, leftX + 10, 41, { width: 44, height: 44 });
-      } catch {
-        // ignore
-      }
-    }
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(15)
-      .text(sanitizePdfText('CUIDANDO TUS PIES'), titleX, 46);
-    doc
-      .font('Helvetica')
-      .fontSize(10)
-      .text(sanitizePdfText('COMPROBANTE DE SERVICIOS Y PRODUCTOS'), titleX, 66);
+    // Unified Brand Header with circular logo
+    doc.y = drawUnifiedClinicHeader(doc, {
+      leftX,
+      pageWidth,
+      subtitle: 'Comprobante de Servicios y Productos',
+      rightTop: `Folio: ${input.folio}`,
+      rightBottom: `Fecha: ${input.fecha}`,
+    });
 
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(11)
-      .text(sanitizePdfText(`Folio: ${input.folio}`), leftX, 50, {
-        width: pageWidth - 14,
-        align: 'right',
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(9)
-      .text(sanitizePdfText(`Fecha: ${input.fecha}`), leftX, 66, {
-        width: pageWidth - 14,
-        align: 'right',
-      });
-
-    // Patient metadata
-    doc.y = 104;
-    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(10);
+    // Patient metadata card
+    const patCardY = doc.y;
+    doc.roundedRect(leftX, patCardY, pageWidth, 42, 6).fillAndStroke(PDF_BRAND.zebraBg, PDF_BRAND.border);
+    doc.fillColor(PDF_BRAND.ink).font('Helvetica-Bold').fontSize(10);
     doc.text(
       sanitizePdfText(`Paciente: ${input.patient.apellidos}, ${input.patient.nombres} (Exp. #${input.patient.id})`),
-      leftX
+      leftX + 10,
+      patCardY + 8,
+      { width: pageWidth - 20 }
     );
-    doc.font('Helvetica').fontSize(9).fillColor('#475569');
+    doc.font('Helvetica').fontSize(8.8).fillColor(PDF_BRAND.inkMuted);
     doc.text(
       sanitizePdfText(
         `Atendió: ${input.atendidoPor}   |   Teléfono: ${input.patient.telefono || 'Sin registrar'}`
       ),
-      leftX
+      leftX + 10,
+      patCardY + 24,
+      { width: pageWidth - 20 }
     );
 
-    doc.moveDown(0.7);
+    doc.y = patCardY + 52;
 
     // Table Header
     const tableTop = doc.y;
-    doc.rect(leftX, tableTop, pageWidth, 22).fill('#f1f5f9');
-    doc.fillColor('#334155').font('Helvetica-Bold').fontSize(9);
-    doc.text('CONCEPTO', leftX + 8, tableTop + 6, { width: 270 });
-    doc.text('CANT.', leftX + 286, tableTop + 6, { width: 45, align: 'right' });
-    doc.text('P. UNIT.', leftX + 340, tableTop + 6, { width: 78, align: 'right' });
-    doc.text('SUBTOTAL', leftX + 426, tableTop + 6, { width: pageWidth - 434, align: 'right' });
+    doc.roundedRect(leftX, tableTop, pageWidth, 22, 4).fill(PDF_BRAND.softBg);
+    doc.fillColor(PDF_BRAND.primaryDark).font('Helvetica-Bold').fontSize(8.8);
+    doc.text('CONCEPTO', leftX + 8, tableTop + 6.5, { width: 270 });
+    doc.text('CANT.', leftX + 286, tableTop + 6.5, { width: 45, align: 'right' });
+    doc.text('P. UNIT.', leftX + 340, tableTop + 6.5, { width: 78, align: 'right' });
+    doc.text('SUBTOTAL', leftX + 426, tableTop + 6.5, { width: pageWidth - 434, align: 'right' });
 
-    let rowY = tableTop + 28;
-    doc.font('Helvetica').fontSize(9.5).fillColor('#0f172a');
+    let rowY = tableTop + 26;
+    doc.font('Helvetica').fontSize(9.2).fillColor(PDF_BRAND.ink);
 
-    for (const item of input.items) {
+    input.items.forEach((item, idx) => {
       const tag = item.item_tipo === 'producto' ? '[Producto] ' : '[Servicio] ';
       const desc = sanitizePdfText(`${tag}${item.descripcion}`);
-      const h = Math.max(18, doc.heightOfString(desc, { width: 270 }) + 6);
+      const h = Math.max(20, doc.heightOfString(desc, { width: 270 }) + 8);
 
-      doc.text(desc, leftX + 8, rowY, { width: 270 });
-      doc.text(String(item.cantidad), leftX + 286, rowY, { width: 45, align: 'right' });
-      doc.text(formatMxn(item.precio_unitario), leftX + 340, rowY, { width: 78, align: 'right' });
-      doc.text(formatMxn(item.subtotal), leftX + 426, rowY, {
+      if (idx % 2 === 1) {
+        doc.rect(leftX, rowY - 3, pageWidth, h).fill(PDF_BRAND.zebraBg);
+      }
+
+      doc.fillColor(PDF_BRAND.ink).font('Helvetica').fontSize(9.2);
+      doc.text(desc, leftX + 8, rowY + 1, { width: 270 });
+      doc.text(String(item.cantidad), leftX + 286, rowY + 1, { width: 45, align: 'right' });
+      doc.text(formatMxn(item.precio_unitario), leftX + 340, rowY + 1, { width: 78, align: 'right' });
+      doc.font('Helvetica-Bold');
+      doc.text(formatMxn(item.subtotal), leftX + 426, rowY + 1, {
         width: pageWidth - 434,
         align: 'right',
       });
 
       rowY += h;
       doc
-        .moveTo(leftX, rowY - 2)
-        .lineTo(leftX + pageWidth, rowY - 2)
-        .strokeColor('#e2e8f0')
-        .lineWidth(0.6)
+        .moveTo(leftX, rowY - 3)
+        .lineTo(leftX + pageWidth, rowY - 3)
+        .strokeColor(PDF_BRAND.divider)
+        .lineWidth(0.5)
         .stroke();
-    }
+    });
 
     // Totals box
     const totalsY = rowY + 12;
@@ -249,23 +215,12 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
         { width: infoBoxWidth - 20 }
       );
 
-    // Footer (custom footer from Settings)
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    );
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(8)
-      .text(
-        sanitizePdfText(
-          `${customFooter} | Comprobante interno de atención podológica (no fiscal).`
-        ),
-        leftX,
-        doc.page.height - 42,
-        { width: pageWidth, align: 'center' }
-      );
+    // Unified Clinic Footer
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: 'Comprobante interno de atención podológica (no fiscal)',
+    });
 
     stream.on('finish', () => resolve());
     stream.on('error', (err) => reject(err));

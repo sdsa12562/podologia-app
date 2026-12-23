@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { SkeletonKpiGrid, SkeletonTableRows } from '../components/Skeletons';
+import { toast } from '../components/ToastProvider';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   CashRegisterReport,
@@ -272,6 +274,19 @@ export function BillingPage({
   const [activeTab, setActiveTab] = useState<BillingTab>('pos');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (notice) {
+      toast.success(notice);
+      setNotice(null);
+    }
+  }, [notice]);
+
+  useEffect(() => {
+    if (error) {
+      toast.error(error);
+    }
+  }, [error]);
 
   // Catalogs
   const [services, setServices] = useState<ServiceCatalogItem[]>([]);
@@ -939,12 +954,6 @@ export function BillingPage({
           className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
         >
           {error}
-        </div>
-      )}
-
-      {notice && (
-        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
-          {notice}
         </div>
       )}
 
@@ -1732,8 +1741,9 @@ export function BillingPage({
           </div>
 
           {loadingCash || !cashReport ? (
-            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm font-semibold text-slate-500">
-              Calculando corte de caja...
+            <div className="space-y-4">
+              <SkeletonKpiGrid count={4} />
+              <SkeletonTableRows rows={4} />
             </div>
           ) : (
             <>

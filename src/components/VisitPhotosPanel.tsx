@@ -1,7 +1,8 @@
-import { Camera, CheckCircle2, Columns2, Download, Maximize2, Plus, QrCode, Save, Trash2, X } from 'lucide-react';
+import { Camera, CheckCircle2, Columns2, Download, Maximize2, Plus, QrCode, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type { PhotoComparison, PhotoMoment, VisitPhoto } from '../types';
+import { BeforeAfterCurtain } from './BeforeAfterCurtain';
 import { MobileQrUploadModal } from './MobileQrUploadModal';
 
 const MOMENT_META: Record<
@@ -183,6 +184,14 @@ export function VisitPhotosPanel({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<VisitPhoto | null>(null);
   const [lightboxComparison, setLightboxComparison] = useState<PhotoComparison | null>(null);
+  const [curtainPair, setCurtainPair] = useState<{
+    beforeSrc: string;
+    afterSrc: string;
+    title: string;
+    subtitle?: string;
+    savedCompositeSrc?: string;
+    onDownloadComposite?: () => void;
+  } | null>(null);
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [selectedBeforeId, setSelectedBeforeId] = useState<number | null>(null);
@@ -467,14 +476,35 @@ export function VisitPhotosPanel({
         </h4>
 
         {canCompare && (
-          <button
-            type="button"
-            onClick={openCompareModal}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-          >
-            <Columns2 className="h-4 w-4" />
-            <span>Crear y guardar comparativa Antes vs. Después</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const firstBefore = antesPhotos[0];
+                const firstAfter = despuesPhotos[0];
+                if (firstBefore && firstAfter && blobUrls[firstBefore.id] && blobUrls[firstAfter.id]) {
+                  setCurtainPair({
+                    beforeSrc: blobUrls[firstBefore.id],
+                    afterSrc: blobUrls[firstAfter.id],
+                    title: 'Comparativa interactiva Antes vs. Después',
+                    subtitle: 'Arrastra la cortina para mostrar la evolución clínica al paciente',
+                  });
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span>Cortina interactiva</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCompareModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Columns2 className="h-4 w-4" />
+              <span>Guardar PNG comparativa</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -641,7 +671,22 @@ export function VisitPhotosPanel({
                       <img
                         src={src}
                         alt={comp.titulo}
-                        onClick={() => setLightboxComparison(comp)}
+                        onClick={() => {
+                          const bSrc = comp.before_photo_id ? blobUrls[comp.before_photo_id] : undefined;
+                          const aSrc = comp.after_photo_id ? blobUrls[comp.after_photo_id] : undefined;
+                          if (bSrc && aSrc) {
+                            setCurtainPair({
+                              beforeSrc: bSrc,
+                              afterSrc: aSrc,
+                              title: comp.titulo,
+                              subtitle: comp.nota || undefined,
+                              savedCompositeSrc: src,
+                              onDownloadComposite: () => handleDownloadComparison(comp),
+                            });
+                          } else {
+                            setLightboxComparison(comp);
+                          }
+                        }}
                         className="h-full w-full cursor-pointer object-contain"
                       />
                     ) : (
@@ -654,8 +699,23 @@ export function VisitPhotosPanel({
                         <>
                           <button
                             type="button"
-                            onClick={() => setLightboxComparison(comp)}
-                            title="Ampliar comparativa"
+                            onClick={() => {
+                              const bSrc = comp.before_photo_id ? blobUrls[comp.before_photo_id] : undefined;
+                              const aSrc = comp.after_photo_id ? blobUrls[comp.after_photo_id] : undefined;
+                              if (bSrc && aSrc) {
+                                setCurtainPair({
+                                  beforeSrc: bSrc,
+                                  afterSrc: aSrc,
+                                  title: comp.titulo,
+                                  subtitle: comp.nota || undefined,
+                                  savedCompositeSrc: src,
+                                  onDownloadComposite: () => handleDownloadComparison(comp),
+                                });
+                              } else {
+                                setLightboxComparison(comp);
+                              }
+                            }}
+                            title="Abrir en cortina interactiva / ampliar"
                             className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900/75 text-white hover:bg-slate-900"
                           >
                             <Maximize2 className="h-3.5 w-3.5" />
@@ -953,6 +1013,19 @@ export function VisitPhotosPanel({
           </div>
         </div>
       )}
+      {/* Interactive Draggable Curtain Before/After Lightbox */}
+      {curtainPair && (
+        <BeforeAfterCurtain
+          beforeSrc={curtainPair.beforeSrc}
+          afterSrc={curtainPair.afterSrc}
+          title={curtainPair.title}
+          subtitle={curtainPair.subtitle}
+          savedCompositeSrc={curtainPair.savedCompositeSrc}
+          onDownloadComposite={curtainPair.onDownloadComposite}
+          onClose={() => setCurtainPair(null)}
+        />
+      )}
+
       {/* Local Wi-Fi QR Phone Upload Bridge */}
       <MobileQrUploadModal
         open={qrModalOpen}

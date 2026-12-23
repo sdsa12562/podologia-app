@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
 import type {
   PatientRecord,
   PodogramaData,
@@ -9,6 +8,7 @@ import type {
   PodogramaFoot,
   PodogramaView,
 } from '../types';
+import { drawUnifiedClinicHeader, drawUnifiedFooter, PDF_BRAND } from './pdfTheme';
 
 export interface PodogramaReportPdfInput {
   outputPath: string;
@@ -59,19 +59,6 @@ function formatDateEs(isoDate: string): string {
   }).format(new Date(y, m - 1, d));
 }
 
-function resolveClinicLogoPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
-    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
-
 function resolveFootAssetPath(foot: PodogramaFoot, view: PodogramaView): string | null {
   const filename = `${foot === 'derecho' ? 'pd' : 'pi'}-${view}.jpg`;
   const candidates = [
@@ -113,44 +100,14 @@ export function generatePodogramaReportPdf(input: PodogramaReportPdfInput): Prom
     const leftX = doc.page.margins.left;
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-    // Top Header with Cuidando Tus Pies Logo
-    doc.rect(leftX, 34, pageWidth, 56).fill('#064e3b');
-    const logoPath = resolveClinicLogoPath();
-    const textOffset = logoPath ? 64 : 16;
-    if (logoPath) {
-      try {
-        doc.image(logoPath, leftX + 10, 40, { width: 44, height: 44 });
-      } catch {
-        // ignore
-      }
-    }
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(16)
-      .text(sanitizePdfText('Cuidando Tus Pies'), leftX + textOffset, 44);
-    doc
-      .font('Helvetica')
-      .fontSize(9.5)
-      .fillColor('#d1fae5')
-      .text(sanitizePdfText('Evaluación Podológica y Mapa Podal Clínico'), leftX + textOffset, 65);
-
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(10)
-      .text(sanitizePdfText(formatDateEs(input.fecha)), leftX, 46, {
-        width: pageWidth - 16,
-        align: 'right',
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(8.5)
-      .fillColor('#a7f3d0')
-      .text(sanitizePdfText(`Protocolo ${input.folio}`), leftX, 62, {
-        width: pageWidth - 16,
-        align: 'right',
-      });
+    // Unified Clinic Header with circular framed logo
+    doc.y = drawUnifiedClinicHeader(doc, {
+      leftX,
+      pageWidth,
+      subtitle: 'Evaluación Podológica y Mapa Podal Clínico',
+      rightTop: formatDateEs(input.fecha),
+      rightBottom: `Protocolo ${input.folio}`,
+    });
 
     // Patient Info Strip
     doc.y = 100;
@@ -340,25 +297,29 @@ export function generatePodogramaReportPdf(input: PodogramaReportPdfInput): Prom
         const style = FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
         const shortFoot = marker.foot === 'derecho' ? 'PD' : 'PI';
         const lineY = doc.y;
+        const desc = `${style.label} · ${shortFoot} ${marker.view} (${marker.zone})${
+          marker.note ? ` — ${marker.note}` : ''
+        }`;
+        const rowH = Math.max(16, doc.heightOfString(sanitizePdfText(desc), { width: pageWidth - 24 }) + 5);
+        if (i % 2 === 1) {
+          doc.rect(leftX, lineY - 2, pageWidth, rowH).fill(PDF_BRAND.zebraBg);
+        }
 
         doc.save();
-        doc.circle(leftX + 7, lineY + 5, 6).fill(style.color);
+        doc.circle(leftX + 9, lineY + 5, 6).fill(style.color);
         doc
           .fillColor('#ffffff')
           .font('Helvetica-Bold')
           .fontSize(7)
-          .text(String(i + 1), leftX + 1, lineY + 2, { width: 12, align: 'center' });
+          .text(String(i + 1), leftX + 3, lineY + 2, { width: 12, align: 'center' });
         doc.restore();
 
-        const desc = `${style.label} · ${shortFoot} ${marker.view} (${marker.zone})${
-          marker.note ? ` — ${marker.note}` : ''
-        }`;
         doc
-          .fillColor('#0f172a')
+          .fillColor(PDF_BRAND.ink)
           .font('Helvetica')
           .fontSize(8.8)
-          .text(sanitizePdfText(desc), leftX + 18, lineY + 1, { width: pageWidth - 18 });
-        doc.moveDown(0.2);
+          .text(sanitizePdfText(desc), leftX + 20, lineY + 1, { width: pageWidth - 24 });
+        doc.y = lineY + rowH;
       });
     }
 
@@ -399,23 +360,13 @@ export function generatePodogramaReportPdf(input: PodogramaReportPdfInput): Prom
         });
     }
 
-    // Footer
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    );
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(7.5)
-      .text(
-        sanitizePdfText(
-          `${customFooter} | Protocolo ${input.folio} | Expediente #${input.patient.id}`
-        ),
-        leftX,
-        doc.page.height - 32,
-        { width: pageWidth, align: 'center' }
-      );
+    // Unified Clinic Footer
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: `Protocolo ${input.folio} · Exp. #${input.patient.id}`,
+      bottomOffset: 30,
+    });
 
     stream.on('finish', () => resolve());
     stream.on('error', (err) => reject(err));

@@ -33,6 +33,8 @@ import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
 import { MedicalAlertBanner } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
+import { SkeletonPatientDetail } from '../components/Skeletons';
+import { toast } from '../components/ToastProvider';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
 import { openWhatsAppChat } from '../utils/whatsapp';
@@ -181,6 +183,13 @@ export function PatientDetailPage({
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [linkedAppointmentId, setLinkedAppointmentId] = useState<number | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (successNotice) {
+      toast.success(successNotice);
+      setSuccessNotice(null);
+    }
+  }, [successNotice]);
 
   // Direct Abono / Balance Payment modal right on the Expediente
   const [abonoModalOpen, setAbonoModalOpen] = useState(false);
@@ -549,13 +558,7 @@ export function PatientDetailPage({
   }
 
   if (loading) {
-    return (
-      <div className="mx-auto max-w-5xl p-6 sm:p-8">
-        <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-base font-semibold text-slate-500">
-          Cargando expediente clínico...
-        </div>
-      </div>
-    );
+    return <SkeletonPatientDetail />;
   }
 
   if (!patient) {
@@ -705,12 +708,6 @@ export function PatientDetailPage({
           className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
         >
           {error}
-        </div>
-      )}
-
-      {successNotice && (
-        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
-          {successNotice}
         </div>
       )}
 
@@ -1346,8 +1343,8 @@ export function PatientDetailPage({
           </div>
 
           {podogramaReports.length === 0 ? (
-            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-50 text-cyan-700">
+            <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-50 text-cyan-700 ring-1 ring-cyan-200/70">
                 <Footprints className="h-7 w-7" />
               </div>
               <h4 className="mt-4 text-base font-extrabold text-slate-900">
@@ -1495,8 +1492,8 @@ export function PatientDetailPage({
           </div>
 
           {tickets.length === 0 ? (
-            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
+            <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700 ring-1 ring-amber-200/70">
                 <Receipt className="h-7 w-7" />
               </div>
               <h4 className="mt-4 text-base font-extrabold text-slate-900">

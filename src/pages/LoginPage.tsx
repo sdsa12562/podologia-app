@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
+import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import type { User } from '../types';
 
 interface LoginPageProps {
@@ -79,8 +80,14 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     }
   }
 
+  const hasFramelessBar = isFramelessWindowsDesktop();
+
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-50/90 via-slate-50 to-teal-50/90 p-4 sm:p-8">
+    <div
+      className={`relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-50/90 via-slate-50 to-teal-50/90 p-4 sm:p-8 ${
+        hasFramelessBar ? 'pt-14' : ''
+      }`}
+    >
       {/* Soft ambient logo-inspired green-to-teal glow */}
       <div
         aria-hidden="true"

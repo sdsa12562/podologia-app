@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { User } from '../types';
+import { isFramelessWindowsDesktop } from './TitleBar';
 
 export type ActiveNavSection =
   | 'patients'
@@ -118,6 +119,7 @@ export function Layout({
   children,
 }: LayoutProps) {
   const [collapsed, setCollapsed] = useState<boolean>(() => loadSidebarCollapsed());
+  const hasFramelessBar = isFramelessWindowsDesktop();
   const isAdmin = user.role === 'podologa';
   const roleLabel = isAdmin ? 'Podóloga (Administradora)' : 'Asistente';
 
@@ -170,12 +172,14 @@ export function Layout({
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div
+      className={`flex min-h-screen bg-slate-50 text-slate-900 ${hasFramelessBar ? 'pt-9' : ''}`}
+    >
       {/* Touch-friendly Clinical Sidebar (viewport-locked, collapsible icon-rail, sticky bottom) */}
       <aside
-        className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 ${
-          collapsed ? 'w-20' : 'w-72'
-        }`}
+        className={`sticky flex shrink-0 flex-col border-r border-slate-200 bg-white shadow-sm transition-[width] duration-200 ${
+          hasFramelessBar ? 'top-9 h-[calc(100vh-36px)]' : 'top-0 h-screen'
+        } ${collapsed ? 'w-20' : 'w-72'}`}
       >
         {/* Top Clinic Brand + Collapse Toggle */}
         <div

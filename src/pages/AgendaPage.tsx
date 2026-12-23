@@ -29,6 +29,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
+import { SkeletonCardList } from '../components/Skeletons';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   AbsencesReportResponse,
@@ -754,12 +755,10 @@ export function AgendaPage({
 
           {/* Appointment List */}
           {loadingSchedule ? (
-            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm font-semibold text-slate-500">
-              Cargando citas...
-            </div>
+            <SkeletonCardList rows={4} />
           ) : appointments.length === 0 ? (
-            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+            <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70">
                 <CalendarClock className="h-7 w-7" />
               </div>
               <h3 className="mt-4 text-lg font-extrabold text-slate-900">

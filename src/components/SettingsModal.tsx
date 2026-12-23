@@ -38,6 +38,7 @@ import type {
   User,
 } from '../types';
 import { SignaturePad } from './SignaturePad';
+import { toast } from './ToastProvider';
 
 interface SettingsModalProps {
   open: boolean;
@@ -155,6 +156,15 @@ export function SettingsModal({
     null
   );
 
+  useEffect(() => {
+    if (!feedback) return;
+    if (feedback.type === 'success') {
+      toast.success(feedback.text);
+    } else {
+      toast.error(feedback.text);
+    }
+  }, [feedback]);
+
   // Saved professional signature state
   const [drawingSignature, setDrawingSignature] = useState(false);
   const [sigDraft, setSigDraft] = useState<string | null>(null);
@@ -179,7 +189,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.5');
+  const [appVersion, setAppVersion] = useState<string>('1.0.6');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);

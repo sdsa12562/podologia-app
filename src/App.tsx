@@ -4,6 +4,8 @@ import { Layout, type ActiveNavSection, type SidebarBadges } from './components/
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { ScreenLockOverlay } from './components/ScreenLockOverlay';
 import { SettingsModal } from './components/SettingsModal';
+import { TitleBar } from './components/TitleBar';
+import { ToastViewport } from './components/ToastProvider';
 import { AgendaPage } from './pages/AgendaPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BillingPage } from './pages/BillingPage';
@@ -48,6 +50,7 @@ function applyUiSettings(settings: AppSettings) {
   document.documentElement.dataset.fontSize = settings.font_size;
   document.documentElement.dataset.borderStyle = settings.border_style || 'rounded';
   document.documentElement.dataset.accent = settings.accent_color || 'emerald';
+  void window.podologiaAPI?.setTitleBarTheme?.(settings.theme === 'dark' ? 'dark' : 'light');
   try {
     window.localStorage.setItem(
       SETTINGS_CACHE_KEY,
@@ -83,6 +86,7 @@ interface PatientPreset {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [splashMinDone, setSplashMinDone] = useState(false);
   const [activeNav, setActiveNav] = useState<ActiveNavSection>('patients');
   const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null);
   const [pendingVisitAppointmentId, setPendingVisitAppointmentId] = useState<number | null>(null);
@@ -215,6 +219,11 @@ export function App() {
   }, [user]);
 
   useEffect(() => {
+    const t = window.setTimeout(() => setSplashMinDone(true), 420);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     const token = getStoredToken();
     if (!token) {
@@ -315,20 +324,52 @@ export function App() {
     setActiveNav('billing');
   }
 
-  if (checkingSession) {
+  if (checkingSession || !splashMinDone) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-base font-semibold text-slate-600">
-        Iniciando Cuidando Tus Pies...
-      </div>
+      <>
+        <TitleBar />
+        <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-50/90 via-[#f6f8f7] to-teal-50/80 p-6 text-center dark:from-[#090f1d] dark:via-[#090f1d] dark:to-[#0d192c]">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute h-80 w-80 rounded-full bg-emerald-300/25 blur-3xl dark:bg-emerald-500/10"
+          />
+          <div className="relative z-10 flex flex-col items-center">
+            <img
+              src="./assets/logo.png"
+              alt="Cuidando Tus Pies"
+              className="keep-circle h-24 w-24 rounded-full bg-white object-cover shadow-xl ring-4 ring-emerald-200/80"
+            />
+            <h1 className="mt-5 text-2xl font-extrabold tracking-tight text-slate-900">
+              Cuidando Tus Pies
+            </h1>
+            <p className="mt-1 text-xs font-semibold uppercase tracking-widest text-emerald-700">
+              Podología Clínica Integral
+            </p>
+            <div className="mt-6 h-1.5 w-44 overflow-hidden rounded-full bg-emerald-100">
+              <div className="splash-bar-animate h-full w-1/3 rounded-full bg-emerald-600" />
+            </div>
+            <p className="mt-2.5 text-xs font-medium text-slate-500">
+              Preparando expedientes locales...
+            </p>
+          </div>
+        </div>
+      </>
     );
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={(loggedInUser) => setUser(loggedInUser)} />;
+    return (
+      <>
+        <TitleBar />
+        <LoginPage onLoginSuccess={(loggedInUser) => setUser(loggedInUser)} />
+        <ToastViewport />
+      </>
+    );
   }
 
   return (
     <>
+      <TitleBar />
       <Layout
         user={user}
         activeNav={activeNav}
@@ -443,6 +484,8 @@ export function App() {
           onLogout={() => void handleLogout()}
         />
       )}
+
+      <ToastViewport />
     </>
   );
 }

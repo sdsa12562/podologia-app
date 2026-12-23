@@ -22,6 +22,7 @@ import {
   Receipt,
   Save,
   ShoppingBag,
+  SlidersHorizontal,
   Star,
   Stethoscope,
   Trash2,
@@ -46,6 +47,7 @@ import type {
   VisitPhoto,
 } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
+import { BeforeAfterCurtain } from './BeforeAfterCurtain';
 import { MobileQrUploadModal } from './MobileQrUploadModal';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
@@ -437,6 +439,12 @@ export function VisitFormModal({
   const [qrPhotoSlot, setQrPhotoSlot] = useState<
     'antes' | 'despues' | 'pedi_antes' | 'pedi_despues' | null
   >(null);
+  const [curtainPreview, setCurtainPreview] = useState<{
+    beforeSrc: string;
+    afterSrc: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
   const beforeFileRef = useRef<HTMLInputElement | null>(null);
   const afterFileRef = useRef<HTMLInputElement | null>(null);
   const pediBeforeFileRef = useRef<HTMLInputElement | null>(null);
@@ -2175,9 +2183,28 @@ export function VisitFormModal({
                       <Columns2 className="h-3.5 w-3.5" />
                       <span>Fotos de Pedigrafía: Antes y Después (con opción QR)</span>
                     </span>
-                    <span className="text-[11px] font-medium text-slate-500">
-                      Se guardan automáticamente en la consulta
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {pediBeforePhoto && pediAfterPhoto && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCurtainPreview({
+                              beforeSrc: pediBeforePhoto.dataUrl,
+                              afterSrc: pediAfterPhoto.dataUrl,
+                              title: 'Pedigrafía: Antes vs. Después',
+                              subtitle: 'Arrastra la cortina para comparar la huella plantar',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-1 text-[11px] font-extrabold text-white shadow-sm hover:bg-teal-800"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                          <span>Cortina interactiva</span>
+                        </button>
+                      )}
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Se guardan automáticamente en la consulta
+                      </span>
+                    </div>
                   </div>
 
                   <input
@@ -2336,11 +2363,32 @@ export function VisitFormModal({
                       Fotos Antes y Después (Comparativa clínica)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    {savedVisit
-                      ? 'Se guardan al instante en esta consulta'
-                      : 'Se guardan automáticamente junto con la consulta'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                      {stagedBeforePhoto && stagedAfterPhoto && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCurtainPreview({
+                              beforeSrc: stagedBeforePhoto.dataUrl,
+                              afterSrc: stagedAfterPhoto.dataUrl,
+                              title: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
+                              subtitle:
+                                comparisonNote.trim() ||
+                                'Arrastra la cortina para mostrar el avance al paciente',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1 text-[11px] font-extrabold text-white shadow-sm hover:bg-emerald-800"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                          <span>Cortina interactiva</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-medium text-slate-500">
+                        {savedVisit
+                          ? 'Se guardan al instante en esta consulta'
+                          : 'Se guardan automáticamente junto con la consulta'}
+                      </span>
+                    </div>
                 </div>
 
                 {savedVisit ? (
@@ -3250,6 +3298,16 @@ export function VisitFormModal({
           }}
           onClose={() => setQrPhotoSlot(null)}
         />
+
+        {curtainPreview && (
+          <BeforeAfterCurtain
+            beforeSrc={curtainPreview.beforeSrc}
+            afterSrc={curtainPreview.afterSrc}
+            title={curtainPreview.title}
+            subtitle={curtainPreview.subtitle}
+            onClose={() => setCurtainPreview(null)}
+          />
+        )}
 
         {/* Unsaved-changes guard overlay */}
         {confirmDiscardOpen && (

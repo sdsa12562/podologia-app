@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
+import { SkeletonChartPanel } from '../components/Skeletons';
+import { toast } from '../components/ToastProvider';
 import type { ClinicReportsOverview } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
 
@@ -91,6 +93,11 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast.success(
+        kind === 'pdf'
+          ? 'Reporte clínico PDF descargado correctamente.'
+          : 'Reporte clínico Excel (CSV) descargado correctamente.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo exportar el reporte.');
     } finally {
@@ -188,9 +195,7 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
       )}
 
       {loading && !data ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm font-semibold text-slate-500">
-          Calculando indicadores de la clínica...
-        </div>
+        <SkeletonChartPanel />
       ) : data ? (
         <>
           {/* KPI Cards */}

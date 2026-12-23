@@ -1,40 +1,12 @@
-import fs from 'fs';
-import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
 import type { PatientRecord, PodogramaData, PodogramaReportRecord, VisitRecord } from '../types';
-
-function resolveClinicLogoPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
-    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
-    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
-
-function sanitizePdfText(value: string): string {
-  return value
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2022/g, '-')
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
-}
-
-function parseSignatureBuffer(dataUrl: string): Buffer | null {
-  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
-  if (!m) return null;
-  try {
-    return Buffer.from(m[2], 'base64');
-  } catch {
-    return null;
-  }
-}
+import {
+  drawUnifiedClinicHeader,
+  drawUnifiedFooter,
+  drawUnifiedSignatureBlock,
+  PDF_BRAND,
+  sanitizePdfText,
+} from './pdfTheme';
 
 const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
@@ -131,43 +103,16 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
       doc.y = y + 26;
     };
 
-    // Header Banner
-    doc.rect(leftX, 34, pageWidth, 58).fill('#047857');
-    const logoPath = resolveClinicLogoPath();
-    const titleX = logoPath ? leftX + 64 : leftX + 14;
-    if (logoPath) {
-      try {
-        doc.image(logoPath, leftX + 10, 41, { width: 44, height: 44 });
-      } catch {
-        // ignore
-      }
-    }
-    doc
-      .fillColor('#ffffff')
-      .font('Helvetica-Bold')
-      .fontSize(15)
-      .text(sanitizePdfText('CUIDANDO TUS PIES'), titleX, 44);
-    doc
-      .font('Helvetica')
-      .fontSize(9.5)
-      .text(sanitizePdfText('EXPEDIENTE CLINICO PODOLOGICO COMPLETO'), titleX, 64);
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(10)
-      .text(sanitizePdfText(`Expediente #${p.id}`), leftX, 47, {
-        width: pageWidth - 12,
-        align: 'right',
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(8.5)
-      .text(sanitizePdfText(`Emitido: ${input.generatedDate}`), leftX, 63, {
-        width: pageWidth - 12,
-        align: 'right',
-      });
+    // Unified Brand Header with circular logo
+    doc.y = drawUnifiedClinicHeader(doc, {
+      leftX,
+      pageWidth,
+      subtitle: 'Expediente Clínico Podológico Completo',
+      rightTop: `Expediente #${p.id}`,
+      rightBottom: `Emitido: ${input.generatedDate}`,
+    });
 
     // Patient Identity Summary
-    doc.y = 106;
     doc
       .fillColor('#0f172a')
       .font('Helvetica-Bold')
@@ -358,15 +303,26 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
         if (v.recomendaciones?.trim()) rows.push(['Recomendaciones', v.recomendaciones.trim()]);
         if (v.referencia_medica?.trim()) rows.push(['Referencia medica', v.referencia_medica.trim()]);
 
-        for (const [lbl, val] of rows) {
+        rows.forEach(([lbl, val], rIdx) => {
           ensureSpace(22);
+          const rowTop = doc.y;
+          const lineH = Math.max(
+            14,
+            doc.heightOfString(sanitizePdfText(`${lbl}: ${val}`), { width: pageWidth - 12 }) + 3
+          );
+          if (rIdx % 2 === 1) {
+            doc.rect(leftX + 2, rowTop - 1, pageWidth - 4, lineH).fill(PDF_BRAND.zebraBg);
+          }
           doc
             .font('Helvetica-Bold')
             .fontSize(8.4)
-            .fillColor('#334155')
-            .text(sanitizePdfText(`${lbl}: `), leftX + 6, doc.y, { continued: true, width: pageWidth - 6 });
-          doc.font('Helvetica').fillColor('#1e293b').text(sanitizePdfText(val));
-        }
+            .fillColor(PDF_BRAND.inkSecondary)
+            .text(sanitizePdfText(`${lbl}: `), leftX + 6, rowTop, {
+              continued: true,
+              width: pageWidth - 12,
+            });
+          doc.font('Helvetica').fillColor(PDF_BRAND.ink).text(sanitizePdfText(val));
+        });
 
         doc
           .moveTo(leftX, doc.y + 4)
@@ -378,56 +334,20 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
       }
     }
 
-    // Professional Signature Block (auto-embeds Dinorah's saved signature if configured!)
-    ensureSpace(96);
-    const sigY = doc.y + 12;
-    const sigWidth = 240;
-    const sigX = leftX + (pageWidth - sigWidth) / 2;
-    const savedSigDataUrl = getSetting('professional_signature_data_url', '');
-    const sigBuf = savedSigDataUrl ? parseSignatureBuffer(savedSigDataUrl) : null;
-    if (sigBuf) {
-      try {
-        doc.image(sigBuf, sigX + 45, sigY - 4, { fit: [150, 44], align: 'center' });
-      } catch {
-        // ignore invalid image
-      }
-    }
-    doc
-      .moveTo(sigX, sigY + 42)
-      .lineTo(sigX + sigWidth, sigY + 42)
-      .strokeColor('#64748b')
-      .lineWidth(0.9)
-      .stroke();
-    doc
-      .fillColor('#0f172a')
-      .font('Helvetica-Bold')
-      .fontSize(9.5)
-      .text(sanitizePdfText('Dinorah Salas Blancarte'), sigX, sigY + 48, {
-        width: sigWidth,
-        align: 'center',
-      });
-    doc
-      .fillColor('#475569')
-      .font('Helvetica')
-      .fontSize(8.2)
-      .text(sanitizePdfText('Podologia Clinica · Cuidando Tus Pies'), sigX, sigY + 61, {
-        width: sigWidth,
-        align: 'center',
-      });
+    // Unified Signature Block + Footer
+    ensureSpace(100);
+    drawUnifiedSignatureBlock(doc, {
+      leftX,
+      pageWidth,
+      y: doc.y + 12,
+      profesionalNombre: 'Dinorah Salas Blancarte',
+    });
 
-    // Custom Footer
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    );
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(8)
-      .text(sanitizePdfText(customFooter), leftX, doc.page.height - 36, {
-        width: pageWidth,
-        align: 'center',
-      });
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: `Expediente Completo #${p.id} · ${input.generatedDate}`,
+    });
 
     doc.end();
   });

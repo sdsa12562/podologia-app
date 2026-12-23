@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
+import { SkeletonTableRows } from '../components/Skeletons';
 import type { ActivityLog, ActivityLogsResponse, User } from '../types';
 
 const MODULE_META: Record<string, { label: string; badgeClass: string }> = {
@@ -239,8 +240,8 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
         </div>
 
         {loading ? (
-          <div className="p-10 text-center text-sm font-semibold text-slate-500">
-            Cargando bitácora...
+          <div className="p-4">
+            <SkeletonTableRows rows={6} />
           </div>
         ) : logs.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">

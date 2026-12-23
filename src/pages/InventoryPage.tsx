@@ -5,9 +5,11 @@ import {
   CalendarX2,
   Edit3,
   History,
+  LayoutList,
   Package,
   PackageCheck,
   PackagePlus,
+  Rows3,
   Save,
   Search,
   ShoppingBag,
@@ -17,6 +19,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
+import { SkeletonTableRows } from '../components/Skeletons';
+import { toast } from '../components/ToastProvider';
 import type {
   InventoryItem,
   InventoryItemPayload,
@@ -62,6 +66,24 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
   const [activeTab, setActiveTab] = useState<'items' | 'movements'>('items');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [density, setDensity] = useState<'comfortable' | 'compact'>(() => {
+    try {
+      return window.localStorage.getItem('podologia_inventory_density') === 'compact'
+        ? 'compact'
+        : 'comfortable';
+    } catch {
+      return 'comfortable';
+    }
+  });
+
+  function updateDensity(next: 'comfortable' | 'compact') {
+    setDensity(next);
+    try {
+      window.localStorage.setItem('podologia_inventory_density', next);
+    } catch {
+      // ignore
+    }
+  }
 
   // Add/Edit Item Modal
   const [formOpen, setFormOpen] = useState(false);
@@ -163,8 +185,10 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
     try {
       if (editingItem) {
         await apiClient.updateInventoryItem(editingItem.id, payload);
+        toast.success(`Artículo actualizado: ${payload.nombre}`);
       } else {
         await apiClient.createInventoryItem(payload);
+        toast.success(`Artículo agregado al inventario: ${payload.nombre}`);
       }
       setFormOpen(false);
       setEditingItem(null);
@@ -419,18 +443,51 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
               >
                 Por caducar
               </button>
+
+              <div
+                className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5"
+                role="group"
+                aria-label="Densidad de inventario"
+              >
+                <button
+                  type="button"
+                  onClick={() => updateDensity('comfortable')}
+                  title="Vista cómoda"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition ${
+                    density === 'comfortable'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  <LayoutList className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Cómoda</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDensity('compact')}
+                  title="Vista compacta"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition ${
+                    density === 'compact'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  <Rows3 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Compacta</span>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Items List */}
           {loading ? (
-            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm font-semibold text-slate-500">
-              Cargando inventario...
-            </div>
+            <SkeletonTableRows rows={6} />
           ) : items.length === 0 ? (
-            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
-              <Package className="mx-auto h-10 w-10 text-slate-400" />
-              <h3 className="mt-3 text-base font-extrabold text-slate-900">
+            <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70">
+                <Package className="h-7 w-7" />
+              </div>
+              <h3 className="mt-4 text-base font-extrabold text-slate-900">
                 No hay artículos registrados con estos filtros
               </h3>
               <p className="mt-1 text-sm text-slate-500">
@@ -449,7 +506,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
               )}
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
               {items.map((item) => {
                 const lowThreshold =
                   item.stock_minimo > 0 ? Math.max(1, Math.round(item.stock_minimo * 0.05)) : 0;
@@ -470,17 +527,21 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
                 return (
                   <article
                     key={item.id}
-                    className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border bg-white p-4 shadow-sm ${
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white shadow-sm ${
+                      density === 'compact' ? 'px-4 py-2.5' : 'p-4'
+                    } ${
                       isOut || isExpired
                         ? 'border-red-300'
                         : isLow || isExpiringSoon
                           ? 'border-amber-300'
-                          : 'border-slate-200'
+                          : 'border-slate-200/90'
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-start gap-3">
                       <div
-                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
+                        className={`flex shrink-0 items-center justify-center rounded-2xl ${
+                          density === 'compact' ? 'h-9 w-9' : 'h-11 w-11'
+                        } ${
                           item.tipo === 'producto_venta'
                             ? 'bg-emerald-100 text-emerald-800'
                             : 'bg-sky-100 text-sky-800'
