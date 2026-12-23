@@ -24,6 +24,7 @@ import type {
   InventoryMovementType,
   MobileBridgeSessionInfo,
   MobileBridgeSessionStatus,
+  MobileOcrFile,
   Patient,
   PatientDocument,
   PatientFilter,
@@ -360,6 +361,52 @@ export const apiClient = {
   async closeMobileBridgeSession(sessionId: string): Promise<void> {
     await request(`/api/mobile-bridge/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  async setMobileActiveTarget(payload: {
+    target: 'visit' | 'ocr';
+    visitId?: number;
+    momento?: PhotoMoment;
+    patientName?: string;
+  }): Promise<void> {
+    await request('/api/mobile-bridge/active-target', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async pollMobileInbox(
+    target: 'visit' | 'ocr',
+    visitId?: number
+  ): Promise<{ visitPhotos: VisitPhoto[]; ocrFiles: MobileOcrFile[] }> {
+    const sp = new URLSearchParams({ target });
+    if (visitId) sp.set('visitId', String(visitId));
+    return request<{ visitPhotos: VisitPhoto[]; ocrFiles: MobileOcrFile[] }>(
+      `/api/mobile-bridge/inbox?${sp.toString()}`
+    );
+  },
+
+  async ackMobileInbox(payload: {
+    ocrFileId?: string;
+    visitId?: number;
+    photoId?: number;
+  }): Promise<void> {
+    await request('/api/mobile-bridge/inbox/ack', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async regenerateMobileBridgeToken(): Promise<{
+    uploadUrl: string;
+    qrDataUrl: string;
+    lanIp: string;
+    port: number;
+    persistent: boolean;
+  }> {
+    return request('/api/mobile-bridge/regenerate-token', {
+      method: 'POST',
     });
   },
 

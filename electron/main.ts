@@ -4,7 +4,7 @@ import path from 'path';
 import { startEmbeddedServer, type StartedServer } from './server/app';
 import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, initDb } from './server/db';
-import { closeMobileBridgeServer } from './server/routes/mobileBridge';
+import { closeMobileBridgeServer, ensureLanBridgeServer } from './server/routes/mobileBridge';
 
 let mainWindow: BrowserWindow | null = null;
 let embeddedServer: StartedServer | null = null;
@@ -74,6 +74,11 @@ async function bootstrap(): Promise<void> {
     host,
     port: Number.isFinite(preferredPort) ? preferredPort : 3456,
     staticDir,
+  });
+
+  // Start persistent local Wi-Fi phone bridge immediately so a linked phone works right away
+  ensureLanBridgeServer().catch((err) => {
+    console.warn('[mobile-bridge] Could not pre-start local Wi-Fi bridge:', err);
   });
 
   ipcMain.handle('app:getConfig', () => ({

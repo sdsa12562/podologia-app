@@ -521,17 +521,17 @@ export function PatientDetailPage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
           <button
             type="button"
             onClick={() => {
               setEditingVisit(null);
               setVisitModalOpen(true);
             }}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-3.5 py-2 text-center text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
           >
-            <Plus className="h-4 w-4" />
-            <span>Nueva consulta</span>
+            <Plus className="h-4 w-4 shrink-0" />
+            <span className="truncate">Nueva consulta</span>
           </button>
 
           {onOpenMapaPodal && (
@@ -545,20 +545,20 @@ export function PatientDetailPage({
                   telefono: patient.telefono,
                 })
               }
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-4 py-2 text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-3.5 py-2 text-center text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
             >
-              <Footprints className="h-4 w-4" />
-              <span>Mapa Podal</span>
+              <Footprints className="h-4 w-4 shrink-0" />
+              <span className="truncate">Mapa Podal</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setScheduleModalOpen(true)}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-center text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
           >
-            <CalendarPlus className="h-4 w-4" />
-            <span>Agendar cita</span>
+            <CalendarPlus className="h-4 w-4 shrink-0" />
+            <span className="truncate">Agendar cita</span>
           </button>
 
           <button
@@ -575,10 +575,10 @@ export function PatientDetailPage({
                 setConsentModalOpen(true);
               }
             }}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-3.5 py-2 text-center text-sm font-bold text-teal-900 transition hover:bg-teal-100"
           >
-            <FileCheck2 className="h-4 w-4" />
-            <span>Carta de consentimiento</span>
+            <FileCheck2 className="h-4 w-4 shrink-0" />
+            <span className="truncate">Consentimiento</span>
           </button>
 
           {onOpenBilling && (
@@ -592,10 +592,10 @@ export function PatientDetailPage({
                   telefono: patient.telefono,
                 })
               }
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-950 transition hover:bg-amber-100"
+              className="col-span-2 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-center text-sm font-bold text-amber-950 transition hover:bg-amber-100 sm:col-span-1"
             >
-              <CreditCard className="h-4 w-4" />
-              <span>Cobrar</span>
+              <CreditCard className="h-4 w-4 shrink-0" />
+              <span className="truncate">Cobrar</span>
             </button>
           )}
         </div>

@@ -1121,6 +1121,41 @@ async function runPhases456Verification(): Promise<void> {
       headers: asisHeaders,
     });
 
+    // Verify persistent phone pairing ("scan once, stay linked even after modal closes")
+    const pairTokenMatch = /[?&]pair=([a-f0-9]+)/i.exec(qrInfo.uploadUrl);
+    assert.ok(pairTokenMatch && pairTokenMatch[1].length >= 32, 'QR URL must contain persistent pair token');
+    const pairToken = pairTokenMatch[1];
+
+    const mobileCtxRes = await fetch(`http://127.0.0.1:${qrInfo.port}/mobile/api/context`, {
+      headers: { Authorization: `Bearer ${pairToken}` },
+    });
+    assert.strictEqual(mobileCtxRes.status, 200, 'Linked phone must stay authenticated after modal closes');
+
+    // Phone uploads directly to persistent OCR inbox without reopening QR modal
+    const persistentUploadRes = await fetch(`http://127.0.0.1:${qrInfo.port}/mobile/api/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairToken}`,
+      },
+      body: JSON.stringify({
+        mode: 'ocr',
+        name: 'persistent_phone_scan.png',
+        dataUrl: pngDataUrl,
+      }),
+    });
+    assert.strictEqual(persistentUploadRes.status, 201);
+
+    const inboxRes = await fetch(`${baseUrl}/api/mobile-bridge/inbox?target=ocr`, {
+      headers: asisHeaders,
+    });
+    assert.strictEqual(inboxRes.status, 200);
+    const inboxData = (await inboxRes.json()) as { ocrFiles: { id: string; name: string }[] };
+    assert.ok(
+      inboxData.ocrFiles.some((f) => f.name === 'persistent_phone_scan.png'),
+      'Persistent OCR inbox must deliver photo to desktop without reopening QR modal'
+    );
+
     // 4. Clinic Reports / Dashboard overview (1 month, 6 months & all-time) + raw .db download + VIP service price
     const setVipPriceRes = await fetch(`${baseUrl}/api/billing/services/${services[0].id}`, {
       method: 'PUT',

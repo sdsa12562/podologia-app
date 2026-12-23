@@ -7,7 +7,7 @@ import path from 'path';
 import QRCode from 'qrcode';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getUploadsDir } from '../db';
+import { getDb, getSetting, getUploadsDir, setSetting } from '../db';
 import type { PhotoMoment, VisitPhotoRecord } from '../types';
 
 export interface MobileOcrFile {
@@ -16,6 +16,15 @@ export interface MobileOcrFile {
   mime: string;
   dataUrl: string;
   receivedAt: string;
+}
+
+export interface ActiveMobileTarget {
+  target: 'visit' | 'ocr';
+  visitId?: number;
+  patientId?: number;
+  momento: PhotoMoment;
+  patientName: string;
+  updatedAt: string;
 }
 
 interface BridgeSession {
@@ -31,8 +40,20 @@ interface BridgeSession {
   ocrFiles: MobileOcrFile[];
 }
 
-const SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for per-modal tracking handles
+const DEFAULT_BRIDGE_PORT = 3457;
+const MAX_OCR_INBOX = 25;
+
 const sessions = new Map<string, BridgeSession>();
+let ocrInbox: MobileOcrFile[] = [];
+const visitInbox = new Map<number, VisitPhotoRecord[]>();
+
+let activeTarget: ActiveMobileTarget = {
+  target: 'ocr',
+  momento: 'antes',
+  patientName: 'Escáner OCR',
+  updatedAt: new Date().toISOString(),
+};
 
 let lanServer: http.Server | null = null;
 let lanPort: number | null = null;
@@ -44,6 +65,47 @@ function pruneExpiredSessions(): void {
       sessions.delete(id);
     }
   }
+}
+
+export function getOrCreateMobilePairToken(): string {
+  const existing = getSetting('mobile_bridge_token', '').trim();
+  if (existing.length >= 32) {
+    return existing;
+  }
+  const created = crypto.randomBytes(24).toString('hex');
+  setSetting('mobile_bridge_token', created);
+  return created;
+}
+
+export function regenerateMobilePairToken(): string {
+  const created = crypto.randomBytes(24).toString('hex');
+  setSetting('mobile_bridge_token', created);
+  return created;
+}
+
+function isValidPairToken(candidate: string | undefined | null): boolean {
+  if (!candidate || typeof candidate !== 'string') return false;
+  const expected = getOrCreateMobilePairToken();
+  const a = Buffer.from(candidate.trim(), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractPairTokenFromRequest(req: express.Request): string | null {
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    return auth.slice(7).trim();
+  }
+  const q = req.query.pair;
+  if (typeof q === 'string' && q.trim()) {
+    return q.trim();
+  }
+  const h = req.headers['x-mobile-pair'];
+  if (typeof h === 'string' && h.trim()) {
+    return h.trim();
+  }
+  return null;
 }
 
 export function detectLanIpv4(): string {
@@ -88,78 +150,332 @@ function parseImageDataUrl(dataUrl: string): { ext: string; mime: string; buffer
   return { ext, mime, buffer };
 }
 
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function saveVisitPhotoFromBridge(params: {
+  visitId: number;
+  patientId: number;
+  momento: PhotoMoment;
+  parsed: { ext: string; mime: string; buffer: Buffer };
+  nota: string | null;
+}): VisitPhotoRecord {
+  const visitsDir = path.join(getUploadsDir(), 'visits');
+  fs.mkdirSync(visitsDir, { recursive: true });
+  const filename = `visit_${params.visitId}_${params.momento}_${Date.now()}_${crypto
+    .randomBytes(3)
+    .toString('hex')}.${params.parsed.ext}`;
+  const relativePath = path.posix.join('visits', filename);
+  fs.writeFileSync(path.join(visitsDir, filename), params.parsed.buffer);
+
+  const db = getDb();
+  const info = db
+    .prepare(
+      `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(params.visitId, params.patientId, params.momento, relativePath, params.nota);
+
+  const created = db
+    .prepare('SELECT * FROM visit_photos WHERE id = ?')
+    .get(info.lastInsertRowid) as VisitPhotoRecord;
+
+  // Notify any open modal session watching this visit AND the persistent visit inbox
+  for (const s of sessions.values()) {
+    if (s.target === 'visit' && s.visitId === params.visitId) {
+      s.visitPhotos.push(created);
+    }
+  }
+  const existing = visitInbox.get(params.visitId) ?? [];
+  existing.push(created);
+  visitInbox.set(params.visitId, existing.slice(-30));
+
+  logActivity({
+    module: 'visits',
+    action: 'mobile_photo_upload',
+    entityType: 'visit_photo',
+    entityId: created.id,
+    summary: `Recibió foto (${params.momento}) desde celular Wi-Fi para consulta #${params.visitId}`,
+  });
+
+  return created;
 }
 
-function buildMobileUploadHtml(session: BridgeSession): string {
-  const modeLabel =
-    session.target === 'visit'
-      ? `Foto clínica (${session.momento.toUpperCase()})`
-      : 'Documento / Expediente para Escáner OCR';
+function enqueueOcrFileFromBridge(params: {
+  name: string;
+  parsed: { ext: string; mime: string; buffer: Buffer };
+  session?: BridgeSession;
+}): MobileOcrFile {
+  const ocrFile: MobileOcrFile = {
+    id: crypto.randomUUID(),
+    name: params.name,
+    mime: params.parsed.mime,
+    dataUrl: `data:${params.parsed.mime};base64,${params.parsed.buffer.toString('base64')}`,
+    receivedAt: new Date().toISOString(),
+  };
 
+  if (params.session) {
+    params.session.ocrFiles.push(ocrFile);
+  } else {
+    for (const s of sessions.values()) {
+      if (s.target === 'ocr') {
+        s.ocrFiles.push(ocrFile);
+      }
+    }
+  }
+
+  ocrInbox.push(ocrFile);
+  if (ocrInbox.length > MAX_OCR_INBOX) {
+    ocrInbox = ocrInbox.slice(-MAX_OCR_INBOX);
+  }
+  return ocrFile;
+}
+
+function buildPersistentMobileHtml(): string {
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>Cuidando Tus Pies · Subir foto</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cuidando Tus Pies" />
+  <title>Cuidando Tus Pies · Celular vinculado</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
-    body { margin: 0; background: #f8fafc; color: #0f172a; padding: 20px; }
-    .card { max-width: 460px; margin: 0 auto; background: #fff; border-radius: 22px; padding: 22px; box-shadow: 0 12px 30px rgba(15,23,42,0.08); border: 1px solid #e2e8f0; }
-    .badge { display: inline-block; background: #d1fae5; color: #065f46; font-weight: 800; font-size: 12px; padding: 5px 12px; border-radius: 999px; }
+    body { margin: 0; background: #f8fafc; color: #0f172a; padding: 16px; }
+    .card { max-width: 480px; margin: 0 auto; background: #fff; border-radius: 24px; padding: 20px; box-shadow: 0 12px 30px rgba(15,23,42,0.08); border: 1px solid #e2e8f0; }
+    .top-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; background: #d1fae5; color: #065f46; font-weight: 800; font-size: 12px; padding: 5px 11px; border-radius: 999px; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-err { background: #fee2e2; color: #991b1b; }
     h1 { font-size: 21px; margin: 12px 0 4px; color: #064e3b; }
-    p { font-size: 14px; color: #475569; margin: 4px 0 14px; line-height: 1.45; }
-    .patient { background: #f1f5f9; border-radius: 14px; padding: 12px 14px; margin-bottom: 16px; font-size: 14px; }
-    .btn { display: block; width: 100%; border: none; border-radius: 16px; padding: 16px; font-size: 16px; font-weight: 800; cursor: pointer; text-align: center; }
+    p { font-size: 13.5px; color: #475569; margin: 4px 0 14px; line-height: 1.45; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 14px; background: #f1f5f9; padding: 5px; border-radius: 14px; }
+    .tab { border: none; background: transparent; border-radius: 10px; padding: 10px 6px; font-size: 12px; font-weight: 800; color: #475569; cursor: pointer; }
+    .tab.active { background: #047857; color: #fff; box-shadow: 0 2px 6px rgba(4,120,87,0.25); }
+    .box { background: #f1f5f9; border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; font-size: 13.5px; }
+    .box strong { color: #0f172a; }
+    .field-label { display: block; font-size: 11px; font-weight: 800; text-transform: uppercase; color: #64748b; margin-bottom: 5px; }
+    select, input[type="text"] { width: 100%; padding: 11px 12px; border-radius: 12px; border: 1px solid #cbd5e1; font-size: 14px; margin-bottom: 10px; background: #fff; color: #0f172a; }
+    .moment-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+    .moment-btn { border: 1px solid #cbd5e1; background: #fff; border-radius: 10px; padding: 9px 6px; font-size: 12px; font-weight: 800; color: #334155; cursor: pointer; }
+    .moment-btn.active { border-color: #047857; background: #d1fae5; color: #065f46; }
+    .btn { display: block; width: 100%; border: none; border-radius: 16px; padding: 15px; font-size: 15.5px; font-weight: 800; cursor: pointer; text-align: center; }
     .btn-primary { background: #047857; color: #fff; }
-    .btn-primary:disabled { opacity: 0.55; }
-    .btn-outline { background: #ecfdf5; color: #065f46; border: 2px dashed #10b981; margin-bottom: 12px; }
+    .btn-primary:disabled { opacity: 0.5; }
+    .btn-outline { background: #ecfdf5; color: #065f46; border: 2px dashed #10b981; margin-bottom: 10px; }
+    .btn-secondary { background: #fff; color: #334155; border: 1px solid #cbd5e1; margin-bottom: 12px; }
     input[type="file"] { display: none; }
-    input[type="text"] { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid #cbd5e1; font-size: 15px; margin-bottom: 14px; }
-    #preview { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 14px; }
-    #preview img { width: 100%; height: 110px; object-fit: cover; border-radius: 12px; border: 1px solid #cbd5e1; }
-    #status { margin-top: 14px; font-size: 14px; font-weight: 700; text-align: center; min-height: 22px; }
+    #preview { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
+    #preview .thumb { position: relative; }
+    #preview img { width: 100%; height: 110px; object-fit: cover; border-radius: 12px; border: 1px solid #cbd5e1; display: block; }
+    #preview .rm { position: absolute; top: 5px; right: 5px; background: rgba(15,23,42,0.75); color: #fff; border: none; width: 24px; height: 24px; border-radius: 999px; font-weight: 800; cursor: pointer; }
+    #status { margin-top: 12px; font-size: 14px; font-weight: 700; text-align: center; min-height: 22px; }
     .ok { color: #047857; }
     .err { color: #b91c1c; }
+    .tip { margin-top: 14px; font-size: 12px; color: #64748b; text-align: center; line-height: 1.4; }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div class="card">
-    <span class="badge">Wi-Fi Local · Sin nube</span>
+    <div class="top-badges">
+      <span class="badge">Wi-Fi Local · Sin nube</span>
+      <span id="connBadge" class="badge badge-warn">Conectando...</span>
+    </div>
     <h1>Cuidando Tus Pies</h1>
-    <p>Toma una foto con tu celular o elige de tu galería para enviarla directo a la computadora.</p>
-    <div class="patient">
-      <strong>Destino:</strong> ${escapeHtml(modeLabel)}<br />
-      <strong>Paciente:</strong> ${escapeHtml(session.patientName || 'Escáner OCR')}
+    <p>Tu celular queda vinculado permanentemente en esta red local. Toma fotos o elige de tu galería y envíalas directo a la computadora.</p>
+
+    <div id="unpairedBox" class="box hidden" style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;">
+      <strong>Celular no vinculado</strong><br />
+      Escanea el código QR una sola vez desde la computadora (en <em>Escáner OCR</em> o en las fotos de una consulta) para guardar tu sesión permanentemente.
     </div>
 
-    <label class="btn btn-outline" for="cameraInput">📷 Tomar foto con cámara</label>
-    <input id="cameraInput" type="file" accept="image/*" capture="environment" />
+    <div id="mainApp" class="hidden">
+      <div class="tabs">
+        <button type="button" class="tab active" data-mode="active">🖥️ PC activa</button>
+        <button type="button" class="tab" data-mode="ocr">📄 Escáner OCR</button>
+        <button type="button" class="tab" data-mode="visit">📷 Consulta</button>
+      </div>
 
-    <label class="btn btn-outline" for="galleryInput" style="border-style:solid;background:#fff;border-color:#cbd5e1;color:#334155;">🖼️ Elegir de la galería</label>
-    <input id="galleryInput" type="file" accept="image/*" multiple />
+      <div id="activePanel" class="box">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#047857;margin-bottom:4px;">Destino sincronizado con la PC</div>
+        <div id="activeTargetDesc"><strong>Destino:</strong> Escáner OCR</div>
+      </div>
 
-    <div id="preview"></div>
-    ${
-      session.target === 'visit'
-        ? '<input id="notaInput" type="text" placeholder="Nota opcional (ej. Hallux derecho)" />'
-        : ''
-    }
-    <button id="sendBtn" class="btn btn-primary" disabled>Enviar a la computadora</button>
-    <div id="status"></div>
+      <div id="ocrPanel" class="box hidden">
+        <strong>Destino:</strong> Bandeja del Escáner OCR<br />
+        <span style="font-size:12px;color:#64748b;">Aparecerá automáticamente al abrir el Escáner OCR en la computadora.</span>
+      </div>
+
+      <div id="visitPanel" class="box hidden">
+        <label class="field-label" for="patientVisitSelect">Paciente y última consulta</label>
+        <select id="patientVisitSelect"></select>
+        <label class="field-label">Momento de la foto</label>
+        <div class="moment-row">
+          <button type="button" class="moment-btn active" data-moment="antes">Antes</button>
+          <button type="button" class="moment-btn" data-moment="despues">Después</button>
+          <button type="button" class="moment-btn" data-moment="seguimiento">Seguimiento</button>
+        </div>
+      </div>
+
+      <label class="btn btn-outline" for="cameraInput">📷 Tomar foto con cámara</label>
+      <input id="cameraInput" type="file" accept="image/*" capture="environment" />
+
+      <label class="btn btn-secondary" for="galleryInput">🖼️ Elegir de la galería</label>
+      <input id="galleryInput" type="file" accept="image/*" multiple />
+
+      <div id="preview"></div>
+      <input id="notaInput" class="hidden" type="text" placeholder="Nota opcional (ej. Hallux derecho)" />
+
+      <button id="sendBtn" class="btn btn-primary" disabled>Enviar a la computadora</button>
+      <div id="status"></div>
+
+      <p class="tip">
+        💡 Consejo: Guarda esta página en <strong>Favoritos</strong> o en tu <strong>Pantalla de inicio</strong> para enviar fotos en cualquier momento sin volver a escanear el QR.
+      </p>
+    </div>
   </div>
 
   <script>
+    const TOKEN_KEY = 'ctp_mobile_pair_token';
+    const urlParams = new URLSearchParams(window.location.search);
+    const pairFromUrl = urlParams.get('pair');
+    if (pairFromUrl && pairFromUrl.trim().length >= 16) {
+      try { localStorage.setItem(TOKEN_KEY, pairFromUrl.trim()); } catch {}
+      try { window.history.replaceState(null, '', '/mobile'); } catch {}
+    }
+
+    let pairToken = '';
+    try { pairToken = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
+    if (!pairToken && pairFromUrl) pairToken = pairFromUrl.trim();
+
+    let selectedMode = 'active';
+    let selectedMoment = 'antes';
+    let latestContext = null;
     const pending = [];
+
+    const connBadge = document.getElementById('connBadge');
+    const unpairedBox = document.getElementById('unpairedBox');
+    const mainApp = document.getElementById('mainApp');
+    const activePanel = document.getElementById('activePanel');
+    const ocrPanel = document.getElementById('ocrPanel');
+    const visitPanel = document.getElementById('visitPanel');
+    const activeTargetDesc = document.getElementById('activeTargetDesc');
+    const patientVisitSelect = document.getElementById('patientVisitSelect');
+    const notaInput = document.getElementById('notaInput');
     const preview = document.getElementById('preview');
     const sendBtn = document.getElementById('sendBtn');
     const statusEl = document.getElementById('status');
+
+    function updateNotaVisibility() {
+      const isVisit =
+        selectedMode === 'visit' ||
+        (selectedMode === 'active' && latestContext && latestContext.activeTarget && latestContext.activeTarget.target === 'visit');
+      notaInput.classList.toggle('hidden', !isVisit);
+    }
+
+    function setMode(mode) {
+      selectedMode = mode;
+      document.querySelectorAll('.tab').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === mode);
+      });
+      activePanel.classList.toggle('hidden', mode !== 'active');
+      ocrPanel.classList.toggle('hidden', mode !== 'ocr');
+      visitPanel.classList.toggle('hidden', mode !== 'visit');
+      updateNotaVisibility();
+    }
+
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => setMode(btn.dataset.mode));
+    });
+
+    document.querySelectorAll('.moment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedMoment = btn.dataset.moment;
+        document.querySelectorAll('.moment-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.moment === selectedMoment);
+        });
+      });
+    });
+
+    function renderPreview() {
+      preview.innerHTML = '';
+      pending.forEach((item, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'thumb';
+        const img = document.createElement('img');
+        img.src = item.dataUrl;
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'rm';
+        rm.textContent = '×';
+        rm.onclick = () => {
+          pending.splice(idx, 1);
+          renderPreview();
+          sendBtn.disabled = pending.length === 0;
+          statusEl.textContent = pending.length ? pending.length + ' foto(s) lista(s) para enviar.' : '';
+        };
+        wrap.appendChild(img);
+        wrap.appendChild(rm);
+        preview.appendChild(wrap);
+      });
+    }
+
+    async function refreshContext() {
+      if (!pairToken) {
+        connBadge.className = 'badge badge-err';
+        connBadge.textContent = 'Sin vincular';
+        unpairedBox.classList.remove('hidden');
+        mainApp.classList.add('hidden');
+        return;
+      }
+      try {
+        const res = await fetch('/mobile/api/context', {
+          headers: { Authorization: 'Bearer ' + pairToken },
+          cache: 'no-store',
+        });
+        if (res.status === 401) {
+          connBadge.className = 'badge badge-err';
+          connBadge.textContent = 'Código revocado';
+          unpairedBox.classList.remove('hidden');
+          mainApp.classList.add('hidden');
+          return;
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const ctx = await res.json();
+        latestContext = ctx;
+        connBadge.className = 'badge';
+        connBadge.textContent = '✓ Sesión guardada';
+        unpairedBox.classList.add('hidden');
+        mainApp.classList.remove('hidden');
+
+        const at = ctx.activeTarget;
+        if (at && at.target === 'visit') {
+          activeTargetDesc.innerHTML =
+            '<strong>Foto de consulta (' + (at.momento || 'antes').toUpperCase() + ')</strong><br />' +
+            'Paciente: ' + (at.patientName || 'Expediente');
+        } else {
+          activeTargetDesc.innerHTML =
+            '<strong>Escáner OCR / Documento</strong><br />' +
+            'Paciente: ' + ((at && at.patientName) || 'Escáner OCR');
+        }
+
+        const prevVal = patientVisitSelect.value;
+        const visitsList = ctx.recentVisits || [];
+        if (visitsList.length === 0) {
+          patientVisitSelect.innerHTML = '<option value="">No hay consultas registradas aún</option>';
+        } else {
+          patientVisitSelect.innerHTML = visitsList
+            .map((v) => '<option value="' + v.visit_id + '">' + v.apellidos + ', ' + v.nombres + ' (' + v.fecha + ')</option>')
+            .join('');
+          if (prevVal && visitsList.some((v) => String(v.visit_id) === prevVal)) {
+            patientVisitSelect.value = prevVal;
+          }
+        }
+        updateNotaVisibility();
+      } catch {
+        connBadge.className = 'badge badge-warn';
+        connBadge.textContent = 'Reconectando...';
+      }
+    }
 
     function compressImage(file) {
       return new Promise((resolve, reject) => {
@@ -194,73 +510,252 @@ function buildMobileUploadHtml(session: BridgeSession): string {
         try {
           const item = await compressImage(f);
           pending.push(item);
-          const img = document.createElement('img');
-          img.src = item.dataUrl;
-          preview.appendChild(img);
         } catch {}
       }
+      renderPreview();
       sendBtn.disabled = pending.length === 0;
       statusEl.textContent = pending.length + ' foto(s) lista(s) para enviar.';
     }
 
-    document.getElementById('cameraInput').addEventListener('change', (e) => handleFiles(e.target.files));
-    document.getElementById('galleryInput').addEventListener('change', (e) => handleFiles(e.target.files));
+    document.getElementById('cameraInput').addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
+    });
+    document.getElementById('galleryInput').addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
+    });
 
     sendBtn.addEventListener('click', async () => {
-      if (pending.length === 0) return;
+      if (pending.length === 0 || !pairToken) return;
       sendBtn.disabled = true;
       statusEl.className = '';
       statusEl.textContent = 'Enviando a la computadora...';
-      const notaEl = document.getElementById('notaInput');
-      const nota = notaEl ? notaEl.value.trim() : '';
+
+      const payloadBase = {
+        mode: selectedMode,
+        nota: notaInput.value.trim(),
+      };
+      if (selectedMode === 'visit') {
+        const vid = Number(patientVisitSelect.value);
+        if (!vid) {
+          statusEl.className = 'err';
+          statusEl.textContent = '❌ Selecciona una consulta para guardar la foto.';
+          sendBtn.disabled = false;
+          return;
+        }
+        payloadBase.visitId = vid;
+        payloadBase.momento = selectedMoment;
+      }
+
       let sent = 0;
+      let lastLabel = '';
       try {
         for (const item of pending) {
-          const res = await fetch(window.location.pathname, {
+          const res = await fetch('/mobile/api/upload', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: item.name, dataUrl: item.dataUrl, nota }),
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + pairToken,
+            },
+            body: JSON.stringify({
+              ...payloadBase,
+              name: item.name,
+              dataUrl: item.dataUrl,
+            }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Error al subir');
+          lastLabel = data.destinationLabel || '';
           sent++;
         }
         pending.length = 0;
-        preview.innerHTML = '';
+        renderPreview();
+        notaInput.value = '';
         statusEl.className = 'ok';
-        statusEl.textContent = '✅ ¡Listo! Se enviaron ' + sent + ' foto(s) a la computadora. Puedes tomar otra si deseas.';
+        statusEl.textContent = '✅ ¡Listo! Se enviaron ' + sent + ' foto(s)' + (lastLabel ? ' a ' + lastLabel : '') + '. Puedes seguir enviando más.';
       } catch (err) {
         statusEl.className = 'err';
-        statusEl.textContent = '❌ ' + (err.message || 'No se pudo enviar. Verifica que estés en el mismo Wi-Fi.');
+        statusEl.textContent = '❌ ' + (err.message || 'No se pudo enviar. Verifica que la app esté abierta en la PC y en el mismo Wi-Fi.');
         sendBtn.disabled = false;
       }
     });
+
+    refreshContext();
+    setInterval(refreshContext, 3000);
   </script>
 </body>
 </html>`;
 }
 
-function ensureLanBridgeServer(): Promise<number> {
+function listenOnPort(server: http.Server, port: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const onError = (err: NodeJS.ErrnoException) => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        reject(new Error('No se pudo abrir el puente Wi-Fi local.'));
+        return;
+      }
+      resolve(addr.port);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '0.0.0.0');
+  });
+}
+
+export async function ensureLanBridgeServer(): Promise<number> {
   if (lanServer && lanPort !== null) {
-    return Promise.resolve(lanPort);
+    return lanPort;
   }
 
   const bridgeApp = express();
   bridgeApp.use(express.json({ limit: '25mb' }));
 
-  bridgeApp.get('/upload/:token', (req, res) => {
-    pruneExpiredSessions();
-    const session = sessions.get(req.params.token);
-    if (!session) {
-      res
-        .status(404)
-        .type('html')
-        .send(
-          '<!DOCTYPE html><html lang="es"><body style="font-family:sans-serif;padding:30px;text-align:center;"><h2>Enlace expirado</h2><p>Vuelve a generar el código QR desde la computadora.</p></body></html>'
-        );
+  // Persistent mobile phone portal ("scan once, stay linked")
+  bridgeApp.get('/', (_req, res) => {
+    res.redirect('/mobile');
+  });
+
+  bridgeApp.get('/mobile', (_req, res) => {
+    res.type('html').send(buildPersistentMobileHtml());
+  });
+
+  bridgeApp.get('/mobile/api/context', (req, res) => {
+    const token = extractPairTokenFromRequest(req);
+    if (!isValidPairToken(token)) {
+      res.status(401).json({ error: 'Celular no vinculado. Escanea el QR desde la PC.' });
       return;
     }
-    res.type('html').send(buildMobileUploadHtml(session));
+
+    const db = getDb();
+    const recentVisits = db
+      .prepare(
+        `SELECT v.id AS visit_id, v.patient_id, v.fecha, p.apellidos, p.nombres
+         FROM visits v
+         INNER JOIN patients p ON p.id = v.patient_id
+         WHERE v.id IN (
+           SELECT MAX(v2.id) FROM visits v2 GROUP BY v2.patient_id
+         )
+         ORDER BY v.fecha DESC, v.id DESC
+         LIMIT 40`
+      )
+      .all() as {
+      visit_id: number;
+      patient_id: number;
+      fecha: string;
+      apellidos: string;
+      nombres: string;
+    }[];
+
+    res.json({
+      ok: true,
+      activeTarget,
+      recentVisits,
+    });
+  });
+
+  bridgeApp.post('/mobile/api/upload', (req, res) => {
+    const token = extractPairTokenFromRequest(req);
+    if (!isValidPairToken(token)) {
+      res.status(401).json({ error: 'Celular no vinculado o código revocado. Escanea el QR en la PC.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+    const parsed = parseImageDataUrl(dataUrl);
+    if (!parsed) {
+      res.status(400).json({ error: 'La imagen enviada no es válida (usa JPG, PNG o WEBP).' });
+      return;
+    }
+
+    const mode = body.mode === 'ocr' || body.mode === 'visit' ? body.mode : 'active';
+    const nota = typeof body.nota === 'string' && body.nota.trim() ? body.nota.trim() : null;
+    const rawName =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim()
+        : `celular_${Date.now()}.${parsed.ext}`;
+
+    // Resolve final target (visit vs OCR)
+    let resolvedTarget: 'visit' | 'ocr' = 'ocr';
+    let visitId: number | undefined;
+    let patientId: number | undefined;
+    let momento: PhotoMoment = 'antes';
+    let destinationLabel = 'Escáner OCR';
+
+    if (mode === 'visit') {
+      const requestedVisitId = Number(body.visitId);
+      const db = getDb();
+      const row = db
+        .prepare(
+          `SELECT v.id, v.patient_id, p.apellidos, p.nombres
+           FROM visits v
+           INNER JOIN patients p ON p.id = v.patient_id
+           WHERE v.id = ?`
+        )
+        .get(requestedVisitId) as
+        | { id: number; patient_id: number; apellidos: string; nombres: string }
+        | undefined;
+      if (!row) {
+        res.status(404).json({ error: 'No se encontró la consulta seleccionada.' });
+        return;
+      }
+      resolvedTarget = 'visit';
+      visitId = row.id;
+      patientId = row.patient_id;
+      momento =
+        body.momento === 'despues' || body.momento === 'seguimiento' ? body.momento : 'antes';
+      destinationLabel = `${row.apellidos}, ${row.nombres} (${momento})`;
+    } else if (mode === 'active' && activeTarget.target === 'visit' && activeTarget.visitId && activeTarget.patientId) {
+      resolvedTarget = 'visit';
+      visitId = activeTarget.visitId;
+      patientId = activeTarget.patientId;
+      momento = activeTarget.momento;
+      destinationLabel = `${activeTarget.patientName} (${momento})`;
+    } else {
+      resolvedTarget = 'ocr';
+      destinationLabel = activeTarget.patientName
+        ? `Escáner OCR (${activeTarget.patientName})`
+        : 'Escáner OCR';
+    }
+
+    if (resolvedTarget === 'visit' && visitId && patientId) {
+      const created = saveVisitPhotoFromBridge({
+        visitId,
+        patientId,
+        momento,
+        parsed,
+        nota,
+      });
+      res.status(201).json({ ok: true, photoId: created.id, destinationLabel });
+      return;
+    }
+
+    const ocrFile = enqueueOcrFileFromBridge({ name: rawName, parsed });
+    res.status(201).json({ ok: true, fileId: ocrFile.id, destinationLabel });
+  });
+
+  // Backwards-compatible per-session endpoint (automatically upgrades phones with saved token to /mobile)
+  bridgeApp.get('/upload/:token', (req, res) => {
+    const token = req.params.token;
+    const session = sessions.get(token);
+    if (session) {
+      const pairToken = getOrCreateMobilePairToken();
+      res.redirect(`/mobile?pair=${encodeURIComponent(pairToken)}`);
+      return;
+    }
+    res
+      .status(200)
+      .type('html')
+      .send(
+        '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8" /><script>try{if(localStorage.getItem("ctp_mobile_pair_token")){window.location.replace("/mobile");}}catch{}</script></head><body style="font-family:sans-serif;padding:30px;text-align:center;"><h2>Enlace actualizado</h2><p>Escanea el código QR una sola vez desde la computadora para mantener tu celular vinculado permanentemente.</p></body></html>'
+      );
   });
 
   bridgeApp.post('/upload/:token', (req, res) => {
@@ -280,72 +775,51 @@ function ensureLanBridgeServer(): Promise<number> {
     }
 
     if (session.target === 'visit' && session.visitId && session.patientId) {
-      const visitsDir = path.join(getUploadsDir(), 'visits');
-      fs.mkdirSync(visitsDir, { recursive: true });
-      const filename = `visit_${session.visitId}_${session.momento}_${Date.now()}_${crypto
-        .randomBytes(3)
-        .toString('hex')}.${parsed.ext}`;
-      const relativePath = path.posix.join('visits', filename);
-      fs.writeFileSync(path.join(visitsDir, filename), parsed.buffer);
-
       const nota = typeof body.nota === 'string' && body.nota.trim() ? body.nota.trim() : null;
-      const db = getDb();
-      const info = db
-        .prepare(
-          `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota)
-           VALUES (?, ?, ?, ?, ?)`
-        )
-        .run(session.visitId, session.patientId, session.momento, relativePath, nota);
-
-      const created = db
-        .prepare('SELECT * FROM visit_photos WHERE id = ?')
-        .get(info.lastInsertRowid) as VisitPhotoRecord;
-      session.visitPhotos.push(created);
-
-      logActivity({
-        module: 'visits',
-        action: 'mobile_photo_upload',
-        entityType: 'visit_photo',
-        entityId: created.id,
-        summary: `Recibió foto (${session.momento}) desde celular Wi-Fi para consulta #${session.visitId}`,
+      const created = saveVisitPhotoFromBridge({
+        visitId: session.visitId,
+        patientId: session.patientId,
+        momento: session.momento,
+        parsed,
+        nota,
       });
-
       res.status(201).json({ ok: true, photoId: created.id });
       return;
     }
 
-    // OCR target: hold in session memory for desktop OCR scanner to receive immediately
-    const rawName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : `celular_${Date.now()}.${parsed.ext}`;
-    const ocrFile: MobileOcrFile = {
-      id: crypto.randomUUID(),
-      name: rawName,
-      mime: parsed.mime,
-      dataUrl: `data:${parsed.mime};base64,${parsed.buffer.toString('base64')}`,
-      receivedAt: new Date().toISOString(),
-    };
-    session.ocrFiles.push(ocrFile);
+    const rawName =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim()
+        : `celular_${Date.now()}.${parsed.ext}`;
+    const ocrFile = enqueueOcrFileFromBridge({ name: rawName, parsed, session });
     res.status(201).json({ ok: true, fileId: ocrFile.id });
   });
 
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(bridgeApp);
-    server.once('error', reject);
-    server.listen(0, '0.0.0.0', () => {
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        reject(new Error('No se pudo abrir el puente Wi-Fi local.'));
-        return;
-      }
-      lanServer = server;
-      lanPort = addr.port;
-      console.log(`[mobile-bridge] Local Wi-Fi photo bridge listening on 0.0.0.0:${lanPort}`);
-      resolve(lanPort);
-    });
-  });
+  const preferredPortRaw = Number(process.env.PODOLOGIA_BRIDGE_PORT || DEFAULT_BRIDGE_PORT);
+  const preferredPort =
+    Number.isInteger(preferredPortRaw) && preferredPortRaw > 0 && preferredPortRaw < 65536
+      ? preferredPortRaw
+      : DEFAULT_BRIDGE_PORT;
+
+  const server = http.createServer(bridgeApp);
+  let boundPort: number;
+  try {
+    boundPort = await listenOnPort(server, preferredPort);
+  } catch {
+    // Fallback to an ephemeral port if preferredPort is busy (e.g. concurrent test run)
+    boundPort = await listenOnPort(server, 0);
+  }
+
+  lanServer = server;
+  lanPort = boundPort;
+  console.log(`[mobile-bridge] Local Wi-Fi photo bridge listening on 0.0.0.0:${lanPort}`);
+  return boundPort;
 }
 
 export function closeMobileBridgeServer(): void {
   sessions.clear();
+  ocrInbox = [];
+  visitInbox.clear();
   if (lanServer) {
     try {
       lanServer.close();
@@ -359,6 +833,133 @@ export function closeMobileBridgeServer(): void {
 
 const router = Router();
 router.use(requireAuth);
+
+/**
+ * Updates the active destination on the PC so an already-linked phone knows
+ * automatically where to send photos (even without reopening the QR modal).
+ */
+router.post('/active-target', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const target = body.target === 'visit' ? 'visit' : 'ocr';
+  const momento: PhotoMoment =
+    body.momento === 'despues' || body.momento === 'seguimiento' ? body.momento : 'antes';
+
+  if (target === 'visit') {
+    const parsedVisitId = Number(body.visitId);
+    if (Number.isInteger(parsedVisitId) && parsedVisitId > 0) {
+      const db = getDb();
+      const visitRow = db
+        .prepare(
+          `SELECT v.id, v.patient_id, p.apellidos, p.nombres
+           FROM visits v
+           INNER JOIN patients p ON p.id = v.patient_id
+           WHERE v.id = ?`
+        )
+        .get(parsedVisitId) as
+        | { id: number; patient_id: number; apellidos: string; nombres: string }
+        | undefined;
+      if (visitRow) {
+        activeTarget = {
+          target: 'visit',
+          visitId: visitRow.id,
+          patientId: visitRow.patient_id,
+          momento,
+          patientName: `${visitRow.apellidos}, ${visitRow.nombres}`,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+  } else {
+    const patientName =
+      typeof body.patientName === 'string' && body.patientName.trim()
+        ? body.patientName.trim()
+        : 'Escáner OCR';
+    activeTarget = {
+      target: 'ocr',
+      momento: 'antes',
+      patientName,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  res.json({ activeTarget });
+});
+
+/**
+ * Polls persistent inbox for photos sent from an already-linked phone
+ * even when the QR modal on the PC is closed.
+ */
+router.get('/inbox', (req, res) => {
+  const target = req.query.target === 'visit' ? 'visit' : 'ocr';
+  if (target === 'visit') {
+    const visitId = Number(req.query.visitId);
+    const photos =
+      Number.isInteger(visitId) && visitId > 0 ? visitInbox.get(visitId) ?? [] : [];
+    res.json({ visitPhotos: photos, ocrFiles: [] });
+    return;
+  }
+  res.json({ visitPhotos: [], ocrFiles: ocrInbox });
+});
+
+router.post('/inbox/ack', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (typeof body.ocrFileId === 'string' && body.ocrFileId) {
+    ocrInbox = ocrInbox.filter((f) => f.id !== body.ocrFileId);
+  }
+  if (body.visitId && body.photoId) {
+    const vid = Number(body.visitId);
+    const pid = Number(body.photoId);
+    const curr = visitInbox.get(vid);
+    if (curr) {
+      visitInbox.set(
+        vid,
+        curr.filter((p) => p.id !== pid)
+      );
+    }
+  }
+  res.json({ ok: true });
+});
+
+/**
+ * Admin-only: revokes existing paired phone token and issues a brand new one.
+ */
+router.post('/regenerate-token', async (req, res, next) => {
+  try {
+    if (req.user?.role !== 'podologa') {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede desvincular y regenerar el código QR.',
+      });
+      return;
+    }
+
+    const pairToken = regenerateMobilePairToken();
+    const port = await ensureLanBridgeServer();
+    const lanIp = detectLanIpv4();
+    const uploadUrl = `http://${lanIp}:${port}/mobile?pair=${pairToken}`;
+    const qrDataUrl = await QRCode.toDataURL(uploadUrl, {
+      width: 260,
+      margin: 2,
+      color: { dark: '#064e3b', light: '#ffffff' },
+    });
+
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'mobile_bridge_reset',
+      summary: 'Regeneró el código QR de vinculación permanente del celular',
+    });
+
+    res.json({
+      uploadUrl,
+      qrDataUrl,
+      lanIp,
+      port,
+      persistent: true,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.post('/sessions', async (req, res, next) => {
   try {
@@ -398,8 +999,19 @@ router.post('/sessions', async (req, res, next) => {
       patientName = `${visitRow.apellidos}, ${visitRow.nombres}`;
     }
 
+    // Update the persistent active PC destination immediately
+    activeTarget = {
+      target,
+      visitId,
+      patientId,
+      momento,
+      patientName: patientName || 'Escáner OCR',
+      updatedAt: new Date().toISOString(),
+    };
+
     const port = await ensureLanBridgeServer();
     const lanIp = detectLanIpv4();
+    const pairToken = getOrCreateMobilePairToken();
     const sessionId = crypto.randomBytes(12).toString('hex');
     const expiresAt = Date.now() + SESSION_TTL_MS;
 
@@ -409,7 +1021,7 @@ router.post('/sessions', async (req, res, next) => {
       visitId,
       patientId,
       momento,
-      patientName,
+      patientName: activeTarget.patientName,
       createdByUserId: req.user?.id ?? null,
       expiresAt,
       visitPhotos: [],
@@ -417,7 +1029,8 @@ router.post('/sessions', async (req, res, next) => {
     };
     sessions.set(sessionId, session);
 
-    const uploadUrl = `http://${lanIp}:${port}/upload/${sessionId}`;
+    // Persistent pairing URL: scanning once saves the token in the phone browser permanently
+    const uploadUrl = `http://${lanIp}:${port}/mobile?pair=${pairToken}`;
     const qrDataUrl = await QRCode.toDataURL(uploadUrl, {
       width: 260,
       margin: 2,
@@ -430,6 +1043,7 @@ router.post('/sessions', async (req, res, next) => {
       qrDataUrl,
       lanIp,
       port,
+      persistent: true,
       expiresAt: new Date(expiresAt).toISOString(),
     });
   } catch (err) {
@@ -457,6 +1071,7 @@ router.get('/sessions/:sessionId', (req, res) => {
 });
 
 router.delete('/sessions/:sessionId', (req, res) => {
+  // Only closes the modal tracking handle; the persistent phone link stays active!
   sessions.delete(req.params.sessionId);
   res.json({ ok: true });
 });

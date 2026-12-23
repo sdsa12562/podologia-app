@@ -191,6 +191,47 @@ export function VisitPhotosPanel({
   const [qrModalOpen, setQrModalOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photosRef = useRef<VisitPhoto[]>(photos);
+  photosRef.current = photos;
+  const onPhotosChangedRef = useRef(onPhotosChanged);
+  onPhotosChangedRef.current = onPhotosChanged;
+
+  // Keep linked phone synced to this visit & moment and auto-receive photos without reopening QR modal
+  useEffect(() => {
+    void apiClient
+      .setMobileActiveTarget({ target: 'visit', visitId, momento: selectedMoment })
+      .catch(() => undefined);
+  }, [visitId, selectedMoment]);
+
+  useEffect(() => {
+    if (qrModalOpen) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      apiClient
+        .pollMobileInbox('visit', visitId)
+        .then((res) => {
+          if (!active || res.visitPhotos.length === 0) return;
+          const existingIds = new Set(photosRef.current.map((p) => p.id));
+          const fresh = res.visitPhotos.filter((p) => !existingIds.has(p.id));
+          for (const p of res.visitPhotos) {
+            void apiClient.ackMobileInbox({ visitId, photoId: p.id }).catch(() => undefined);
+          }
+          if (fresh.length > 0) {
+            onPhotosChangedRef.current([...photosRef.current, ...fresh]);
+            setSuccessMsg(
+              `${fresh.length} foto(s) recibida(s) automáticamente desde tu celular vinculado.`
+            );
+            window.setTimeout(() => setSuccessMsg(null), 5000);
+          }
+        })
+        .catch(() => undefined);
+    }, 2500);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [visitId, qrModalOpen]);
 
   // Fetch authenticated blobs for photos
   useEffect(() => {
@@ -913,7 +954,11 @@ export function VisitPhotosPanel({
         visitId={visitId}
         momento={selectedMoment}
         onVisitPhotosReceived={(newPhotos) => {
-          onPhotosChanged([...photos, ...newPhotos]);
+          const existingIds = new Set(photos.map((p) => p.id));
+          const uniqueNew = newPhotos.filter((p) => !existingIds.has(p.id));
+          if (uniqueNew.length > 0) {
+            onPhotosChanged([...photos, ...uniqueNew]);
+          }
           setSuccessMsg(
             `${newPhotos.length} foto(s) recibida(s) desde el celular y guardada(s) en la consulta.`
           );

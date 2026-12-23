@@ -141,6 +141,57 @@ export function OcrScannerPage({
     }
   }, [presetPatient]);
 
+  // Keep linked phone synced to OCR scanner and auto-receive photos even without opening QR modal
+  const handledMobileOcrIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (activeTab !== 'scan') return;
+    const label = selectedPatient
+      ? `${selectedPatient.apellidos}, ${selectedPatient.nombres}`
+      : 'Escáner OCR';
+    void apiClient.setMobileActiveTarget({ target: 'ocr', patientName: label }).catch(() => undefined);
+  }, [activeTab, selectedPatient]);
+
+  useEffect(() => {
+    if (activeTab !== 'scan' || qrModalOpen) return;
+    let active = true;
+    const poll = () => {
+      apiClient
+        .pollMobileInbox('ocr')
+        .then((res) => {
+          if (!active || res.ocrFiles.length === 0) return;
+          const unseen = res.ocrFiles.filter((f) => !handledMobileOcrIdsRef.current.has(f.id));
+          if (unseen.length === 0) return;
+          const latest = unseen[unseen.length - 1];
+          for (const f of unseen) {
+            handledMobileOcrIdsRef.current.add(f.id);
+            void apiClient.ackMobileInbox({ ocrFileId: f.id }).catch(() => undefined);
+          }
+          setSelectedFile({
+            name: latest.name,
+            mime: latest.mime,
+            dataUrl: latest.dataUrl,
+          });
+          setTitulo((prev) =>
+            prev.trim()
+              ? prev
+              : selectedPatient
+                ? `Expediente antiguo - ${selectedPatient.apellidos}`
+                : latest.name.replace(/\.[^.]+$/, '')
+          );
+          setNotice(
+            'Foto recibida automáticamente desde tu celular vinculado. Ahora puedes ejecutar el OCR o guardar.'
+          );
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 2200);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeTab, qrModalOpen, selectedPatient]);
+
   useEffect(() => {
     if (selectedPatient) {
       setPatientResults([]);
@@ -927,6 +978,7 @@ export function OcrScannerPage({
       <MobileQrUploadModal
         open={qrModalOpen}
         target="ocr"
+        allowRegenerate={currentUser.role === 'podologa'}
         patientName={
           selectedPatient
             ? `${selectedPatient.apellidos}, ${selectedPatient.nombres}`

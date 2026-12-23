@@ -654,6 +654,7 @@ export interface MobileBridgeSessionInfo {
   qrDataUrl: string;
   lanIp: string;
   port: number;
+  persistent?: boolean;
   expiresAt: string;
 }
 
