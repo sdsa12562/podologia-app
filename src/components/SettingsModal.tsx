@@ -688,6 +688,8 @@ export function SettingsModal({
                     }
                     className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800 disabled:opacity-60"
                   >
+                    <option value={1}>Último 1 día</option>
+                    <option value={2}>Últimos 2 días</option>
                     <option value={3}>Últimos 3 días</option>
                     <option value={7}>Últimos 7 días</option>
                     <option value={14}>Últimos 14 días</option>
