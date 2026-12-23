@@ -49,6 +49,7 @@ export interface Patient {
   recompensa_disponible: number;
   saldo_pendiente: number;
   archivado?: number;
+  whatsapp_opt_out?: number;
   created_at: string;
   estado_expediente?: 'activo' | 'inactivo';
   last_visit_date?: string | null;
@@ -91,6 +92,7 @@ export interface PatientPayload {
   es_vip: boolean;
   precio_congelado_vip: string;
   saldo_pendiente: string;
+  whatsapp_opt_out?: boolean;
 }
 
 export type PatientFilter =
@@ -775,6 +777,88 @@ export interface ClinicReportsOverview {
     tiene_diabetes: number;
     es_vip: number;
   }[];
+}
+
+export type WhatsAppRuleType = 'inactive' | 'diabetes' | 'loyalty' | 'appointment_24h';
+export type WhatsAppInactiveScope = 'vip_recurrent' | 'all_1y';
+
+export interface WhatsAppBotConfig {
+  enabled: boolean;
+  phone_number_id: string;
+  has_api_token: boolean;
+  language: string;
+  tpl_inactive: string;
+  tpl_diabetes: string;
+  tpl_loyalty: string;
+  tpl_appointment: string;
+  rule_inactive: boolean;
+  inactive_scope: WhatsAppInactiveScope;
+  inactive_max_attempts: 1 | 2;
+  rule_diabetes: boolean;
+  diabetes_days: 45 | 60;
+  rule_loyalty: boolean;
+  rule_appointment: boolean;
+  require_visit: boolean;
+  daily_cap: number;
+  monthly_cap: number;
+  send_hour: number;
+  allow_sundays: boolean;
+}
+
+export interface WhatsAppQueueCandidate {
+  patient_id: number;
+  patient_name: string;
+  patient_first_name: string;
+  phone_raw: string;
+  phone_e164: string;
+  rule_type: WhatsAppRuleType;
+  rule_label: string;
+  reason: string;
+  cycle_key: string;
+  template_name: string;
+  body_params: string[];
+  estimated_cost_mxn: number;
+  will_send_today: boolean;
+  blocked_by_cap: boolean;
+  es_vip: boolean;
+  tiene_diabetes: boolean;
+}
+
+export interface WhatsAppLogEntry {
+  id: number;
+  patient_id: number | null;
+  patient_name: string;
+  phone: string;
+  rule_type: WhatsAppRuleType | 'test';
+  cycle_key: string;
+  template_name: string;
+  status: 'sent' | 'error' | 'skipped';
+  meta_message_id: string | null;
+  error_message: string | null;
+  estimated_cost_mxn: number;
+  sent_at: string;
+}
+
+export interface WhatsAppQueueStats {
+  sent_today: number;
+  sent_this_month: number;
+  daily_cap: number;
+  monthly_cap: number;
+  remaining_today: number;
+  remaining_this_month: number;
+  queued_eligible_total: number;
+  queued_for_today: number;
+  estimated_today_cost_mxn: number;
+  estimated_month_cost_mxn: number;
+  in_schedule_window: boolean;
+  schedule_note: string;
+}
+
+export interface WhatsAppBotStatusResponse {
+  config: WhatsAppBotConfig;
+  stats: WhatsAppQueueStats;
+  queue: WhatsAppQueueCandidate[];
+  logs: WhatsAppLogEntry[];
 }
 
 declare global {

@@ -159,6 +159,7 @@ interface ParsedPatientInput {
   es_vip: number;
   precio_congelado_vip: number | null;
   saldo_pendiente: number;
+  whatsapp_opt_out: number;
 }
 
 function parseAndValidatePatient(
@@ -257,6 +258,7 @@ function parseAndValidatePatient(
       es_vip,
       precio_congelado_vip: es_vip ? precio_congelado_vip : null,
       saldo_pendiente,
+      whatsapp_opt_out: toBooleanInt(body.whatsapp_opt_out),
     },
   };
 }
@@ -602,7 +604,7 @@ router.post('/', (req, res) => {
         alergias_medicamentos, operaciones, fracturas, otros_padecimientos, antecedentes_familiares,
         fuera_de_competencia, alerta_clinica_nota,
         es_recurrente, frecuencia_dias, es_vip, precio_congelado_vip,
-        saldo_pendiente
+        saldo_pendiente, whatsapp_opt_out
       ) VALUES (
         @apellidos, @nombres, @fecha_registro, @telefono, @domicilio,
         @estado_civil, @religion, @sexo, @edad, @ocupacion,
@@ -613,7 +615,7 @@ router.post('/', (req, res) => {
         @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos, @antecedentes_familiares,
         @fuera_de_competencia, @alerta_clinica_nota,
         @es_recurrente, @frecuencia_dias, @es_vip, @precio_congelado_vip,
-        @saldo_pendiente
+        @saldo_pendiente, @whatsapp_opt_out
       )`
     )
     .run(data);
@@ -716,7 +718,8 @@ router.put('/:id', (req, res) => {
       frecuencia_dias = @frecuencia_dias,
       es_vip = @es_vip,
       precio_congelado_vip = @precio_congelado_vip,
-      saldo_pendiente = @saldo_pendiente
+      saldo_pendiente = @saldo_pendiente,
+      whatsapp_opt_out = @whatsapp_opt_out
     WHERE id = @id`
   ).run({ ...data, id });
 
@@ -807,6 +810,67 @@ router.post('/:id/archive', (req, res) => {
       nextArchived === 1
         ? `Archivó expediente #${id}: ${target.apellidos}, ${target.nombres} (historial clínico conservado)`
         : `Restauró expediente archivado #${id}: ${target.apellidos}, ${target.nombres}`,
+  });
+
+  res.json({ patient: enrichPatientStatus(updatedRow, cutoffs) });
+});
+
+router.post('/:id/whatsapp-opt-out', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'El identificador del paciente no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const target = db
+    .prepare(
+      'SELECT id, apellidos, nombres, COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out FROM patients WHERE id = ?'
+    )
+    .get(id) as
+    | { id: number; apellidos: string; nombres: string; whatsapp_opt_out: number }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  const nextOptOut =
+    req.body?.whatsapp_opt_out === undefined
+      ? target.whatsapp_opt_out === 1
+        ? 0
+        : 1
+      : req.body.whatsapp_opt_out === true || req.body.whatsapp_opt_out === 1
+        ? 1
+        : 0;
+
+  db.prepare('UPDATE patients SET whatsapp_opt_out = ? WHERE id = ?').run(nextOptOut, id);
+
+  const cutoffs = getDateCutoffs();
+  const updatedRow = db
+    .prepare(
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p
+       WHERE p.id = @id`
+    )
+    .get({
+      id,
+      yearStartIso: cutoffs.yearStartIso,
+      yearEndIso: cutoffs.yearEndIso,
+    }) as PatientRecord & { last_visit_date: string | null; visits_current_year: number };
+
+  logActivity({
+    user: req.user,
+    module: 'patients',
+    action: 'whatsapp_opt_out',
+    entityType: 'patient',
+    entityId: id,
+    summary:
+      nextOptOut === 1
+        ? `Excluyó a ${target.apellidos}, ${target.nombres} de recordatorios automáticos de WhatsApp`
+        : `Reactivó recordatorios automáticos de WhatsApp para ${target.apellidos}, ${target.nombres}`,
   });
 
   res.json({ patient: enrichPatientStatus(updatedRow, cutoffs) });

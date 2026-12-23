@@ -112,7 +112,7 @@ function generatePdf(targetPath) {
       .font('Helvetica')
       .fontSize(8)
       .fillColor('#ffffff')
-      .text('100% Privado\nSin internet requerido\nVersión 1.0.9', margin + contentW - 128, 58, {
+      .text('100% Privado\nSin internet requerido\nVersión 1.1.0', margin + contentW - 128, 58, {
         width: 116,
         align: 'right',
         lineGap: 1.5,
@@ -249,8 +249,8 @@ function generatePdf(targetPath) {
           text: 'Consentimiento > Diagnóstico (Mapa anterior, Pedigrafía + fotos Antes/Después) > Cobro (tarifa VIP) > Próxima cita > WhatsApp.',
         },
         {
-          lead: 'Pacientes VIP y Archivo:',
-          text: 'Activo = consulta en 3 meses. VIP = 3+ consultas al año. La Administradora puede Archivar expedientes duplicados sin borrar historial.',
+          lead: 'WhatsApp Bot y Confirmafy:',
+          text: 'Incluye guías paso a paso en español dentro de Configuración > WhatsApp Bot y Agenda > Confirmafy (con plantillas listas para copiar).',
         },
         {
           lead: 'Actualizar versión (GitHub):',

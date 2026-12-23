@@ -77,6 +77,7 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
       patient?.saldo_pendiente !== null && patient?.saldo_pendiente !== undefined
         ? String(patient.saldo_pendiente)
         : '0',
+    whatsapp_opt_out: patient?.whatsapp_opt_out === 1,
   };
 }
 
@@ -1354,6 +1355,25 @@ export function PatientForm({
                   />
                 </div>
               </div>
+
+              {/* Per-patient WhatsApp Bot Opt-Out */}
+              <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 transition hover:bg-slate-50">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    No enviar recordatorios automáticos de WhatsApp
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Marca esta casilla si el paciente pidió no recibir mensajes automáticos del bot
+                    (aún podrás enviarle recibos o citas manualmente).
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.whatsapp_opt_out)}
+                  onChange={(e) => updateField('whatsapp_opt_out', e.target.checked)}
+                  className="h-5 w-5 shrink-0 rounded border-slate-300 accent-emerald-700"
+                />
+              </label>
             </div>
           )}
         </form>

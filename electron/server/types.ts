@@ -59,6 +59,7 @@ export interface PatientRecord {
   recompensa_disponible: number;
   saldo_pendiente: number;
   archivado?: number;
+  whatsapp_opt_out?: number;
   created_at: string;
   // Computed dynamically on read
   estado_expediente?: 'activo' | 'inactivo';

@@ -9,6 +9,7 @@ import { startEmbeddedServer, type StartedServer } from './server/app';
 import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, getSetting, initDb } from './server/db';
 import { closeMobileBridgeServer, ensureLanBridgeServer } from './server/routes/mobileBridge';
+import { runScheduledWhatsAppBotIfNeeded } from './server/services/whatsappBot';
 
 const GITHUB_OWNER = 'sdsa12562';
 const GITHUB_REPO = 'podologia-app';
@@ -157,6 +158,7 @@ function downloadFileWithRedirects(
 let mainWindow: BrowserWindow | null = null;
 let embeddedServer: StartedServer | null = null;
 let autoBackupTimer: NodeJS.Timeout | null = null;
+let whatsappBotTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 function resolveDataDir(): string {
@@ -655,6 +657,14 @@ public class WinKeyHelper {
     void runAutoDailyBackupIfNeeded(dataDir);
   }, 1000 * 60 * 60 * 6);
 
+  // Automatic WhatsApp Reminder Bot scheduler (checks every 15 minutes when enabled & in Mon-Sat schedule window)
+  setTimeout(() => {
+    void runScheduledWhatsAppBotIfNeeded();
+  }, 12000);
+  whatsappBotTimer = setInterval(() => {
+    void runScheduledWhatsAppBotIfNeeded();
+  }, 1000 * 60 * 15);
+
   // Sweep any leftover temporary update installers after startup so disk space is never wasted
   setTimeout(() => {
     cleanupStaleUpdateInstallers();
@@ -672,6 +682,10 @@ function shutdownResources(): void {
   if (autoBackupTimer) {
     clearInterval(autoBackupTimer);
     autoBackupTimer = null;
+  }
+  if (whatsappBotTimer) {
+    clearInterval(whatsappBotTimer);
+    whatsappBotTimer = null;
   }
 
   if (embeddedServer) {

@@ -18,6 +18,7 @@ import {
   FileText,
   Footprints,
   MessageCircle,
+  MessageCircleOff,
   Phone,
   Plus,
   Receipt,
@@ -925,6 +926,49 @@ export function PatientDetailPage({
                 Cada {patient.frecuencia_dias} días
               </span>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const nextVal = patient.whatsapp_opt_out !== 1;
+                  const updated = await apiClient.setPatientWhatsAppOptOut(patient.id, nextVal);
+                  setPatient(updated);
+                  toast.success(
+                    nextVal
+                      ? 'Paciente excluido de recordatorios automáticos de WhatsApp.'
+                      : 'Recordatorios automáticos de WhatsApp reactivados para este paciente.'
+                  );
+                } catch (err) {
+                  toast.error(
+                    err instanceof Error
+                      ? err.message
+                      : 'No se pudo actualizar la preferencia de WhatsApp.'
+                  );
+                }
+              }}
+              title={
+                patient.whatsapp_opt_out === 1
+                  ? 'Este paciente NO recibe recordatorios automáticos del WhatsApp Bot. Toca para reactivar.'
+                  : 'Este paciente puede recibir recordatorios del WhatsApp Bot. Toca para excluir.'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                patient.whatsapp_opt_out === 1
+                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              {patient.whatsapp_opt_out === 1 ? (
+                <>
+                  <MessageCircleOff className="h-3.5 w-3.5 text-amber-700" />
+                  <span>Sin bot WhatsApp</span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Bot WhatsApp: Sí</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
 

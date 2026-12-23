@@ -46,6 +46,10 @@ import type {
   Visit,
   VisitPayload,
   VisitPhoto,
+  WhatsAppBotConfig,
+  WhatsAppBotStatusResponse,
+  WhatsAppLogEntry,
+  WhatsAppRuleType,
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'podologia_auth_token';
@@ -1009,6 +1013,69 @@ export const apiClient = {
     return request('/api/patients/import-csv', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  async setPatientWhatsAppOptOut(id: number, optOut: boolean): Promise<Patient> {
+    const data = await request<{ patient: Patient }>(`/api/patients/${id}/whatsapp-opt-out`, {
+      method: 'POST',
+      body: JSON.stringify({ whatsapp_opt_out: optOut }),
+    });
+    return data.patient;
+  },
+
+  // --- Automatic WhatsApp Reminder Bot (Admin-only, Meta Cloud API) ---
+  async getWhatsAppBotStatus(): Promise<WhatsAppBotStatusResponse> {
+    return request<WhatsAppBotStatusResponse>('/api/whatsapp-bot/status');
+  },
+
+  async updateWhatsAppBotConfig(
+    payload: Partial<WhatsAppBotConfig> & { api_token?: string }
+  ): Promise<WhatsAppBotStatusResponse> {
+    return request<WhatsAppBotStatusResponse>('/api/whatsapp-bot/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async sendWhatsAppBotTest(payload: {
+    phone: string;
+    template_name?: string;
+    sample_name?: string;
+  }): Promise<{
+    ok: boolean;
+    messageId?: string;
+    phone?: string;
+    templateName?: string;
+    error?: string;
+    logs: WhatsAppLogEntry[];
+  }> {
+    return request('/api/whatsapp-bot/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async skipWhatsAppQueueItem(payload: {
+    patient_id: number;
+    patient_name: string;
+    phone: string;
+    rule_type: WhatsAppRuleType;
+    cycle_key: string;
+    template_name: string;
+  }): Promise<WhatsAppBotStatusResponse> {
+    return request<WhatsAppBotStatusResponse>('/api/whatsapp-bot/queue/skip', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async runWhatsAppBotNow(): Promise<
+    { sent: number; failed: number; skippedByLock: number; error?: string } & WhatsAppBotStatusResponse
+  > {
+    return request('/api/whatsapp-bot/send-now', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

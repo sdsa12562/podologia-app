@@ -9,7 +9,8 @@ const SECRET_SETTING_KEYS = [
   'github_update_token',
   'confirmafy_ical_url',
   'mobile_bridge_token',
-];
+  'whatsapp_api_token',
+] as const;
 
 function scrubSecretsFromStagedDb(stagedDbPath: string): void {
   try {
@@ -453,14 +454,9 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
     }
 
     // Snapshot local device tokens before closeDb() so restoring a secret-scrubbed backup
-    // onto the same clinic PC doesn't silently unlink the phone, GitHub updater, or Confirmafy.
-    const DEVICE_SECRET_KEYS = [
-      'github_update_token',
-      'confirmafy_ical_url',
-      'mobile_bridge_token',
-    ] as const;
+    // onto the same clinic PC doesn't silently unlink the phone, GitHub updater, Confirmafy, or WhatsApp Bot.
     const preservedDeviceSecrets = new Map<string, string>();
-    for (const key of DEVICE_SECRET_KEYS) {
+    for (const key of SECRET_SETTING_KEYS) {
       const existing = getSetting(key, '').trim();
       if (existing) {
         preservedDeviceSecrets.set(key, existing);

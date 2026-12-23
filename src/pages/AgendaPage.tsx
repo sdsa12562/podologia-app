@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Ban,
+  BookOpen,
   Calendar,
   CalendarCheck2,
   CalendarClock,
@@ -29,6 +30,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
+import { SetupGuidesModal } from '../components/SetupGuidesModal';
 import { SkeletonCardList } from '../components/Skeletons';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
@@ -254,6 +256,7 @@ export function AgendaPage({
 
   // Confirmafy integration & clinic metadata state
   const [confirmafyOpen, setConfirmafyOpen] = useState(false);
+  const [confirmafyGuideOpen, setConfirmafyGuideOpen] = useState(false);
   const [confirmafyDashboardUrl, setConfirmafyDashboardUrl] = useState('https://app.confirmafy.com');
   const [confirmafyIcalUrl, setConfirmafyIcalUrl] = useState('');
   const [clinicAddress, setClinicAddress] = useState('');
@@ -1432,14 +1435,24 @@ export function AgendaPage({
                     Abre tu agenda y confirmaciones automáticas de WhatsApp en tu navegador.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openExternal(confirmafyDashboardUrl || 'https://app.confirmafy.com')}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  <span>Abrir Confirmafy</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmafyGuideOpen(true)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-teal-300 bg-white px-4 text-xs font-extrabold text-teal-900 shadow-sm hover:bg-teal-50"
+                  >
+                    <BookOpen className="h-4 w-4 text-teal-700" />
+                    <span>Guía paso a paso</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternal(confirmafyDashboardUrl || 'https://app.confirmafy.com')}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    <span>Abrir Confirmafy</span>
+                  </button>
+                </div>
               </div>
 
               {/* Dashboard URL + iCal Sync Link */}
@@ -1602,6 +1615,11 @@ export function AgendaPage({
           </div>
         </div>
       )}
+      <SetupGuidesModal
+        open={confirmafyGuideOpen}
+        guide="confirmafy"
+        onClose={() => setConfirmafyGuideOpen(false)}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   BookOpen,
+  Calendar,
   CheckCircle2,
   Database,
   Download,
@@ -10,6 +11,7 @@ import {
   HardDrive,
   KeyRound,
   Lock,
+  MessageCircle,
   Moon,
   Palette,
   PenTool,
@@ -37,14 +39,18 @@ import type {
   UpdateProgressEvent,
   User,
 } from '../types';
+import { SetupGuidesModal } from './SetupGuidesModal';
 import { SignaturePad } from './SignaturePad';
 import { toast } from './ToastProvider';
+import { WhatsAppBotPanel } from './WhatsAppBotPanel';
+
+export type SettingsTabId = 'appearance' | 'clinic' | 'whatsapp' | 'backups' | 'security' | 'system';
 
 interface SettingsModalProps {
   open: boolean;
   user: User;
   settings: AppSettings;
-  initialTab?: 'appearance' | 'clinic' | 'backups' | 'security' | 'system';
+  initialTab?: SettingsTabId;
   onClose: () => void;
   onSettingsUpdated: (next: AppSettings) => void;
   onUpdateStatusChange?: (hasUpdate: boolean) => void;
@@ -148,6 +154,15 @@ export function SettingsModal({
   const [clinicWebDraft, setClinicWebDraft] = useState(settings.clinic_web ?? '');
   const [clinicCedulaDraft, setClinicCedulaDraft] = useState(settings.clinic_cedula ?? '');
   const [savingClinicInfo, setSavingClinicInfo] = useState(false);
+  const [confirmafyDashDraft, setConfirmafyDashDraft] = useState(
+    settings.confirmafy_dashboard_url ?? 'https://app.confirmafy.com'
+  );
+  const [confirmafyIcalDraft, setConfirmafyIcalDraft] = useState(
+    settings.confirmafy_ical_url ?? ''
+  );
+  const [savingConfirmafy, setSavingConfirmafy] = useState(false);
+  const [confirmafyGuideOpen, setConfirmafyGuideOpen] = useState(false);
+  const [whatsappBotActive, setWhatsappBotActive] = useState(false);
   const [savingPref, setSavingPref] = useState(false);
 
   const [creatingBackup, setCreatingBackup] = useState(false);
@@ -197,10 +212,10 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.9');
-  const [activeSettingsTab, setActiveSettingsTab] = useState<
-    'appearance' | 'clinic' | 'backups' | 'security' | 'system'
-  >(initialTab ?? 'appearance');
+  const [appVersion, setAppVersion] = useState<string>('1.1.0');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
+    initialTab ?? 'appearance'
+  );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -328,6 +343,8 @@ export function SettingsModal({
     setClinicEmailDraft(settings.clinic_email ?? '');
     setClinicWebDraft(settings.clinic_web ?? '');
     setClinicCedulaDraft(settings.clinic_cedula ?? '');
+    setConfirmafyDashDraft(settings.confirmafy_dashboard_url || 'https://app.confirmafy.com');
+    setConfirmafyIcalDraft(settings.confirmafy_ical_url || '');
   }, [
     settings.custom_footer,
     settings.clinic_address,
@@ -335,6 +352,8 @@ export function SettingsModal({
     settings.clinic_email,
     settings.clinic_web,
     settings.clinic_cedula,
+    settings.confirmafy_dashboard_url,
+    settings.confirmafy_ical_url,
   ]);
 
   useEffect(() => {
@@ -629,6 +648,31 @@ export function SettingsModal({
     }
   }
 
+  async function handleSaveConfirmafySettings(event: React.FormEvent) {
+    event.preventDefault();
+    if (!isAdmin) return;
+    setSavingConfirmafy(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.updateSettings({
+        confirmafy_dashboard_url: confirmafyDashDraft.trim() || 'https://app.confirmafy.com',
+        confirmafy_ical_url: confirmafyIcalDraft.trim(),
+      });
+      onSettingsUpdated(res.settings);
+      setFeedback({
+        type: 'success',
+        text: 'Enlace de Confirmafy guardado. Ya puedes sincronizar citas desde Agenda.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar la configuración de Confirmafy.',
+      });
+    } finally {
+      setSavingConfirmafy(false);
+    }
+  }
+
   async function handleOpenDataFolder() {
     setFeedback(null);
     if (window.podologiaAPI?.openDataDir) {
@@ -827,13 +871,16 @@ export function SettingsModal({
           >
             {(
               [
-                { id: 'appearance', label: 'Apariencia', icon: Palette },
-                { id: 'clinic', label: 'Clínica y Firma', icon: PenTool },
-                { id: 'backups', label: 'Respaldos', icon: Database },
-                { id: 'security', label: 'Seguridad y Usuarios', icon: KeyRound },
-                { id: 'system', label: 'Sistema', icon: ArrowUpCircle },
+                { id: 'appearance', label: 'Apariencia', icon: Palette, adminOnly: false },
+                { id: 'clinic', label: 'Clínica y Firma', icon: PenTool, adminOnly: false },
+                { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageCircle, adminOnly: true },
+                { id: 'backups', label: 'Respaldos', icon: Database, adminOnly: false },
+                { id: 'security', label: 'Seguridad y Usuarios', icon: KeyRound, adminOnly: false },
+                { id: 'system', label: 'Sistema', icon: ArrowUpCircle, adminOnly: false },
               ] as const
-            ).map((item) => {
+            )
+              .filter((item) => !item.adminOnly || isAdmin)
+              .map((item) => {
               const Icon = item.icon;
               const active = activeSettingsTab === item.id;
               return (
@@ -853,6 +900,12 @@ export function SettingsModal({
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
+                  {item.id === 'whatsapp' && whatsappBotActive && (
+                    <span
+                      title="WhatsApp Bot activo"
+                      className="keep-circle ml-auto h-2 w-2 shrink-0 rounded-full bg-emerald-600"
+                    />
+                  )}
                   {item.id === 'system' && updateResult?.updateAvailable && (
                     <span className="keep-circle ml-auto h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
                   )}
@@ -1253,7 +1306,80 @@ export function SettingsModal({
               )}
             </div>
           </section>
+
+          {/* Confirmafy Integration Card + Step-by-Step Guide */}
+          <section className="rounded-2xl border border-teal-200 bg-teal-50/40 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-5 w-5 text-teal-700" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Conexión con Confirmafy (Agenda y Google Calendar)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Conecta tu calendario de Confirmafy para traer tus citas automáticamente a la
+                    Agenda de esta computadora.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmafyGuideOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-teal-300 bg-white px-3.5 text-xs font-extrabold text-teal-900 shadow-sm hover:bg-teal-100"
+              >
+                <BookOpen className="h-4 w-4 text-teal-700" />
+                <span>Guía paso a paso para conectar Confirmafy</span>
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveConfirmafySettings(e)} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Panel de Confirmafy
+                  </label>
+                  <input
+                    type="url"
+                    value={confirmafyDashDraft}
+                    disabled={!isAdmin || savingConfirmafy}
+                    onChange={(e) => setConfirmafyDashDraft(e.target.value)}
+                    placeholder="https://app.confirmafy.com"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Enlace secreto iCal (.ics) de Google Calendar
+                  </label>
+                  <input
+                    type="url"
+                    value={confirmafyIcalDraft}
+                    disabled={!isAdmin || savingConfirmafy}
+                    onChange={(e) => setConfirmafyIcalDraft(e.target.value)}
+                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+              {isAdmin && (
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingConfirmafy}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-teal-800 disabled:opacity-60"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>{savingConfirmafy ? 'Guardando...' : 'Guardar enlace de Confirmafy'}</span>
+                  </button>
+                </div>
+              )}
+            </form>
+          </section>
           </>
+          )}
+
+          {/* TAB: WHATSAPP BOT (Admin-only) */}
+          {activeSettingsTab === 'whatsapp' && isAdmin && (
+            <WhatsAppBotPanel onEnabledChange={setWhatsappBotActive} />
           )}
 
           {/* TAB 3: RESPALDOS — Data Folder & Storage + Backups */}
@@ -2289,6 +2415,12 @@ export function SettingsModal({
           </div>
         )}
       </div>
+
+      <SetupGuidesModal
+        open={confirmafyGuideOpen}
+        guide="confirmafy"
+        onClose={() => setConfirmafyGuideOpen(false)}
+      />
     </div>
   );
 }

@@ -322,12 +322,33 @@ CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS whatsapp_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL,
+  patient_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  rule_type TEXT NOT NULL,
+  cycle_key TEXT NOT NULL,
+  template_name TEXT NOT NULL,
+  status TEXT CHECK(status IN ('sent', 'error', 'skipped')) NOT NULL,
+  meta_message_id TEXT,
+  error_message TEXT,
+  estimated_cost_mxn REAL DEFAULT 0,
+  sent_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
 -- Secondary performance indexes for 700+ patients / multi-year clinical scale
 CREATE INDEX IF NOT EXISTS idx_patients_archivado
   ON patients (archivado);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_sent_at
+  ON whatsapp_logs (sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_patient_rule
+  ON whatsapp_logs (patient_id, rule_type, status);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_cycle
+  ON whatsapp_logs (patient_id, rule_type, cycle_key);
 CREATE INDEX IF NOT EXISTS idx_visits_patient_fecha
   ON visits (patient_id, fecha DESC);
 CREATE INDEX IF NOT EXISTS idx_visits_fecha
@@ -444,6 +465,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!colNames.has('archivado')) {
     db.exec('ALTER TABLE patients ADD COLUMN archivado INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('whatsapp_opt_out')) {
+    db.exec('ALTER TABLE patients ADD COLUMN whatsapp_opt_out INTEGER NOT NULL DEFAULT 0');
   }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -579,6 +603,27 @@ function seedDefaultSettings(db: Database.Database): void {
     ['clinic_cedula', ''],
     ['auto_backup_mode', 'smart'],
     ['backup_exclude_secrets', '1'],
+    // WhatsApp Business Cloud API Automatic Reminder Bot (paused by default until configured & tested)
+    ['whatsapp_bot_enabled', '0'],
+    ['whatsapp_phone_number_id', ''],
+    ['whatsapp_api_token', ''],
+    ['whatsapp_language', 'es_MX'],
+    ['whatsapp_tpl_inactive', 'recordatorio_regreso'],
+    ['whatsapp_tpl_diabetes', 'control_pie_diabetico'],
+    ['whatsapp_tpl_loyalty', 'recompensa_lealtad'],
+    ['whatsapp_tpl_appointment', 'recordatorio_cita_24h'],
+    ['whatsapp_rule_inactive', '1'],
+    ['whatsapp_inactive_scope', 'vip_recurrent'],
+    ['whatsapp_inactive_max_attempts', '1'],
+    ['whatsapp_rule_diabetes', '1'],
+    ['whatsapp_diabetes_days', '45'],
+    ['whatsapp_rule_loyalty', '1'],
+    ['whatsapp_rule_appointment', '0'],
+    ['whatsapp_require_visit', '1'],
+    ['whatsapp_daily_cap', '10'],
+    ['whatsapp_monthly_cap', '80'],
+    ['whatsapp_send_hour', '10'],
+    ['whatsapp_allow_sundays', '0'],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {
