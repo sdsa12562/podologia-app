@@ -256,6 +256,7 @@ interface BillingPageProps {
     apellidos: string;
     nombres: string;
     telefono?: string | null;
+    visitId?: number;
   } | null;
   onClearPresetPatient?: () => void;
   onOpenPatient: (patientId: number) => void;
@@ -654,6 +655,10 @@ export function BillingPage({
     try {
       const { ticket, patient } = await apiClient.createTicket({
         patient_id: selectedPatient.id,
+        visit_id:
+          presetPatient && presetPatient.id === selectedPatient.id
+            ? presetPatient.visitId ?? null
+            : null,
         fecha: getLocalTodayIso(),
         items: cart.map((l) => ({
           item_tipo: l.item_tipo,

@@ -80,6 +80,7 @@ interface PatientDetailPageProps {
     apellidos: string;
     nombres: string;
     telefono?: string | null;
+    visitId?: number;
   }) => void;
   onBack: () => void;
   onDeleted: () => void;
@@ -264,7 +265,10 @@ export function PatientDetailPage({
     }
   }
 
-  async function handleSaveVisit(payload: VisitPayload) {
+  async function handleSaveVisit(
+    payload: VisitPayload,
+    keepModalOpen = false
+  ): Promise<Visit | void> {
     if (!patient) {
       return;
     }
@@ -272,9 +276,12 @@ export function PatientDetailPage({
       const updated = await apiClient.updateVisit(editingVisit.id, payload);
       setVisits((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
       setEditingVisit(null);
-      setVisitModalOpen(false);
+      if (!keepModalOpen) {
+        setVisitModalOpen(false);
+      }
       const refreshedPatient = await apiClient.getPatient(patient.id);
       setPatient(refreshedPatient);
+      return updated;
     } else {
       const { visit } = await apiClient.createVisit(patient.id, {
         ...payload,
@@ -285,8 +292,11 @@ export function PatientDetailPage({
       setPatient(refreshedPatient);
       setExpandedVisitIds((prev) => new Set(prev).add(visit.id));
       setActiveTab('visits');
-      setVisitModalOpen(false);
+      if (!keepModalOpen) {
+        setVisitModalOpen(false);
+      }
       setLinkedAppointmentId(null);
+      return visit;
     }
   }
 
@@ -903,6 +913,8 @@ export function PatientDetailPage({
               const expanded = expandedVisitIds.has(visit.id);
               const hasPodograma =
                 visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
+              const linkedTicket =
+                tickets.find((tk) => tk.visit_id === visit.id && tk.estado !== 'cancelado') ?? null;
 
               return (
                 <article
@@ -950,6 +962,37 @@ export function PatientDetailPage({
                     </button>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {linkedTicket ? (
+                        <button
+                          type="button"
+                          onClick={() => setViewingTicket(linkedTicket)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-100 px-3 text-xs font-extrabold text-emerald-900 hover:bg-emerald-200"
+                          title={`Ver comprobante ${linkedTicket.folio}`}
+                        >
+                          <CreditCard className="h-3.5 w-3.5" />
+                          <span>Cobrado ({formatMxn(linkedTicket.monto_pagado)})</span>
+                        </button>
+                      ) : (
+                        onOpenBilling && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenBilling({
+                                id: patient.id,
+                                apellidos: patient.apellidos,
+                                nombres: patient.nombres,
+                                telefono: patient.telefono,
+                                visitId: visit.id,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
+                            title="Cobrar esta consulta y ligar el comprobante automáticamente"
+                          >
+                            <CreditCard className="h-3.5 w-3.5" />
+                            <span>Pendiente de cobro</span>
+                          </button>
+                        )
+                      )}
                       <button
                         type="button"
                         disabled={downloadingVisitPdfId === visit.id}
@@ -1614,14 +1657,26 @@ export function PatientDetailPage({
         />
       )}
 
-      {/* New / Edit Clinical Visit Modal (integrates Carta de Consentimiento before diagnosis) */}
+      {/* New / Edit Clinical Visit Modal (Consent -> Diagnosis -> Checkout -> Next Appt & WhatsApp) */}
       {visitModalOpen && (
         <VisitFormModal
           patient={patient}
+          currentUserRole={currentUser.role}
           initialVisit={editingVisit}
+          previousPodograma={
+            visits.find(
+              (v) =>
+                v.id !== editingVisit?.id &&
+                (v.podograma.markers.length > 0 || Boolean(v.podograma.observaciones?.trim()))
+            )?.podograma ?? null
+          }
           existingConsents={documents}
           onConsentSigned={(newDoc) => setDocuments((prev) => [newDoc, ...prev])}
           onSubmit={handleSaveVisit}
+          onTicketCreated={(newTicket, updatedPat) => {
+            setTickets((prev) => [newTicket, ...prev]);
+            setPatient(updatedPat);
+          }}
           onCancel={() => {
             setVisitModalOpen(false);
             setEditingVisit(null);

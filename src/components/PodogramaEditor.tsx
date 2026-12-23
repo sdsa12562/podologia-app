@@ -246,7 +246,7 @@ export function FootCanvasCard({
               title={`#${globalIndex} ${meta.label} (${marker.zone})${
                 marker.note ? ` — ${marker.note}` : ''
               }${readOnly ? '' : ' — Clic para quitar'}`}
-              className={`absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition ${
+              className={`keep-circle absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition ${
                 large ? 'h-8 w-8 text-xs hover:scale-110' : 'h-6 w-6 text-[10px]'
               } ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
             >
@@ -508,7 +508,7 @@ export function PodogramaEditor({
                   className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2"
                 >
                   <span
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
+                    className="keep-circle flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
                     style={{ backgroundColor: meta.color }}
                   >
                     {idx + 1}

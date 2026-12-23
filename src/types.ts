@@ -616,6 +616,7 @@ export interface PodogramaDraft {
 export interface AppSettings {
   theme: 'light' | 'dark';
   font_size: 'small' | 'normal' | 'large' | 'xlarge';
+  border_style?: 'rounded' | 'square';
   custom_footer: string;
   auto_backup_enabled: boolean;
   auto_backup_retention: number;

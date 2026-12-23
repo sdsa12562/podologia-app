@@ -493,6 +493,7 @@ function seedDefaultSettings(db: Database.Database): void {
   const defaults: [string, string][] = [
     ['theme', 'light'],
     ['font_size', 'normal'],
+    ['border_style', 'rounded'],
     ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
     ['auto_backup_enabled', '1'],
     ['auto_backup_retention', '7'],

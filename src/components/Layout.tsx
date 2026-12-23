@@ -69,9 +69,9 @@ export function Layout({
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Touch-friendly Clinical Sidebar */}
-      <aside className="flex w-72 shrink-0 flex-col border-r border-slate-200 bg-white">
-        <div className="border-b border-slate-200 px-5 py-5">
+      {/* Touch-friendly Clinical Sidebar (viewport-locked with sticky bottom settings/logout) */}
+      <aside className="sticky top-0 flex h-screen w-72 shrink-0 flex-col border-r border-slate-200 bg-white">
+        <div className="shrink-0 border-b border-slate-200 px-5 py-5">
           <div className="flex items-center gap-3">
             <img
               src="./assets/logo.png"
@@ -89,7 +89,7 @@ export function Layout({
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1.5 p-4" aria-label="Navegación principal">
+        <nav className="flex-1 space-y-1.5 overflow-y-auto p-4" aria-label="Navegación principal">
           <p className="px-3 pb-1 text-xs font-bold uppercase tracking-wider text-slate-400">
             Módulos clínicos
           </p>
@@ -125,8 +125,8 @@ export function Layout({
           })}
         </nav>
 
-        {/* Active user card & logout */}
-        <div className="border-t border-slate-200 p-4">
+        {/* Active user card & logout pinned at bottom */}
+        <div className="shrink-0 border-t border-slate-200 bg-white p-4">
           <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
               {isAdmin ? (

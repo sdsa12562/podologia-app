@@ -184,8 +184,35 @@ export function PatientForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<DuplicatePatientMatch[]>([]);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const isEditing = Boolean(initialPatient);
+  const initialSnapshot = JSON.stringify(buildInitialPayload(initialPatient));
+  const isDirty = JSON.stringify(form) !== initialSnapshot;
+
+  function requestClose() {
+    if (submitting) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onCancel();
+    }
+  }
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmDiscardOpen) {
+          setConfirmDiscardOpen(false);
+        } else {
+          requestClose();
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   // Live duplicate patient detection when creating a new profile
   useEffect(() => {
@@ -302,14 +329,17 @@ export function PatientForm({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="patient-form-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2 id="patient-form-title" className="text-xl font-bold text-slate-900">
               {isEditing ? 'Editar expediente del paciente' : 'Registrar nuevo paciente'}
@@ -322,7 +352,7 @@ export function PatientForm({
           </div>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             aria-label="Cerrar formulario"
             className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
           >
@@ -331,7 +361,7 @@ export function PatientForm({
         </div>
 
         {/* Touch-friendly Section Tabs */}
-        <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 px-6 py-3">
+        <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 px-6 py-3">
           {sections.map((sec) => (
             <button
               key={sec.id}
@@ -1230,11 +1260,11 @@ export function PatientForm({
           )}
         </form>
 
-        {/* Modal Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+        {/* Sticky Modal Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             disabled={submitting}
             className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-base font-semibold text-slate-700 transition hover:bg-slate-100"
           >
@@ -1268,6 +1298,39 @@ export function PatientForm({
             </button>
           </div>
         </div>
+
+        {/* Unsaved-changes Guard Overlay */}
+        {confirmDiscardOpen && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl border border-amber-300 bg-white p-5 shadow-2xl">
+              <div className="flex items-center gap-2.5 text-amber-700">
+                <AlertTriangle className="h-6 w-6 shrink-0" />
+                <h3 className="text-base font-extrabold text-slate-900">
+                  ¿Salir sin guardar el expediente?
+                </h3>
+              </div>
+              <p className="mt-2 text-xs text-slate-600">
+                Hay datos capturados sin guardar. Si cierras ahora se perderán los cambios.
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                  className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800"
+                >
+                  Seguir editando
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="min-h-[40px] rounded-xl border border-red-200 bg-red-50 px-4 text-xs font-bold text-red-800 hover:bg-red-100"
+                >
+                  Descartar y cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

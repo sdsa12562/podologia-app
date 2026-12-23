@@ -906,11 +906,21 @@ export function CartaConsentimientoPage({
                 )}
               </div>
 
-              <div className="flex justify-end pt-2">
+              {/* Sticky Bottom Action Bar for Tablet / Long Form Reach */}
+              <div className="sticky bottom-0 z-10 -mx-6 -mb-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white/95 px-6 py-4 backdrop-blur-sm">
+                <div className="text-xs font-semibold text-slate-600">
+                  {!selectedPatient
+                    ? 'Falta seleccionar un paciente arriba'
+                    : !patientSigUrl
+                      ? 'Falta la firma del paciente'
+                      : !profSigUrl
+                        ? 'Falta la firma del profesional'
+                        : '✓ Listo para guardar y generar PDF'}
+                </div>
                 <button
                   type="submit"
                   disabled={saving || !selectedPatient}
-                  className="inline-flex min-h-[54px] items-center gap-2 rounded-2xl bg-emerald-700 px-7 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
+                  className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl bg-emerald-700 px-7 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
                 >
                   <Save className="h-5 w-5" />
                   <span>

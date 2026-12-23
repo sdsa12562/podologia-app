@@ -1,9 +1,12 @@
 import {
   AlertOctagon,
   AlertTriangle,
+  Calendar,
   ChevronRight,
   CircleDollarSign,
+  Clock,
   HeartPulse,
+  Package,
   Phone,
   Pill,
   Search,
@@ -14,9 +17,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import type { ActiveNavSection } from '../components/Layout';
 import { hasRealAlertText } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
 import type {
+  Appointment,
+  InventorySummary,
   Patient,
   PatientFilter,
   PatientPayload,
@@ -27,6 +33,14 @@ import type {
 interface PatientsPageProps {
   currentUserRole: UserRole;
   onOpenPatient: (patientId: number) => void;
+  onNavigate?: (nav: ActiveNavSection) => void;
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -51,7 +65,7 @@ function formatMxn(amount: number): string {
   }).format(amount);
 }
 
-export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPageProps) {
+export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: PatientsPageProps) {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [summary, setSummary] = useState<PatientSummaryCounts>(INITIAL_SUMMARY);
   const [searchQuery, setSearchQuery] = useState('');
@@ -62,7 +76,29 @@ export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPagePro
   const [error, setError] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
 
+  // "Resumen de hoy" strip data (today's appointments + inventory alerts)
+  const [todayAppointments, setTodayAppointments] = useState<Appointment[]>([]);
+  const [inventorySummary, setInventorySummary] = useState<InventorySummary | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const todayIso = getLocalTodayIso();
+    Promise.all([
+      apiClient.listAppointments({ date: todayIso }),
+      apiClient.listInventory(),
+    ])
+      .then(([apptsRes, invRes]) => {
+        if (!active) return;
+        setTodayAppointments(apptsRes.appointments);
+        setInventorySummary(invRes.summary);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const fetchPatients = useCallback(
     async (q: string, filter: PatientFilter, letter: string) => {
@@ -138,6 +174,116 @@ export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPagePro
           <span>Nuevo paciente</span>
         </button>
       </header>
+
+      {/* "Resumen de hoy" Strip: Today's appointments, next upcoming patient & inventory alerts */}
+      {(() => {
+        const now = new Date();
+        const nowHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const extractHm = (fh: string) => {
+          const match = /(\d{2}:\d{2})/.exec(fh);
+          return match ? match[1] : '00:00';
+        };
+        const activeToday = todayAppointments.filter(
+          (a) => a.estado !== 'cancelo' && a.estado !== 'no_asistio'
+        );
+        const upcomingToday = activeToday
+          .filter((a) => a.estado === 'programada' && extractHm(a.fecha_hora) >= nowHm)
+          .sort((a, b) => a.fecha_hora.localeCompare(b.fecha_hora));
+        const nextAppt =
+          upcomingToday[0] ??
+          activeToday.find((a) => a.estado === 'programada') ??
+          null;
+        const lowStockAlerts = (inventorySummary?.low_stock ?? 0) + (inventorySummary?.out_of_stock ?? 0);
+        const expAlerts = (inventorySummary?.expiring_soon ?? 0) + (inventorySummary?.expired ?? 0);
+        const totalInvAlerts = lowStockAlerts + expAlerts;
+
+        return (
+          <section className="grid grid-cols-1 gap-3 rounded-3xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-sm md:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => onNavigate?.('agenda')}
+              className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-left transition hover:border-emerald-400"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-800">
+                <Calendar className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                  Resumen de hoy
+                </p>
+                <p className="truncate text-sm font-extrabold text-slate-900">
+                  {activeToday.length} cita(s) agendada(s) hoy
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-100 text-sky-800">
+                <Clock className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Próxima cita
+                </p>
+                {nextAppt ? (
+                  nextAppt.patient_id ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPatient(nextAppt.patient_id!)}
+                      className="block w-full truncate text-left text-sm font-extrabold text-slate-900 hover:text-emerald-700 hover:underline"
+                    >
+                      {extractHm(nextAppt.fecha_hora)} · {nextAppt.patient_apellidos ?? 'Paciente'},{' '}
+                      {nextAppt.patient_nombres ?? ''}
+                    </button>
+                  ) : (
+                    <p className="truncate text-sm font-extrabold text-slate-900">
+                      {extractHm(nextAppt.fecha_hora)} · {nextAppt.motivo || 'Cita programada'}
+                    </p>
+                  )
+                ) : (
+                  <p className="truncate text-sm font-semibold text-slate-500">
+                    Sin citas pendientes hoy
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate?.('inventory')}
+              className={`flex items-center gap-3 rounded-2xl border px-4 py-3 text-left transition ${
+                totalInvAlerts > 0
+                  ? 'border-amber-300 bg-amber-50 hover:border-amber-400'
+                  : 'border-slate-200 bg-white hover:border-emerald-300'
+              }`}
+            >
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  totalInvAlerts > 0
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-emerald-100 text-emerald-800'
+                }`}
+              >
+                <Package className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Inventario y caducidad
+                </p>
+                <p
+                  className={`truncate text-sm font-extrabold ${
+                    totalInvAlerts > 0 ? 'text-amber-950' : 'text-emerald-900'
+                  }`}
+                >
+                  {totalInvAlerts > 0
+                    ? `${lowStockAlerts} stock bajo · ${expAlerts} por caducar`
+                    : 'Inventario sin alertas'}
+                </p>
+              </div>
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Instant Search Bar + Filter Chips */}
       <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">

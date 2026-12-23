@@ -18,6 +18,7 @@ router.use(requireAuth);
 
 const VALID_THEMES = new Set(['light', 'dark']);
 const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
+const VALID_BORDER_STYLES = new Set(['rounded', 'square']);
 
 function getLocalDateIso(offsetDays = 0): string {
   const d = new Date();
@@ -35,6 +36,7 @@ function readAllSettings() {
   return {
     theme: getSetting('theme', 'light') as 'light' | 'dark',
     font_size: getSetting('font_size', 'normal') as 'small' | 'normal' | 'large' | 'xlarge',
+    border_style: getSetting('border_style', 'rounded') as 'rounded' | 'square',
     custom_footer: getSetting(
       'custom_footer',
       'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
@@ -76,6 +78,10 @@ router.put('/', (req, res) => {
   if (typeof body.font_size === 'string' && VALID_FONT_SIZES.has(body.font_size)) {
     setSetting('font_size', body.font_size);
     changed.push(`letra=${body.font_size}`);
+  }
+  if (typeof body.border_style === 'string' && VALID_BORDER_STYLES.has(body.border_style)) {
+    setSetting('border_style', body.border_style);
+    changed.push(`bordes=${body.border_style}`);
   }
   if (typeof body.custom_footer === 'string') {
     if (!isAdmin) {

@@ -1329,14 +1329,16 @@ async function runPhases456Verification(): Promise<void> {
       body: JSON.stringify({
         auto_backup_dir: customBackupDir,
         professional_signature_data_url: pngDataUrl,
+        border_style: 'square',
       }),
     });
     assert.strictEqual(updSettingsRes.status, 200);
     const updSettingsData = (await updSettingsRes.json()) as {
-      settings: { auto_backup_dir: string; professional_signature_data_url: string };
+      settings: { auto_backup_dir: string; professional_signature_data_url: string; border_style: string };
     };
     assert.strictEqual(updSettingsData.settings.auto_backup_dir, customBackupDir);
     assert.strictEqual(updSettingsData.settings.professional_signature_data_url, pngDataUrl);
+    assert.strictEqual(updSettingsData.settings.border_style, 'square');
 
     const sigGetRes = await fetch(`${baseUrl}/api/settings/signature`, { headers: asisHeaders });
     assert.strictEqual(sigGetRes.status, 200);

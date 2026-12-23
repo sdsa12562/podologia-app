@@ -34,7 +34,36 @@
   }
 }
 
-/* Crisp clinical Night Mode palette applied across the entire app */
+/* Optional Rectangular UI Mode (replaces rounded bars, cards, buttons, and inputs with crisp corners) */
+html[data-border-style='square'] .rounded-3xl {
+  border-radius: 4px !important;
+}
+html[data-border-style='square'] .rounded-2xl {
+  border-radius: 4px !important;
+}
+html[data-border-style='square'] .rounded-xl {
+  border-radius: 3px !important;
+}
+html[data-border-style='square'] .rounded-lg {
+  border-radius: 2px !important;
+}
+html[data-border-style='square'] .rounded-md {
+  border-radius: 2px !important;
+}
+html[data-border-style='square'] .rounded-t-xl {
+  border-top-left-radius: 2px !important;
+  border-top-right-radius: 2px !important;
+}
+html[data-border-style='square'] button.rounded-full:not(.keep-circle),
+html[data-border-style='square'] span.rounded-full:not(.keep-circle):not([class*='w-2']):not([class*='w-2.5']):not([class*='w-3']),
+html[data-border-style='square'] div.rounded-full:not(.keep-circle):not([class*='h-10']):not([class*='h-11']):not([class*='h-12']) {
+  border-radius: 3px !important;
+}
+.keep-circle {
+  border-radius: 9999px !important;
+}
+
+/* Crisp clinical Night Mode palette with high-contrast pass across all tinted cards, alerts, VIP & charts */
 html.dark {
   color-scheme: dark;
 }
@@ -50,13 +79,19 @@ html.dark .bg-slate-50\/60 {
   background-color: #0f172a !important;
 }
 
-html.dark .bg-white {
+html.dark .bg-white,
+html.dark .bg-white\/80,
+html.dark .bg-white\/95 {
   background-color: #162033 !important;
 }
 
 html.dark .bg-slate-100,
 html.dark .bg-slate-100\/80 {
   background-color: #1e293b !important;
+}
+
+html.dark .bg-slate-200 {
+  background-color: #334155 !important;
 }
 
 html.dark .border-slate-200,
@@ -88,6 +123,10 @@ html.dark .text-slate-500 {
   color: #94a3b8 !important;
 }
 
+html.dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
 html.dark input,
 html.dark textarea,
 html.dark select {
@@ -106,18 +145,107 @@ html.dark .hover\:bg-slate-100:hover {
   background-color: #1e293b !important;
 }
 
+/* Emerald / Green clinical cards & banners in dark mode */
 html.dark .bg-emerald-50,
 html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-50\/50,
 html.dark .bg-emerald-50\/40 {
-  background-color: rgba(6, 78, 59, 0.35) !important;
+  background-color: rgba(6, 78, 59, 0.42) !important;
+}
+html.dark .bg-emerald-100 {
+  background-color: rgba(6, 95, 70, 0.55) !important;
+}
+html.dark .border-emerald-200,
+html.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.45) !important;
+}
+html.dark .text-emerald-950,
+html.dark .text-emerald-900,
+html.dark .text-emerald-800 {
+  color: #a7f3d0 !important;
+}
+html.dark .text-emerald-700 {
+  color: #6ee7b7 !important;
 }
 
+/* Amber / Golden VIP cards, badges & buttons in dark mode */
 html.dark .bg-amber-50,
-html.dark .bg-amber-50\/70 {
-  background-color: rgba(120, 53, 15, 0.3) !important;
+html.dark .bg-amber-50\/70,
+html.dark .bg-amber-50\/40 {
+  background-color: rgba(120, 53, 15, 0.42) !important;
+}
+html.dark .bg-amber-100,
+html.dark .bg-amber-100\/80 {
+  background-color: rgba(146, 64, 14, 0.55) !important;
+}
+html.dark .border-amber-200,
+html.dark .border-amber-300,
+html.dark .border-amber-400 {
+  border-color: rgba(245, 158, 11, 0.55) !important;
+}
+/* Keep golden VIP gradient badges vivid with dark ink while brightening amber text on dark cards */
+html.dark .text-amber-950:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']),
+html.dark .text-amber-900:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']),
+html.dark .text-amber-800:not([class*='from-amber-300']):not([class*='from-amber-400']):not([class*='from-amber-200']) {
+  color: #fde68a !important;
+}
+html.dark .from-amber-100 {
+  background-image: linear-gradient(to right, rgba(146, 64, 14, 0.52), rgba(161, 98, 7, 0.45), rgba(146, 64, 14, 0.52)) !important;
+}
+html.dark .from-amber-50\/50 {
+  background-image: linear-gradient(to bottom right, rgba(120, 53, 15, 0.25), #162033, rgba(113, 63, 18, 0.2)) !important;
+}
+html.dark .from-amber-300,
+html.dark .from-amber-400,
+html.dark .from-amber-200 {
+  color: #451a03 !important;
 }
 
+/* Red medical alerts & voided tickets in dark mode */
 html.dark .bg-red-50,
-html.dark .bg-red-50\/50 {
-  background-color: rgba(127, 29, 29, 0.35) !important;
+html.dark .bg-red-50\/70,
+html.dark .bg-red-50\/60 {
+  background-color: rgba(127, 29, 29, 0.42) !important;
+}
+html.dark .bg-red-100 {
+  background-color: rgba(153, 27, 27, 0.55) !important;
+}
+html.dark .border-red-200,
+html.dark .border-red-300 {
+  border-color: rgba(248, 113, 113, 0.45) !important;
+}
+html.dark .text-red-900,
+html.dark .text-red-800,
+html.dark .text-red-700 {
+  color: #fecaca !important;
+}
+html.dark .text-red-600 {
+  color: #f87171 !important;
+}
+
+/* Sky / Cyan / Teal clinical cards & badges in dark mode */
+html.dark .bg-sky-50,
+html.dark .bg-cyan-50,
+html.dark .bg-teal-50 {
+  background-color: rgba(12, 74, 110, 0.4) !important;
+}
+html.dark .bg-sky-100,
+html.dark .bg-cyan-100,
+html.dark .bg-teal-100 {
+  background-color: rgba(14, 116, 144, 0.5) !important;
+}
+html.dark .border-sky-200,
+html.dark .border-cyan-300,
+html.dark .border-teal-200,
+html.dark .border-teal-300 {
+  border-color: rgba(56, 189, 248, 0.42) !important;
+}
+html.dark .text-sky-950,
+html.dark .text-sky-900,
+html.dark .text-sky-800,
+html.dark .text-cyan-900,
+html.dark .text-teal-950,
+html.dark .text-teal-900,
+html.dark .text-teal-800 {
+  color: #bae6fd !important;
 }

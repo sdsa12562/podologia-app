@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import fs from 'fs';
 import path from 'path';
 import { startEmbeddedServer, type StartedServer } from './server/app';
 import { runAutoDailyBackupIfNeeded } from './server/backup';
@@ -12,16 +13,29 @@ let autoBackupTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 function resolveDataDir(): string {
-  // Always store podologia.db and uploads/ in Electron userData (never Program Files).
+  // Always store podologia.db and uploads/ in %APPDATA%/podologia-app (never Program Files),
+  // so both dev mode and the packaged "Cuidando Tus Pies" installer share the exact same database.
   // PODOLOGIA_DATA_DIR is supported exclusively for automated local verification tests.
   if (process.env.PODOLOGIA_DATA_DIR && process.env.PODOLOGIA_DATA_DIR.trim().length > 0) {
     return path.resolve(process.env.PODOLOGIA_DATA_DIR.trim());
   }
-  return app.getPath('userData');
+  return path.join(app.getPath('appData'), 'podologia-app');
 }
 
 function resolveStaticDir(): string {
   return path.join(__dirname, '..', 'dist');
+}
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '..', 'assets', 'icon.ico'),
+    path.join(__dirname, '..', 'dist', 'assets', 'logo.png'),
+    path.join(__dirname, '..', 'public', 'assets', 'logo.png'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return undefined;
 }
 
 async function createMainWindow(serverUrl: string): Promise<void> {
@@ -30,7 +44,8 @@ async function createMainWindow(serverUrl: string): Promise<void> {
     height: 840,
     minWidth: 960,
     minHeight: 680,
-    title: 'Podología Clínica',
+    title: 'Cuidando Tus Pies — Podología Clínica',
+    icon: resolveAppIconPath(),
     backgroundColor: '#f8fafc',
     autoHideMenuBar: true,
     show: false,
@@ -208,6 +223,7 @@ if (!hasSingleInstanceLock) {
       if (mainWindow.isMinimized()) {
         mainWindow.restore();
       }
+      mainWindow.show();
       mainWindow.focus();
     }
   });

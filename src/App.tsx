@@ -18,6 +18,7 @@ import type { AppSettings, User } from './types';
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   font_size: 'normal',
+  border_style: 'rounded',
   custom_footer: 'Cuidando Tus Pies · Podología Clínica',
   auto_backup_enabled: true,
   auto_backup_retention: 7,
@@ -41,12 +42,14 @@ function applyUiSettings(settings: AppSettings) {
   if (typeof document === 'undefined') return;
   document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   document.documentElement.dataset.fontSize = settings.font_size;
+  document.documentElement.dataset.borderStyle = settings.border_style || 'rounded';
   try {
     window.localStorage.setItem(
       SETTINGS_CACHE_KEY,
       JSON.stringify({
         theme: settings.theme,
         font_size: settings.font_size,
+        border_style: settings.border_style || 'rounded',
         custom_footer: settings.custom_footer,
       })
     );
@@ -60,6 +63,7 @@ interface PatientPreset {
   apellidos: string;
   nombres: string;
   telefono?: string | null;
+  visitId?: number;
 }
 
 export function App() {
@@ -280,7 +284,11 @@ export function App() {
               }}
             />
           ) : (
-            <PatientsPage currentUserRole={user.role} onOpenPatient={handleOpenPatient} />
+            <PatientsPage
+              currentUserRole={user.role}
+              onOpenPatient={handleOpenPatient}
+              onNavigate={handleSelectNav}
+            />
           )}
         </div>
       </Layout>

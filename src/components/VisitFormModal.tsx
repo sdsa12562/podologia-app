@@ -1,24 +1,43 @@
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CreditCard,
+  Download,
   FileSignature,
+  History,
   Lock,
+  MessageCircle,
+  Minus,
+  Package,
   Plus,
+  Receipt,
   Save,
+  ShoppingBag,
+  Star,
   Stethoscope,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import type {
+  InventoryItem,
   Patient,
   PatientDocument,
+  PaymentMethod,
   PodogramaData,
+  ServiceCatalogItem,
+  Ticket,
+  TicketItemType,
+  UserRole,
   Visit,
   VisitPayload,
 } from '../types';
+import { openWhatsAppChat } from '../utils/whatsapp';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
 import { VoiceDictationButton } from './VoiceDictationButton';
@@ -56,28 +75,145 @@ function getLocalTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getLocalOffsetIso(daysFromNow: number): string {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + daysFromNow);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function formatMxn(amount: number): string {
+  return new Intl.NumberFormat('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    minimumFractionDigits: 2,
+  }).format(amount);
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function sanitizeMoneyInput(raw: string): string {
+  const normalized = raw.replace(',', '.').replace(/[^\d.]/g, '');
+  const parts = normalized.split('.');
+  if (parts.length <= 1) return normalized;
+  return `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}`;
+}
+
+function parseMoneyInput(raw: string): number {
+  const cleaned = raw.trim().replace(',', '.');
+  if (!cleaned) return 0;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function normText(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function matchProceduresToServices(
+  procs: string[],
+  services: ServiceCatalogItem[]
+): ServiceCatalogItem[] {
+  const active = services.filter((s) => s.activo === 1);
+  const matched = new Map<number, ServiceCatalogItem>();
+
+  for (const proc of procs) {
+    const pNorm = normText(proc);
+    if (!pNorm) continue;
+
+    // 1. Exact or substring match
+    let hit = active.find((s) => {
+      const sNorm = normText(s.nombre);
+      return sNorm === pNorm || sNorm.includes(pNorm) || pNorm.includes(sNorm);
+    });
+
+    // 2. Clinical keyword match
+    if (!hit) {
+      const keywords = [
+        'quiropodia',
+        'diabetico',
+        'espiculotomia',
+        'encarnada',
+        'onicomicosis',
+        'verruga',
+        'curacion',
+        'ortonixia',
+      ];
+      for (const kw of keywords) {
+        if (pNorm.includes(kw)) {
+          hit = active.find((s) => normText(s.nombre).includes(kw));
+          if (hit) break;
+        }
+      }
+    }
+
+    if (hit) {
+      matched.set(hit.id, hit);
+    }
+  }
+
+  return Array.from(matched.values());
+}
+
+function getEffectiveServicePrice(svc: ServiceCatalogItem, pat: Patient): number {
+  if (pat.es_vip === 1) {
+    if (svc.precio_vip !== null && svc.precio_vip !== undefined && svc.precio_vip >= 0) {
+      return svc.precio_vip;
+    }
+    if (pat.precio_congelado_vip !== null && pat.precio_congelado_vip >= 0) {
+      return pat.precio_congelado_vip;
+    }
+  }
+  return svc.precio_base;
+}
+
+interface CheckoutCartLine {
+  key: string;
+  item_tipo: TicketItemType;
+  reference_id: number | null;
+  descripcion: string;
+  cantidad: number;
+  precio_unitario: number;
+  maxStock?: number;
+}
+
 interface VisitFormModalProps {
   patient: Patient;
+  currentUserRole?: UserRole;
   initialVisit?: Visit | null;
+  previousPodograma?: PodogramaData | null;
   existingConsents?: PatientDocument[];
   onConsentSigned?: (doc: PatientDocument) => void;
-  onSubmit: (payload: VisitPayload) => Promise<void>;
+  onSubmit: (payload: VisitPayload, keepModalOpen?: boolean) => Promise<Visit | void>;
+  onTicketCreated?: (ticket: Ticket, updatedPatient: Patient) => void;
   onCancel: () => void;
 }
 
 export function VisitFormModal({
   patient,
+  currentUserRole = 'podologa',
   initialVisit,
+  previousPodograma = null,
   existingConsents = [],
   onConsentSigned,
   onSubmit,
+  onTicketCreated,
   onCancel,
 }: VisitFormModalProps) {
   const isEditing = Boolean(initialVisit);
+  const isAdmin = currentUserRole === 'podologa';
   const latestConsent = existingConsents.find((d) => d.tipo === 'consentimiento') ?? null;
 
-  // For new consultations, Step 1 is Carta de Consentimiento before Step 2 (Diagnóstico) unlocks
-  const [step, setStep] = useState<'consent' | 'diagnosis'>(isEditing ? 'diagnosis' : 'consent');
+  const [step, setStep] = useState<'consent' | 'diagnosis' | 'checkout' | 'done'>(
+    isEditing ? 'diagnosis' : 'consent'
+  );
   const [showNewConsentForm, setShowNewConsentForm] = useState<boolean>(!latestConsent);
   const [signedConsentDoc, setSignedConsentDoc] = useState<PatientDocument | null>(latestConsent);
 
@@ -109,16 +245,51 @@ export function VisitFormModal({
   const [podograma, setPodograma] = useState<PodogramaData>(
     initialVisit?.podograma ?? { markers: [], observaciones: '' }
   );
+  const [loadingPrevPodo, setLoadingPrevPodo] = useState(false);
+  const [podoNotice, setPodoNotice] = useState<string | null>(null);
   const [notasEvolucion, setNotasEvolucion] = useState(initialVisit?.notas_evolucion ?? '');
   const [resenaPaciente, setResenaPaciente] = useState(initialVisit?.resena_paciente ?? '');
   const [recomendaciones, setRecomendaciones] = useState(initialVisit?.recomendaciones ?? '');
   const [referenciaMedica, setReferenciaMedica] = useState(initialVisit?.referencia_medica ?? '');
+
+  // Quick clinical-supply deduction (optional collapsible)
+  const [suppliesOpen, setSuppliesOpen] = useState(false);
+  const [clinicalSupplies, setClinicalSupplies] = useState<InventoryItem[]>([]);
+  const [usedSupplies, setUsedSupplies] = useState<Record<number, number>>({});
+  const [suppliesDeducted, setSuppliesDeducted] = useState(false);
+
+  // Integrated Step 3 Checkout state
+  const [savedVisit, setSavedVisit] = useState<Visit | null>(initialVisit ?? null);
+  const [servicesCatalog, setServicesCatalog] = useState<ServiceCatalogItem[]>([]);
+  const [retailProducts, setRetailProducts] = useState<InventoryItem[]>([]);
+  const [cart, setCart] = useState<CheckoutCartLine[]>([]);
+  const [descuentoInput, setDescuentoInput] = useState('');
+  const [montoPagadoInput, setMontoPagadoInput] = useState('');
+  const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
+  const [mixEfectivo, setMixEfectivo] = useState('0');
+  const [mixTarjeta, setMixTarjeta] = useState('0');
+  const [mixTransferencia, setMixTransferencia] = useState('0');
+  const [submittingCheckout, setSubmittingCheckout] = useState(false);
+  const [emittedTicket, setEmittedTicket] = useState<Ticket | null>(null);
+
+  // Step 4 Next Appointment + WhatsApp bundle state
+  const [nextApptDate, setNextApptDate] = useState(getLocalOffsetIso(30));
+  const [nextApptTime, setNextApptTime] = useState('10:00');
+  const [showCustomApptDate, setShowCustomApptDate] = useState(false);
+  const [bookingNextAppt, setBookingNextAppt] = useState(false);
+  const [bookedNextApptInfo, setBookedNextApptInfo] = useState<{ fecha: string; hora: string } | null>(
+    null
+  );
+  const [sendingBundle, setSendingBundle] = useState(false);
+
+  // General & Unsaved-changes guard state
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedProfSigUrl, setSavedProfSigUrl] = useState<string | null>(null);
   const [useManualProfSig, setUseManualProfSig] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
-  // Auto-load saved professional signature from Settings
+  // Auto-load saved professional signature, clinical supplies, services & products
   useEffect(() => {
     let active = true;
     apiClient
@@ -130,10 +301,85 @@ export function VisitFormModal({
         }
       })
       .catch(() => undefined);
+
+    Promise.all([
+      apiClient.listServices(false),
+      apiClient.listInventory({ tipo: 'insumo_clinico' }),
+      apiClient.listInventory({ tipo: 'producto_venta' }),
+    ])
+      .then(([svcs, ins, prods]) => {
+        if (!active) return;
+        setServicesCatalog(svcs);
+        setClinicalSupplies(ins.items);
+        setRetailProducts(prods.items);
+      })
+      .catch(() => undefined);
+
     return () => {
       active = false;
     };
   }, []);
+
+  const isDirty =
+    step !== 'done' &&
+    !savedVisit &&
+    (Boolean(patientSigUrl) ||
+      motivoConsulta.trim() !== (initialVisit?.motivo_consulta ?? '') ||
+      diagnostico.trim() !== (initialVisit?.diagnostico ?? '') ||
+      notasEvolucion.trim() !== (initialVisit?.notas_evolucion ?? '') ||
+      recomendaciones.trim() !== (initialVisit?.recomendaciones ?? '') ||
+      referenciaMedica.trim() !== (initialVisit?.referencia_medica ?? '') ||
+      procedimientos.length !== (initialVisit?.procedimientos.length ?? 0) ||
+      podograma.markers.length !== (initialVisit?.podograma.markers.length ?? 0) ||
+      Object.values(usedSupplies).some((q) => q > 0));
+
+  function requestClose() {
+    if (saving || savingConsent || submittingCheckout) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onCancel();
+    }
+  }
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmDiscardOpen) {
+          setConfirmDiscardOpen(false);
+        } else {
+          requestClose();
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  // Checkout totals
+  const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
+  const rawDescuento = round2(parseMoneyInput(descuentoInput));
+  const descuento = round2(Math.min(subtotal, rawDescuento));
+  const total = round2(Math.max(0, subtotal - descuento));
+  const montoRecibido =
+    montoPagadoInput.trim() === '' ? total : round2(parseMoneyInput(montoPagadoInput));
+  const montoPagado = round2(Math.min(total, montoRecibido));
+  const cambio = round2(Math.max(0, montoRecibido - total));
+  const saldoGenerado = round2(Math.max(0, total - montoPagado));
+
+  useEffect(() => {
+    if (metodoPago !== 'mixto') return;
+    if (montoPagado <= 0) {
+      setMixEfectivo('0');
+      setMixTarjeta('0');
+      setMixTransferencia('0');
+      return;
+    }
+    if (parseMoneyInput(mixTarjeta) === 0 && parseMoneyInput(mixTransferencia) === 0) {
+      setMixEfectivo(montoPagado.toFixed(2));
+    }
+  }, [metodoPago, montoPagado, mixTarjeta, mixTransferencia]);
 
   function appendDictation(
     setter: React.Dispatch<React.SetStateAction<string>>,
@@ -235,8 +481,96 @@ export function VisitFormModal({
     setCustomProcedure('');
   }
 
-  async function handleSubmitVisit(event: React.FormEvent) {
-    event.preventDefault();
+  async function handleLoadPreviousPodograma() {
+    setLoadingPrevPodo(true);
+    setPodoNotice(null);
+    setError(null);
+    try {
+      let source: PodogramaData | null = null;
+      let sourceLabel = '';
+      if (previousPodograma && (previousPodograma.markers.length > 0 || previousPodograma.observaciones?.trim())) {
+        source = previousPodograma;
+        sourceLabel = 'la consulta anterior';
+      } else {
+        const draft = await apiClient.getPodogramaDraft(patient.id);
+        if (draft && (draft.podograma.markers.length > 0 || draft.podograma.observaciones?.trim())) {
+          source = draft.podograma;
+          sourceLabel = 'el Mapa Podal guardado del expediente';
+        }
+      }
+
+      if (!source) {
+        setPodoNotice('Este paciente aún no tiene un Mapa Podal anterior con marcas registradas.');
+        return;
+      }
+
+      setPodograma({
+        markers: source.markers.map((m) => ({
+          ...m,
+          id: `${m.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        })),
+        observaciones: source.observaciones ?? '',
+      });
+      setPodoNotice(
+        `Se cargaron ${source.markers.length} marca(s) desde ${sourceLabel}. Actualiza solo lo que cambió.`
+      );
+    } catch {
+      setPodoNotice('No se pudo cargar el Mapa Podal anterior.');
+    } finally {
+      setLoadingPrevPodo(false);
+    }
+  }
+
+  function adjustSupplyQty(itemId: number, delta: number, maxStock: number) {
+    setUsedSupplies((prev) => {
+      const curr = prev[itemId] || 0;
+      const next = Math.max(0, Math.min(maxStock, curr + delta));
+      const copy = { ...prev };
+      if (next === 0) delete copy[itemId];
+      else copy[itemId] = next;
+      return copy;
+    });
+  }
+
+  async function deductUsedSupplies(visitId: number) {
+    if (suppliesDeducted) return;
+    const entries = Object.entries(usedSupplies).filter(([, qty]) => qty > 0);
+    if (entries.length === 0) return;
+
+    for (const [idStr, qty] of entries) {
+      try {
+        await apiClient.adjustInventoryStock(Number(idStr), {
+          tipo_movimiento: 'salida',
+          cantidad: qty,
+          motivo: `Insumo utilizado en consulta #${visitId} (${patient.apellidos}, ${patient.nombres})`,
+        });
+      } catch {
+        // Non-blocking: don't fail visit save if one supply couldn't deduct
+      }
+    }
+    setSuppliesDeducted(true);
+  }
+
+  function prefillCartFromProcedures() {
+    const matched = matchProceduresToServices(procedimientos, servicesCatalog);
+    const lines: CheckoutCartLine[] = matched.map((svc) => {
+      const isVipApplied =
+        patient.es_vip === 1 &&
+        ((svc.precio_vip !== null && svc.precio_vip !== undefined) ||
+          (patient.precio_congelado_vip !== null && patient.precio_congelado_vip >= 0));
+      return {
+        key: `svc-${svc.id}`,
+        item_tipo: 'servicio',
+        reference_id: svc.id,
+        descripcion: isVipApplied ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
+        cantidad: 1,
+        precio_unitario: getEffectiveServicePrice(svc, patient),
+      };
+    });
+    setCart(lines);
+  }
+
+  async function saveVisitCore(goToCheckout: boolean) {
     setError(null);
 
     if (
@@ -254,21 +588,231 @@ export function VisitFormModal({
 
     setSaving(true);
     try {
-      await onSubmit({
-        fecha,
-        motivo_consulta: motivoConsulta.trim(),
-        diagnostico: diagnostico.trim(),
-        procedimientos,
-        podograma,
-        notas_evolucion: notasEvolucion.trim(),
-        resena_paciente: resenaPaciente.trim(),
-        recomendaciones: recomendaciones.trim(),
-        referencia_medica: referenciaMedica.trim(),
-      });
+      const result = await onSubmit(
+        {
+          fecha,
+          motivo_consulta: motivoConsulta.trim(),
+          diagnostico: diagnostico.trim(),
+          procedimientos,
+          podograma,
+          notas_evolucion: notasEvolucion.trim(),
+          resena_paciente: resenaPaciente.trim(),
+          recomendaciones: recomendaciones.trim(),
+          referencia_medica: referenciaMedica.trim(),
+        },
+        goToCheckout
+      );
+
+      if (result) {
+        setSavedVisit(result);
+        await deductUsedSupplies(result.id);
+      }
+
+      if (goToCheckout) {
+        prefillCartFromProcedures();
+        setStep('checkout');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la consulta clínica.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  function addServiceToCart(svc: ServiceCatalogItem) {
+    const isVipApplied =
+      patient.es_vip === 1 &&
+      ((svc.precio_vip !== null && svc.precio_vip !== undefined) ||
+        (patient.precio_congelado_vip !== null && patient.precio_congelado_vip >= 0));
+    const unitPrice = getEffectiveServicePrice(svc, patient);
+    const key = `svc-${svc.id}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        return prev.map((l) => (l.key === key ? { ...l, cantidad: l.cantidad + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          item_tipo: 'servicio',
+          reference_id: svc.id,
+          descripcion: isVipApplied ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
+          cantidad: 1,
+          precio_unitario: unitPrice,
+        },
+      ];
+    });
+  }
+
+  function addProductToCart(prod: InventoryItem) {
+    if (prod.stock_actual <= 0) return;
+    const key = `prod-${prod.id}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        if (existing.cantidad >= prod.stock_actual) return prev;
+        return prev.map((l) => (l.key === key ? { ...l, cantidad: l.cantidad + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          item_tipo: 'producto',
+          reference_id: prod.id,
+          descripcion: prod.nombre,
+          cantidad: 1,
+          precio_unitario: prod.precio_venta,
+          maxStock: prod.stock_actual,
+        },
+      ];
+    });
+  }
+
+  function updateCartQty(key: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((line) => {
+          if (line.key !== key) return line;
+          const nextQty = line.cantidad + delta;
+          if (line.maxStock !== undefined && nextQty > line.maxStock) return line;
+          return { ...line, cantidad: nextQty };
+        })
+        .filter((l) => l.cantidad > 0)
+    );
+  }
+
+  async function handleEmitIntegratedTicket() {
+    setError(null);
+    if (cart.length === 0) {
+      setError('Agrega al menos un servicio o producto al cobro (o presiona "Omitir cobro por ahora").');
+      return;
+    }
+
+    const mixEf = metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixEfectivo)) : 0;
+    const mixTj = metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixTarjeta)) : 0;
+    const mixTr =
+      metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixTransferencia)) : 0;
+    if (metodoPago === 'mixto' && montoPagado > 0) {
+      const sumMix = round2(mixEf + mixTj + mixTr);
+      if (Math.abs(sumMix - montoPagado) > 0.05) {
+        setError(
+          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir con el monto pagado (${formatMxn(montoPagado)}).`
+        );
+        return;
+      }
+    }
+
+    setSubmittingCheckout(true);
+    try {
+      const { ticket, patient: updatedPatient } = await apiClient.createTicket({
+        patient_id: patient.id,
+        visit_id: savedVisit?.id ?? null,
+        fecha: getLocalTodayIso(),
+        items: cart.map((l) => ({
+          item_tipo: l.item_tipo,
+          reference_id: l.reference_id,
+          descripcion: l.descripcion,
+          cantidad: l.cantidad,
+          precio_unitario: l.precio_unitario,
+        })),
+        descuento,
+        uso_recompensa_lealtad: false,
+        monto_pagado: montoPagado,
+        metodo_pago: metodoPago,
+        desglose_pago:
+          metodoPago === 'mixto'
+            ? { efectivo: mixEf, tarjeta: mixTj, transferencia: mixTr }
+            : undefined,
+      });
+
+      setEmittedTicket(ticket);
+      onTicketCreated?.(ticket, updatedPatient);
+      setStep('done');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar el cobro.');
+    } finally {
+      setSubmittingCheckout(false);
+    }
+  }
+
+  async function handleBookQuickNextAppointment(targetDateIso: string) {
+    setBookingNextAppt(true);
+    setError(null);
+    const timeStr = nextApptTime || '10:00';
+    try {
+      await apiClient.createAppointment({
+        patient_id: patient.id,
+        fecha_hora: `${targetDateIso} ${timeStr}`,
+        origen: 'presencial',
+        estado: 'programada',
+        motivo: 'Control y seguimiento podológico',
+        notas: savedVisit ? `Seguimiento de consulta del ${savedVisit.fecha}` : '',
+      });
+      setBookedNextApptInfo({ fecha: targetDateIso, hora: timeStr });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo agendar la próxima cita.');
+    } finally {
+      setBookingNextAppt(false);
+    }
+  }
+
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function handleSendClosingWhatsAppBundle() {
+    setSendingBundle(true);
+    setError(null);
+    try {
+      if (savedVisit) {
+        const summaryBlob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
+        triggerBlobDownload(
+          summaryBlob,
+          `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`
+        );
+      }
+      if (emittedTicket) {
+        const ticketBlob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
+        triggerBlobDownload(ticketBlob, `${emittedTicket.folio}.pdf`);
+      }
+
+      const parts: string[] = [
+        `Hola ${patient.nombres}, gracias por tu visita hoy en Cuidando Tus Pies (Podología Clínica).`,
+      ];
+      if (procedimientos.length > 0) {
+        parts.push(`Procedimientos realizados: ${procedimientos.join(', ')}.`);
+      }
+      if (recomendaciones.trim()) {
+        parts.push(`Recomendaciones para casa: ${recomendaciones.trim()}.`);
+      }
+      if (emittedTicket) {
+        parts.push(
+          `Comprobante ${emittedTicket.folio}: Total ${formatMxn(emittedTicket.total)}, pagado ${formatMxn(
+            emittedTicket.monto_pagado
+          )}.`
+        );
+      }
+      if (bookedNextApptInfo) {
+        parts.push(
+          `Tu próxima cita quedó agendada para el ${bookedNextApptInfo.fecha} a las ${bookedNextApptInfo.hora}.`
+        );
+      }
+      parts.push('Adjunto encontrarás tus documentos en PDF.');
+      openWhatsAppChat(patient.telefono, parts.join(' '));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'No se pudieron preparar los PDFs para WhatsApp.'
+      );
+    } finally {
+      setSendingBundle(false);
     }
   }
 
@@ -278,661 +822,1311 @@ export function VisitFormModal({
     patient.fuera_de_competencia === 1 ||
     Boolean(patient.alergias_medicamentos);
 
+  const selectedSuppliesCount = Object.values(usedSupplies).reduce((a, b) => a + b, 0);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
     >
-      <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+      <div className="relative flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+        {/* Sticky Header */}
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
               {step === 'consent' ? (
                 <FileSignature className="h-5 w-5" />
+              ) : step === 'checkout' ? (
+                <CreditCard className="h-5 w-5" />
+              ) : step === 'done' ? (
+                <CheckCircle2 className="h-5 w-5" />
               ) : (
                 <Stethoscope className="h-5 w-5" />
               )}
             </div>
             <div>
               <h2 className="text-lg font-extrabold text-slate-900">
-                {isEditing
+                {isEditing && step === 'diagnosis'
                   ? 'Editar consulta clínica'
                   : step === 'consent'
                     ? 'Paso 1: Carta de consentimiento informado'
-                    : 'Paso 2: Nueva consulta y diagnóstico'}
+                    : step === 'diagnosis'
+                      ? 'Paso 2: Diagnóstico, Mapa Podal e insumos'
+                      : step === 'checkout'
+                        ? 'Paso 3: Cobro integrado de la consulta'
+                        : 'Cierre de consulta · Próxima cita y WhatsApp'}
               </h2>
               <p className="text-xs font-medium text-slate-500">
                 Paciente: {patient.apellidos}, {patient.nombres} (Expediente #{patient.id})
+                {patient.es_vip === 1 ? ' · ★ VIP' : ''}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* 2-Step Bar for New Consultations */}
+        {/* 3-Step Flow Progress Bar */}
         {!isEditing && (
-          <div className="grid grid-cols-2 gap-2 border-b border-slate-200 bg-slate-50 px-6 py-3">
+          <div className="grid shrink-0 grid-cols-3 gap-2 border-b border-slate-200 bg-slate-50 px-6 py-2.5">
             <button
               type="button"
+              disabled={step === 'checkout' || step === 'done'}
               onClick={() => {
                 setError(null);
                 setStep('consent');
               }}
-              className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-extrabold transition ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition disabled:opacity-75 ${
                 step === 'consent'
                   ? 'bg-emerald-700 text-white shadow-sm'
                   : 'border border-emerald-200 bg-emerald-50 text-emerald-900'
               }`}
             >
               {signedConsentDoc ? (
-                <CheckCircle2 className="h-4 w-4" />
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
               ) : (
-                <FileSignature className="h-4 w-4" />
+                <FileSignature className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>1. Carta de consentimiento</span>
+              <span className="truncate">1. Consentimiento</span>
             </button>
 
             <button
               type="button"
-              disabled={!signedConsentDoc}
+              disabled={!signedConsentDoc || step === 'done'}
               onClick={() => {
-                if (signedConsentDoc) {
+                if (signedConsentDoc && step !== 'done') {
                   setError(null);
                   setStep('diagnosis');
                 }
               }}
-              className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 step === 'diagnosis'
                   ? 'bg-emerald-700 text-white shadow-sm'
-                  : signedConsentDoc
-                    ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                    : 'border border-slate-200 bg-slate-100 text-slate-400'
+                  : savedVisit
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : signedConsentDoc
+                      ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                      : 'border border-slate-200 bg-slate-100 text-slate-400'
               }`}
             >
-              {signedConsentDoc ? (
-                <Stethoscope className="h-4 w-4" />
+              {savedVisit ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : signedConsentDoc ? (
+                <Stethoscope className="h-3.5 w-3.5 shrink-0" />
               ) : (
-                <Lock className="h-4 w-4" />
+                <Lock className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>2. Diagnóstico y consulta</span>
+              <span className="truncate">2. Diagnóstico</span>
             </button>
+
+            <div
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold ${
+                step === 'checkout' || step === 'done'
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'border border-slate-200 bg-slate-100 text-slate-400'
+              }`}
+            >
+              {step === 'done' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CreditCard className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">3. Cobro y cita</span>
+            </div>
           </div>
         )}
 
-        {/* STEP 1: INTEGRATED CARTA DE CONSENTIMIENTO BEFORE DIAGNOSING */}
-        {step === 'consent' && !isEditing ? (
-          <div className="flex-1 space-y-5 overflow-y-auto p-6">
-            {error && (
-              <div
-                role="alert"
-                className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
-              >
-                {error}
-              </div>
-            )}
+        {/* STEP 1: INTEGRATED CARTA DE CONSENTIMIENTO */}
+        {step === 'consent' && !isEditing && (
+          <>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
 
-            {/* If patient already has a signed consent, offer 1-tap continue OR sign a fresh one */}
-            {signedConsentDoc && !showNewConsentForm ? (
-              <div className="space-y-4 rounded-3xl border-2 border-emerald-300 bg-emerald-50/70 p-6">
-                <div className="flex items-start gap-3">
-                  <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
-                  <div>
-                    <h3 className="text-base font-extrabold text-slate-900">
-                      Carta de consentimiento firmada registrada
-                    </h3>
-                    <p className="mt-1 text-sm text-slate-700">
-                      <strong>{signedConsentDoc.titulo}</strong> (Fecha:{' '}
-                      {signedConsentDoc.fecha_documento || signedConsentDoc.created_at.slice(0, 10)}
-                      ).
-                    </p>
-                    <p className="mt-1 text-xs text-slate-600">
-                      Puedes continuar directamente al diagnóstico con esta carta vigente o firmar
-                      una nueva carta de consentimiento para la consulta de hoy.
-                    </p>
+              {signedConsentDoc && !showNewConsentForm ? (
+                <div className="space-y-4 rounded-3xl border-2 border-emerald-300 bg-emerald-50/70 p-6">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900">
+                        Carta de consentimiento firmada registrada
+                      </h3>
+                      <p className="mt-1 text-sm text-slate-700">
+                        <strong>{signedConsentDoc.titulo}</strong> (Fecha:{' '}
+                        {signedConsentDoc.fecha_documento || signedConsentDoc.created_at.slice(0, 10)}
+                        ).
+                      </p>
+                      <p className="mt-1 text-xs text-slate-600">
+                        Puedes continuar directamente al diagnóstico con esta carta vigente o firmar
+                        una nueva para esta consulta.
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowNewConsentForm(true)}
-                    className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-white px-5 text-sm font-bold text-emerald-900 hover:bg-emerald-50"
-                  >
-                    <FileSignature className="h-4 w-4" />
-                    <span>Firmar nueva carta hoy</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStep('diagnosis')}
-                    className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800"
-                  >
-                    <span>Continuar al diagnóstico</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={(e) => void handleSignConsentAndContinue(e)} className="space-y-5">
-                <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950">
-                  Antes de diagnosticar o atender al paciente, es obligatorio contar con su{' '}
-                  <strong>Carta de Consentimiento Informado</strong> firmada. Al guardar se
-                  archivará automáticamente en el expediente como PDF y se desbloqueará la consulta.
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                      Fecha
-                    </label>
-                    <input
-                      type="date"
-                      value={consentFecha}
-                      onChange={(e) => setConsentFecha(e.target.value)}
-                      required
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                      Padecimiento / motivo de atención
-                    </label>
-                    <input
-                      type="text"
-                      value={consentEnfermedad}
-                      onChange={(e) => setConsentEnfermedad(e.target.value)}
-                      placeholder="Ej. Onicocriptosis, heloma plantar, quiropodia preventiva..."
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                    />
-                  </div>
-                </div>
-
-                {/* Procedures */}
-                <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Tratamientos / Procedimientos a realizar *
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {CONSENT_PROCEDURES.map((proc) => {
-                      const active = consentProcs.includes(proc);
-                      return (
-                        <button
-                          key={proc}
-                          type="button"
-                          onClick={() => toggleConsentProc(proc)}
-                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
-                            active
-                              ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          {active && <Check className="h-3.5 w-3.5" />}
-                          <span>{proc}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {consentProcs.includes('OTRO (S)') && (
-                    <input
-                      type="text"
-                      value={otroProcDetalle}
-                      onChange={(e) => setOtroProcDetalle(e.target.value)}
-                      placeholder="Especifica otro procedimiento..."
-                      className="mt-2 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                    Riesgos y cuidados explicados
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={consentRiesgos}
-                    onChange={(e) => setConsentRiesgos(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm"
-                  />
-                </div>
-
-                {/* Signer Info */}
-                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold uppercase text-slate-500">¿Quién firma?</span>
+                  <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button
                       type="button"
-                      onClick={() => handleSignerTypeChange('paciente')}
-                      className={`min-h-[36px] rounded-xl px-3 text-xs font-bold ${
-                        firmanteTipo === 'paciente'
-                          ? 'bg-emerald-700 text-white'
-                          : 'border border-slate-300 bg-white text-slate-700'
-                      }`}
+                      onClick={() => {
+                        setError(null);
+                        setStep('diagnosis');
+                      }}
+                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800"
                     >
-                      El paciente
+                      <span>Continuar al diagnóstico</span>
+                      <ArrowRight className="h-4 w-4" />
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => handleSignerTypeChange('responsable')}
-                      className={`min-h-[36px] rounded-xl px-3 text-xs font-bold ${
-                        firmanteTipo === 'responsable'
-                          ? 'bg-emerald-700 text-white'
-                          : 'border border-slate-300 bg-white text-slate-700'
-                      }`}
+                      onClick={() => setShowNewConsentForm(true)}
+                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
                     >
-                      Familiar / Responsable
+                      <FileSignature className="h-4 w-4" />
+                      <span>Firmar nueva carta hoy</span>
                     </button>
                   </div>
+                </div>
+              ) : (
+                <form
+                  id="visit-consent-form"
+                  onSubmit={(e) => void handleSignConsentAndContinue(e)}
+                  className="space-y-5"
+                >
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs text-emerald-950">
+                    <strong>Requisito previo a la consulta:</strong> Antes de diagnosticar o iniciar
+                    procedimientos, el paciente o su responsable debe aceptar y firmar la Carta de
+                    Consentimiento Informado. Se guardará automáticamente en el expediente como PDF.
+                  </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <input
-                      type="text"
-                      value={firmanteNombre}
-                      onChange={(e) => setFirmanteNombre(e.target.value)}
-                      placeholder="Nombre completo de quien firma"
-                      required
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                    />
-                    {firmanteTipo === 'responsable' && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Fecha de consentimiento
+                      </label>
+                      <input
+                        type="date"
+                        value={consentFecha}
+                        onChange={(e) => setConsentFecha(e.target.value)}
+                        required
+                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Motivo / Enfermedad actual
+                      </label>
                       <input
                         type="text"
-                        value={firmanteParentesco}
-                        onChange={(e) => setFirmanteParentesco(e.target.value)}
-                        placeholder="Parentesco (ej. Hijo, Esposa, Tutor)"
+                        value={consentEnfermedad}
+                        onChange={(e) => setConsentEnfermedad(e.target.value)}
+                        placeholder="Ej. Onicocriptosis, hiperqueratosis, pie diabético..."
                         className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Procedimiento(s) autorizados *
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {CONSENT_PROCEDURES.map((proc) => {
+                        const checked = consentProcs.includes(proc);
+                        return (
+                          <button
+                            key={proc}
+                            type="button"
+                            onClick={() => toggleConsentProc(proc)}
+                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                              checked
+                                ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {checked && <Check className="h-3.5 w-3.5" />}
+                            <span>{proc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {consentProcs.includes('OTRO (S)') && (
+                      <input
+                        type="text"
+                        value={otroProcDetalle}
+                        onChange={(e) => setOtroProcDetalle(e.target.value)}
+                        placeholder="Especifica otro procedimiento..."
+                        className="mt-2 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
                       />
                     )}
                   </div>
-                </div>
 
-                {/* Legal photo/video acceptance note (no checkmarks — accepted by signing) */}
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700">
-                  <p className="font-bold text-slate-900">
-                    Declaración y autorizaciones (se aceptan al firmar):
-                  </p>
-                  <p className="mt-1">
-                    Al firmar esta carta, el paciente o responsable declara haber recibido
-                    explicación clara del tratamiento podológico, riesgos y cuidados, y autoriza la
-                    toma de fotografías/video clínico para seguimiento del expediente y material
-                    informativo sin revelar identidad personal. Profesional: Podóloga{' '}
-                    <strong>Dinorah Salas Blancarte</strong>.
-                  </p>
-                </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Riesgos explicados al paciente
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={consentRiesgos}
+                      onChange={(e) => setConsentRiesgos(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-3 text-xs text-slate-800"
+                    />
+                  </div>
 
-                {/* Signatures */}
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <SignaturePad
-                    title="Firma del paciente o responsable *"
-                    signerCaption={firmanteNombre || `${patient.nombres} ${patient.apellidos}`}
-                    onChange={setPatientSigUrl}
-                  />
-                  {savedProfSigUrl && !useManualProfSig ? (
-                    <div className="flex flex-col justify-between space-y-3 rounded-2xl border border-emerald-400 bg-emerald-50/40 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-extrabold text-slate-800">
-                          Firma de la profesional
-                        </span>
-                        <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                          Firma guardada activa
-                        </span>
-                      </div>
-                      <div className="flex h-40 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-white p-3">
-                        <img
-                          src={savedProfSigUrl}
-                          alt="Firma profesional guardada"
-                          className="max-h-28 object-contain"
-                        />
-                        <span className="mt-1 text-xs font-semibold text-slate-500">
-                          Dinorah Salas Blancarte
-                        </span>
-                      </div>
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUseManualProfSig(true);
-                            setProfSigUrl(null);
-                          }}
-                          className="min-h-[34px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                        >
-                          Firmar manualmente esta vez
-                        </button>
-                      </div>
+                  <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        ¿Quién firma?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSignerTypeChange('paciente')}
+                        className={`min-h-[36px] rounded-xl px-3 text-xs font-bold ${
+                          firmanteTipo === 'paciente'
+                            ? 'bg-emerald-700 text-white'
+                            : 'border border-slate-300 bg-white text-slate-700'
+                        }`}
+                      >
+                        El paciente
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSignerTypeChange('responsable')}
+                        className={`min-h-[36px] rounded-xl px-3 text-xs font-bold ${
+                          firmanteTipo === 'responsable'
+                            ? 'bg-emerald-700 text-white'
+                            : 'border border-slate-300 bg-white text-slate-700'
+                        }`}
+                      >
+                        Familiar / Responsable
+                      </button>
                     </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <SignaturePad
-                        title="Firma de la profesional"
-                        signerCaption="Dinorah Salas Blancarte"
-                        onChange={setProfSigUrl}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={firmanteNombre}
+                        onChange={(e) => setFirmanteNombre(e.target.value)}
+                        placeholder="Nombre completo de quien firma"
+                        required
+                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
                       />
-                      {savedProfSigUrl && (
+                      {firmanteTipo === 'responsable' && (
+                        <input
+                          type="text"
+                          value={firmanteParentesco}
+                          onChange={(e) => setFirmanteParentesco(e.target.value)}
+                          placeholder="Parentesco (ej. Hijo, Esposa, Tutor)"
+                          className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700">
+                    <p className="font-bold text-slate-900">
+                      Declaración y autorizaciones (se aceptan al firmar):
+                    </p>
+                    <p className="mt-1">
+                      Al firmar esta carta, el paciente o responsable declara haber recibido
+                      explicación clara del tratamiento podológico, riesgos y cuidados, y autoriza
+                      la toma de fotografías/video clínico para seguimiento del expediente y
+                      material informativo sin revelar identidad personal. Profesional: Podóloga{' '}
+                      <strong>Dinorah Salas Blancarte</strong>.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <SignaturePad
+                      title="Firma del paciente o responsable *"
+                      signerCaption={firmanteNombre || `${patient.nombres} ${patient.apellidos}`}
+                      onChange={setPatientSigUrl}
+                    />
+                    {savedProfSigUrl && !useManualProfSig ? (
+                      <div className="flex flex-col justify-between space-y-3 rounded-2xl border border-emerald-400 bg-emerald-50/40 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-extrabold text-slate-800">
+                            Firma de la profesional
+                          </span>
+                          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                            Firma guardada activa
+                          </span>
+                        </div>
+                        <div className="flex h-40 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-white p-3">
+                          <img
+                            src={savedProfSigUrl}
+                            alt="Firma profesional guardada"
+                            className="max-h-28 object-contain"
+                          />
+                          <span className="mt-1 text-xs font-semibold text-slate-500">
+                            Dinorah Salas Blancarte
+                          </span>
+                        </div>
                         <div className="flex justify-end">
                           <button
                             type="button"
                             onClick={() => {
-                              setUseManualProfSig(false);
-                              setProfSigUrl(savedProfSigUrl);
+                              setUseManualProfSig(true);
+                              setProfSigUrl(null);
                             }}
-                            className="text-xs font-bold text-emerald-700 hover:underline"
+                            className="min-h-[34px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
                           >
-                            Usar firma guardada
+                            Firmar manualmente esta vez
                           </button>
                         </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-                  <button
-                    type="button"
-                    disabled={savingConsent}
-                    onClick={onCancel}
-                    className="min-h-[48px] rounded-2xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancelar
-                  </button>
-                  <div className="flex items-center gap-2.5">
-                    {signedConsentDoc && (
-                      <button
-                        type="button"
-                        onClick={() => setShowNewConsentForm(false)}
-                        className="min-h-[48px] rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                      >
-                        Usar carta existente
-                      </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <SignaturePad
+                          title="Firma de la profesional"
+                          signerCaption="Dinorah Salas Blancarte"
+                          onChange={setProfSigUrl}
+                        />
+                        {savedProfSigUrl && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUseManualProfSig(false);
+                                setProfSigUrl(savedProfSigUrl);
+                              }}
+                              className="text-xs font-bold text-emerald-700 hover:underline"
+                            >
+                              Usar firma guardada
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
-                    <button
-                      type="submit"
-                      disabled={savingConsent}
-                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
-                    >
-                      <FileSignature className="h-4 w-4" />
-                      <span>
-                        {savingConsent
-                          ? 'Guardando carta PDF...'
-                          : 'Firmar consentimiento y pasar al diagnóstico →'}
-                      </span>
-                    </button>
                   </div>
-                </div>
-              </form>
-            )}
-          </div>
-        ) : (
-          /* STEP 2: CLINICAL CONSULTATION & DIAGNOSIS FORM */
-          <form
-            onSubmit={(e) => void handleSubmitVisit(e)}
-            className="flex-1 space-y-6 overflow-y-auto p-6"
-          >
-            {hasSafetyFlag && (
-              <div className="flex items-start gap-3 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
-                <div className="space-y-0.5">
-                  <p className="font-extrabold uppercase">Recordatorio de seguridad clínica</p>
-                  <p>
-                    {[
-                      patient.tiene_diabetes === 1
-                        ? `Diabetes (${patient.diabetes_detalle || 'protocolo pie diabético'})`
-                        : null,
-                      patient.tiene_leucemia === 1
-                        ? `Leucemia (${patient.leucemia_detalle || 'riesgo hematológico'})`
-                        : null,
-                      patient.alergias_medicamentos
-                        ? `Alergias: ${patient.alergias_medicamentos}`
-                        : null,
-                      patient.fuera_de_competencia === 1 ? 'Marcado fuera de competencia' : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' • ')}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
-              >
-                {error}
-              </div>
-            )}
-
-            {/* Date + Reason */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Fecha de consulta
-                </label>
-                <input
-                  type="date"
-                  value={fecha}
-                  onChange={(e) => setFecha(e.target.value)}
-                  required
-                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Motivo de consulta
-                  </label>
-                  <VoiceDictationButton
-                    onTranscript={(text) => appendDictation(setMotivoConsulta, text)}
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={motivoConsulta}
-                  onChange={(e) => setMotivoConsulta(e.target.value)}
-                  placeholder="Ej. Dolor en borde lateral del 1er dedo derecho, control mensual..."
-                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
+                </form>
+              )}
             </div>
 
-            {/* Procedures Chips */}
-            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Procedimientos realizados ({procedimientos.length})
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {COMMON_PROCEDURES.map((proc) => {
-                  const selected = procedimientos.includes(proc);
-                  return (
-                    <button
-                      key={proc}
-                      type="button"
-                      onClick={() => toggleProcedure(proc)}
-                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                        selected
-                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {selected && <Check className="h-3.5 w-3.5" />}
-                      <span>{proc}</span>
-                    </button>
-                  );
-                })}
-
-                {procedimientos
-                  .filter((p) => !COMMON_PROCEDURES.includes(p))
-                  .map((proc) => (
-                    <button
-                      key={proc}
-                      type="button"
-                      onClick={() => toggleProcedure(proc)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>{proc}</span>
-                    </button>
-                  ))}
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <input
-                  type="text"
-                  value={customProcedure}
-                  onChange={(e) => setCustomProcedure(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addCustomProcedure();
-                    }
-                  }}
-                  placeholder="Agregar otro procedimiento personalizado..."
-                  className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
+            {/* Sticky Footer for Step 1 */}
+            {(!signedConsentDoc || showNewConsentForm) && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
                 <button
                   type="button"
-                  onClick={addCustomProcedure}
-                  className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Agregar</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Interactive Podograma */}
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
-              <h3 className="text-sm font-extrabold text-slate-900">Podograma interactivo</h3>
-              <PodogramaEditor value={podograma} onChange={setPodograma} />
-            </div>
-
-            {/* Clinical Notes with Voice Dictation */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Diagnóstico podológico
-                  </label>
-                  <VoiceDictationButton
-                    onTranscript={(text) => appendDictation(setDiagnostico, text)}
-                  />
-                </div>
-                <textarea
-                  rows={3}
-                  value={diagnostico}
-                  onChange={(e) => setDiagnostico(e.target.value)}
-                  placeholder="Hallazgos clínicos, estadio de onicocriptosis, valoración dérmica..."
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Notas de evolución
-                  </label>
-                  <VoiceDictationButton
-                    onTranscript={(text) => appendDictation(setNotasEvolucion, text)}
-                  />
-                </div>
-                <textarea
-                  rows={3}
-                  value={notasEvolucion}
-                  onChange={(e) => setNotasEvolucion(e.target.value)}
-                  placeholder="Detalle del procedimiento realizado, tolerancia del paciente, evolución..."
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Recomendaciones para casa
-                  </label>
-                  <VoiceDictationButton
-                    onTranscript={(text) => appendDictation(setRecomendaciones, text)}
-                  />
-                </div>
-                <textarea
-                  rows={3}
-                  value={recomendaciones}
-                  onChange={(e) => setRecomendaciones(e.target.value)}
-                  placeholder="Higiene diaria, aplicación tópica, calzado, fecha sugerida de control..."
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Reseña / comentarios del paciente
-                  </label>
-                  <VoiceDictationButton
-                    onTranscript={(text) => appendDictation(setResenaPaciente, text)}
-                  />
-                </div>
-                <textarea
-                  rows={3}
-                  value={resenaPaciente}
-                  onChange={(e) => setResenaPaciente(e.target.value)}
-                  placeholder="Sensación de alivio, comentarios referidos por el paciente..."
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Medical Referral */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Referencia médica (opcional)
-                </label>
-                <VoiceDictationButton
-                  onTranscript={(text) => appendDictation(setReferenciaMedica, text)}
-                />
-              </div>
-              <input
-                type="text"
-                value={referenciaMedica}
-                onChange={(e) => setReferenciaMedica(e.target.value)}
-                placeholder="Ej. Se refiere a angiólogo / médico internista por lesión sospechosa..."
-                className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-
-            {/* Footer Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-              <p className="text-xs text-slate-500">
-                {isEditing
-                  ? 'Las fotos clínicas se administran directamente en la tarjeta de la consulta.'
-                  : 'Al guardar, podrás agregar fotos de Antes y Después en la consulta.'}
-              </p>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={onCancel}
-                  className="min-h-[48px] rounded-2xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                  disabled={savingConsent}
+                  onClick={requestClose}
+                  className="min-h-[46px] rounded-2xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
+                <div className="flex items-center gap-2.5">
+                  {signedConsentDoc && (
+                    <button
+                      type="button"
+                      onClick={() => setShowNewConsentForm(false)}
+                      className="min-h-[46px] rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      Usar carta existente
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    form="visit-consent-form"
+                    disabled={savingConsent}
+                    className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    <span>
+                      {savingConsent
+                        ? 'Guardando carta PDF...'
+                        : 'Firmar y continuar al diagnóstico'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* STEP 2: DIAGNOSIS, PODOGAMA & QUICK CLINICAL SUPPLIES */}
+        {step === 'diagnosis' && (
+          <>
+            <form
+              id="visit-diagnosis-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveVisitCore(false);
+              }}
+              className="flex-1 space-y-6 overflow-y-auto p-6"
+            >
+              {hasSafetyFlag && (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <div>
+                    <span className="font-extrabold uppercase">Recordatorio de seguridad: </span>
+                    {patient.tiene_diabetes === 1 && 'Paciente diabético. '}
+                    {patient.tiene_leucemia === 1 && 'Paciente con leucemia. '}
+                    {patient.alergias_medicamentos &&
+                      `Alergias: ${patient.alergias_medicamentos}. `}
+                    {patient.fuera_de_competencia === 1 && 'Marcado fuera de competencia. '}
+                  </div>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Fecha de consulta
+                  </label>
+                  <input
+                    type="date"
+                    value={fecha}
+                    onChange={(e) => setFecha(e.target.value)}
+                    required
+                    className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Motivo de consulta
+                    </label>
+                    <VoiceDictationButton
+                      onTranscript={(text) => appendDictation(setMotivoConsulta, text)}
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={motivoConsulta}
+                    onChange={(e) => setMotivoConsulta(e.target.value)}
+                    placeholder="Ej. Dolor en borde medial de hallux derecho, control diabético..."
+                    className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Procedures Checklist */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Procedimientos realizados (se precargan en el cobro automático)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {COMMON_PROCEDURES.map((proc) => {
+                    const selected = procedimientos.includes(proc);
+                    return (
+                      <button
+                        key={proc}
+                        type="button"
+                        onClick={() => toggleProcedure(proc)}
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                          selected
+                            ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {selected && <Check className="h-3.5 w-3.5" />}
+                        <span>{proc}</span>
+                      </button>
+                    );
+                  })}
+
+                  {procedimientos
+                    .filter((p) => !COMMON_PROCEDURES.includes(p))
+                    .map((proc) => (
+                      <button
+                        key={proc}
+                        type="button"
+                        onClick={() => toggleProcedure(proc)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>{proc}</span>
+                      </button>
+                    ))}
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={customProcedure}
+                    onChange={(e) => setCustomProcedure(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustomProcedure();
+                      }
+                    }}
+                    placeholder="Agregar otro procedimiento personalizado..."
+                    className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={addCustomProcedure}
+                    className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Agregar</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Interactive Podograma + 1-tap Cargar Mapa Podal anterior */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-slate-900">Podograma interactivo</h3>
+                  <button
+                    type="button"
+                    disabled={loadingPrevPodo}
+                    onClick={() => void handleLoadPreviousPodograma()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-300 bg-cyan-50 px-3 text-xs font-bold text-cyan-900 hover:bg-cyan-100 disabled:opacity-50"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>
+                      {loadingPrevPodo ? 'Cargando...' : 'Cargar Mapa Podal anterior'}
+                    </span>
+                  </button>
+                </div>
+                {podoNotice && (
+                  <p className="rounded-xl bg-cyan-50 px-3 py-2 text-xs font-semibold text-cyan-900">
+                    {podoNotice}
+                  </p>
+                )}
+                <PodogramaEditor value={podograma} onChange={setPodograma} />
+              </div>
+
+              {/* Optional Collapsible Clinical Supplies Deduction */}
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={() => setSuppliesOpen((v) => !v)}
+                  className="flex min-h-[48px] w-full items-center justify-between px-4 py-3 text-left"
+                >
+                  <span className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                    <Package className="h-4 w-4 text-emerald-700" />
+                    <span>Insumos utilizados (descuento rápido de inventario)</span>
+                    {selectedSuppliesCount > 0 && (
+                      <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-extrabold text-white">
+                        {selectedSuppliesCount} seleccionado(s)
+                      </span>
+                    )}
+                  </span>
+                  {suppliesOpen ? (
+                    <ChevronUp className="h-4 w-4 text-slate-500" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-500" />
+                  )}
+                </button>
+                {suppliesOpen && (
+                  <div className="border-t border-slate-200 bg-white p-4">
+                    {clinicalSupplies.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No hay insumos clínicos activos en Inventario.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {clinicalSupplies.map((item) => {
+                          const qty = usedSupplies[item.id] || 0;
+                          const outOfStock = item.stock_actual <= 0;
+                          return (
+                            <div
+                              key={item.id}
+                              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                                qty > 0
+                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              } ${outOfStock ? 'opacity-50' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                disabled={outOfStock}
+                                onClick={() => adjustSupplyQty(item.id, qty > 0 ? 1 : 1, item.stock_actual)}
+                                className="text-left"
+                              >
+                                {item.nombre}{' '}
+                                <span className="font-normal text-slate-500">
+                                  ({item.stock_actual})
+                                </span>
+                              </button>
+                              {qty > 0 && (
+                                <div className="ml-1 flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => adjustSupplyQty(item.id, -1, item.stock_actual)}
+                                    className="flex h-6 w-6 items-center justify-center rounded-md border border-emerald-300 bg-white text-emerald-900"
+                                  >
+                                    <Minus className="h-3 w-3" />
+                                  </button>
+                                  <span className="min-w-[18px] text-center font-extrabold">
+                                    {qty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => adjustSupplyQty(item.id, 1, item.stock_actual)}
+                                    className="flex h-6 w-6 items-center justify-center rounded-md border border-emerald-300 bg-white text-emerald-900"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Clinical Notes with Voice Dictation */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Diagnóstico podológico
+                    </label>
+                    <VoiceDictationButton
+                      onTranscript={(text) => appendDictation(setDiagnostico, text)}
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={diagnostico}
+                    onChange={(e) => setDiagnostico(e.target.value)}
+                    placeholder="Hallazgos clínicos, estadio de onicocriptosis, valoración dérmica..."
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Notas de evolución
+                    </label>
+                    <VoiceDictationButton
+                      onTranscript={(text) => appendDictation(setNotasEvolucion, text)}
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={notasEvolucion}
+                    onChange={(e) => setNotasEvolucion(e.target.value)}
+                    placeholder="Detalle del procedimiento realizado, tolerancia del paciente, evolución..."
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Recomendaciones para casa
+                    </label>
+                    <VoiceDictationButton
+                      onTranscript={(text) => appendDictation(setRecomendaciones, text)}
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={recomendaciones}
+                    onChange={(e) => setRecomendaciones(e.target.value)}
+                    placeholder="Higiene diaria, aplicación tópica, calzado, fecha sugerida de control..."
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Reseña / comentarios del paciente
+                    </label>
+                    <VoiceDictationButton
+                      onTranscript={(text) => appendDictation(setResenaPaciente, text)}
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={resenaPaciente}
+                    onChange={(e) => setResenaPaciente(e.target.value)}
+                    placeholder="Sensación de alivio, comentarios referidos por el paciente..."
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Referencia médica (opcional)
+                  </label>
+                  <VoiceDictationButton
+                    onTranscript={(text) => appendDictation(setReferenciaMedica, text)}
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={referenciaMedica}
+                  onChange={(e) => setReferenciaMedica(e.target.value)}
+                  placeholder="Ej. Se refiere a angiólogo / médico internista por lesión sospechosa..."
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </form>
+
+            {/* Sticky Pinned Footer for Step 2 */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={requestClose}
+                className="min-h-[46px] rounded-2xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="submit"
+                  form="visit-diagnosis-form"
                   disabled={saving}
-                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-5 text-sm font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
                   <span>{saving ? 'Guardando...' : 'Guardar consulta'}</span>
                 </button>
+                {!isEditing && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void saveVisitCore(true)}
+                    className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    <CreditCard className="h-4 w-4" />
+                    <span>{saving ? 'Guardando...' : 'Guardar y pasar a cobro'}</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
-          </form>
+          </>
+        )}
+
+        {/* STEP 3: INTEGRATED CHECKOUT LINKED TO visit_id */}
+        {step === 'checkout' && (
+          <>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950">
+                <span>
+                  ✓ Consulta guardada correctamente. Revisa los servicios precargados o agrega
+                  productos para emitir el cobro ligado a esta consulta.
+                </span>
+                {patient.es_vip === 1 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
+                    <Star className="h-3 w-3 fill-amber-700" />
+                    Tarifa VIP activa
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Services & Products Picker */}
+                <div className="space-y-4 lg:col-span-7">
+                  <div>
+                    <p className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                      Servicios clínicos
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {servicesCatalog.map((svc) => {
+                        const isVip = patient.es_vip === 1;
+                        const price = getEffectiveServicePrice(svc, patient);
+                        return (
+                          <button
+                            key={svc.id}
+                            type="button"
+                            onClick={() => addServiceToCart(svc)}
+                            className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                              isVip
+                                ? 'border-amber-400 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 text-amber-950 hover:border-amber-500'
+                                : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-emerald-400 hover:bg-emerald-50'
+                            }`}
+                          >
+                            <span className="truncate">{svc.nombre}</span>
+                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 font-extrabold text-emerald-800 shadow-sm">
+                              {formatMxn(price)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {retailProducts.length > 0 && (
+                    <div>
+                      <p className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                        <ShoppingBag className="h-3.5 w-3.5 text-teal-700" />
+                        <span>Productos de venta</span>
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {retailProducts.slice(0, 8).map((prod) => (
+                          <button
+                            key={prod.id}
+                            type="button"
+                            disabled={prod.stock_actual <= 0}
+                            onClick={() => addProductToCart(prod)}
+                            className="flex min-h-[46px] items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-bold text-slate-900 hover:border-teal-400 hover:bg-teal-50 disabled:opacity-50"
+                          >
+                            <span className="truncate">
+                              {prod.nombre}{' '}
+                              <span className="font-normal text-slate-500">({prod.stock_actual})</span>
+                            </span>
+                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 font-extrabold text-teal-800">
+                              {formatMxn(prod.precio_venta)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Checkout Cart & Payment */}
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 lg:col-span-5">
+                  <p className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                    <Receipt className="h-4 w-4 text-emerald-700" />
+                    <span>Resumen del cobro</span>
+                  </p>
+
+                  {cart.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
+                      Toca un servicio o producto de la izquierda para agregarlo al cobro.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {cart.map((line) => (
+                        <div
+                          key={line.key}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-bold text-slate-900">{line.descripcion}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {formatMxn(line.precio_unitario)} c/u
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(line.key, -1)}
+                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="w-5 text-center font-extrabold">{line.cantidad}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(line.key, 1)}
+                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <span className="w-16 text-right font-extrabold text-slate-900">
+                            {formatMxn(line.cantidad * line.precio_unitario)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-500">
+                        Descuento (MXN) {!isAdmin && '(Solo admin)'}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        disabled={!isAdmin}
+                        value={descuentoInput}
+                        onChange={(e) => setDescuentoInput(sanitizeMoneyInput(e.target.value))}
+                        placeholder="0.00"
+                        className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-500">
+                        Monto recibido
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={montoPagadoInput}
+                        onChange={(e) => setMontoPagadoInput(sanitizeMoneyInput(e.target.value))}
+                        placeholder={total.toFixed(2)}
+                        className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { key: 'efectivo', label: 'Efectivo' },
+                        { key: 'tarjeta', label: 'Tarjeta' },
+                        { key: 'transferencia', label: 'Transferencia' },
+                        { key: 'mixto', label: 'Mixto' },
+                      ] as { key: PaymentMethod; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setMetodoPago(m.key)}
+                        className={`min-h-[36px] rounded-xl border text-xs font-bold ${
+                          metodoPago === m.key
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {metodoPago === 'mixto' && (
+                    <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200 bg-white p-2">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={mixEfectivo}
+                        onChange={(e) => setMixEfectivo(sanitizeMoneyInput(e.target.value))}
+                        placeholder="Efectivo"
+                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={mixTarjeta}
+                        onChange={(e) => setMixTarjeta(sanitizeMoneyInput(e.target.value))}
+                        placeholder="Tarjeta"
+                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={mixTransferencia}
+                        onChange={(e) => setMixTransferencia(sanitizeMoneyInput(e.target.value))}
+                        placeholder="Transf."
+                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1 border-t border-slate-200 pt-2 text-xs">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Subtotal</span>
+                      <span className="font-bold">{formatMxn(subtotal)}</span>
+                    </div>
+                    {descuento > 0 && (
+                      <div className="flex justify-between text-emerald-700">
+                        <span>Descuento</span>
+                        <span className="font-bold">- {formatMxn(descuento)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-base font-extrabold text-slate-900">
+                      <span>Total</span>
+                      <span>{formatMxn(total)}</span>
+                    </div>
+                    {cambio > 0 && (
+                      <div className="flex justify-between font-bold text-emerald-700">
+                        <span>Cambio</span>
+                        <span>{formatMxn(cambio)}</span>
+                      </div>
+                    )}
+                    {saldoGenerado > 0 && (
+                      <div className="flex justify-between font-bold text-red-700">
+                        <span>Saldo pendiente</span>
+                        <span>{formatMxn(saldoGenerado)}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Sticky Footer for Step 3 */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+              <button
+                type="button"
+                disabled={submittingCheckout}
+                onClick={() => {
+                  setError(null);
+                  setStep('done');
+                }}
+                className="min-h-[46px] rounded-2xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Omitir cobro por ahora
+              </button>
+              <button
+                type="button"
+                disabled={submittingCheckout}
+                onClick={() => void handleEmitIntegratedTicket()}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>
+                  {submittingCheckout
+                    ? 'Emitiendo cobro...'
+                    : `Cobrar ${formatMxn(total)} y continuar`}
+                </span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* STEP 4: NEXT APPOINTMENT 1-TAP + WHATSAPP CLOSING BUNDLE */}
+        {step === 'done' && (
+          <>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
+
+              <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50 p-5">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="mt-0.5 h-7 w-7 shrink-0 text-emerald-700" />
+                  <div>
+                    <h3 className="text-lg font-extrabold text-slate-900">
+                      ¡Consulta registrada correctamente!
+                    </h3>
+                    <p className="mt-1 text-sm text-slate-700">
+                      {emittedTicket
+                        ? `Comprobante ${emittedTicket.folio} emitido por ${formatMxn(emittedTicket.total)} (pagado: ${formatMxn(emittedTicket.monto_pagado)}).`
+                        : 'La consulta quedó guardada como pendiente de cobro (puedes cobrarla en cualquier momento desde el expediente).'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 1-Tap Next Appointment */}
+              <section className="space-y-3 rounded-3xl border border-slate-200 bg-slate-50 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                      <CalendarPlus className="h-5 w-5 text-emerald-700" />
+                      <span>Agendar próxima cita en 1 toque</span>
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Aparta de inmediato el siguiente control sin salir de esta pantalla.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-bold text-slate-600">Hora:</label>
+                    <input
+                      type="time"
+                      value={nextApptTime}
+                      onChange={(e) => setNextApptTime(e.target.value)}
+                      className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                {bookedNextApptInfo ? (
+                  <div className="flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-extrabold text-emerald-900">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                    <span>
+                      Próxima cita agendada para el {bookedNextApptInfo.fecha} a las{' '}
+                      {bookedNextApptInfo.hora}.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      {[15, 30, 45].map((days) => {
+                        const dtIso = getLocalOffsetIso(days);
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            disabled={bookingNextAppt}
+                            onClick={() => void handleBookQuickNextAppointment(dtIso)}
+                            className="flex min-h-[54px] flex-col items-center justify-center rounded-2xl border border-emerald-300 bg-white px-3 py-2 text-center transition hover:bg-emerald-50 disabled:opacity-50"
+                          >
+                            <span className="text-sm font-extrabold text-emerald-900">
+                              En {days} días
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500">{dtIso}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomApptDate((v) => !v)}
+                        className="flex min-h-[54px] flex-col items-center justify-center rounded-2xl border border-slate-300 bg-white px-3 py-2 text-center transition hover:bg-slate-100"
+                      >
+                        <span className="text-sm font-extrabold text-slate-900">Elegir fecha</span>
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          Personalizada
+                        </span>
+                      </button>
+                    </div>
+
+                    {showCustomApptDate && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                        <input
+                          type="date"
+                          value={nextApptDate}
+                          onChange={(e) => setNextApptDate(e.target.value)}
+                          className="min-h-[42px] flex-1 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+                        />
+                        <button
+                          type="button"
+                          disabled={bookingNextAppt || !nextApptDate}
+                          onClick={() => void handleBookQuickNextAppointment(nextApptDate)}
+                          className="min-h-[42px] rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          {bookingNextAppt ? 'Agendando...' : 'Confirmar cita'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Print / WhatsApp Closing Bundle */}
+              <section className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5">
+                <h4 className="text-base font-extrabold text-slate-900">
+                  Enviar cierre de consulta al paciente
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Prepara y descarga la Hoja de Recomendaciones PDF
+                  {emittedTicket ? ' junto con el comprobante de cobro PDF' : ''} y abre WhatsApp
+                  con el resumen completo listo para enviar.
+                </p>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={sendingBundle}
+                    onClick={() => void handleSendClosingWhatsAppBundle()}
+                    className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[#25D366] px-5 text-sm font-extrabold text-white shadow-sm hover:brightness-95 disabled:opacity-60"
+                  >
+                    <MessageCircle className="h-5 w-5" />
+                    <span>
+                      {sendingBundle
+                        ? 'Preparando PDFs...'
+                        : 'Enviar cierre de consulta por WhatsApp'}
+                    </span>
+                  </button>
+
+                  {savedVisit && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const blob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
+                        triggerBlobDownload(
+                          blob,
+                          `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`
+                        );
+                      }}
+                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>Recomendaciones PDF</span>
+                    </button>
+                  )}
+
+                  {emittedTicket && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const blob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
+                        triggerBlobDownload(blob, `${emittedTicket.folio}.pdf`);
+                      }}
+                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      <Receipt className="h-4 w-4" />
+                      <span>Comprobante PDF</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-end border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="min-h-[46px] rounded-2xl bg-slate-900 px-7 text-sm font-extrabold text-white hover:bg-slate-800"
+              >
+                Finalizar y volver al expediente
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Unsaved-changes guard overlay */}
+        {confirmDiscardOpen && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl border border-amber-300 bg-white p-5 shadow-2xl">
+              <div className="flex items-center gap-2.5 text-amber-700">
+                <AlertTriangle className="h-6 w-6 shrink-0" />
+                <h3 className="text-base font-extrabold text-slate-900">
+                  ¿Cerrar sin guardar cambios?
+                </h3>
+              </div>
+              <p className="mt-2 text-xs text-slate-600">
+                Tienes información clínica o firmas sin guardar en esta consulta. Si sales ahora se
+                perderán.
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                  className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800"
+                >
+                  Seguir editando
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="min-h-[40px] rounded-xl border border-red-200 bg-red-50 px-4 text-xs font-bold text-red-800 hover:bg-red-100"
+                >
+                  Descartar y cerrar
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

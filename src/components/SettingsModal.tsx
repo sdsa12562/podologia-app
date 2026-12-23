@@ -687,6 +687,58 @@ export function SettingsModal({
             </section>
           </div>
 
+          {/* Section 1B: Border / Bar Corner Style (Rounded vs Rectangular) */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Estilo de barras y tarjetas
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Elige entre barras y tarjetas con bordes redondeados o diseño rectangular recto.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:w-80">
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() =>
+                    void handleUpdatePreference(
+                      { border_style: 'rounded' },
+                      'Estilo redondeado aplicado.'
+                    )
+                  }
+                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
+                    (settings.border_style ?? 'rounded') === 'rounded'
+                      ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="h-4 w-7 rounded-full border-2 border-current" />
+                  <span>Redondeado</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() =>
+                    void handleUpdatePreference(
+                      { border_style: 'square' },
+                      'Estilo rectangular aplicado.'
+                    )
+                  }
+                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-extrabold transition ${
+                    settings.border_style === 'square'
+                      ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="h-4 w-7 rounded-[2px] border-2 border-current" />
+                  <span>Rectangular</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
           {/* Section 2: Custom Footer */}
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
