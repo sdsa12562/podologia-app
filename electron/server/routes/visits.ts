@@ -7,6 +7,7 @@ import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
 import { generateVisitSummaryPdfBuffer } from '../pdf/visitSummaryPdf';
 import type {
+  DiabeticFootAssessment,
   PatientRecord,
   PhotoComparisonRecord,
   PhotoMoment,
@@ -149,6 +150,52 @@ function parseStoredProcedures(jsonStr: string | null): string[] {
   }
 }
 
+function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const pulsos = ['presentes', 'disminuidos', 'ausentes'].includes(String(raw.pulsos_pedio_tibial || ''))
+    ? (String(raw.pulsos_pedio_tibial) as DiabeticFootAssessment['pulsos_pedio_tibial'])
+    : '';
+  const sens = ['conservada', 'disminuida', 'ausente'].includes(String(raw.sensibilidad_monofilamento || ''))
+    ? (String(raw.sensibilidad_monofilamento) as DiabeticFootAssessment['sensibilidad_monofilamento'])
+    : '';
+  const piel = ['integra', 'hiperqueratosis_fisuras', 'lesion_ulcera'].includes(
+    String(raw.integridad_piel || '')
+  )
+    ? (String(raw.integridad_piel) as DiabeticFootAssessment['integridad_piel'])
+    : '';
+  const calzado = ['adecuado', 'inadecuado', 'requiere_plantilla'].includes(
+    String(raw.calzado_adecuado || '')
+  )
+    ? (String(raw.calzado_adecuado) as DiabeticFootAssessment['calzado_adecuado'])
+    : '';
+  const riesgo = ['bajo', 'moderado', 'alto'].includes(String(raw.riesgo_nivel || ''))
+    ? (String(raw.riesgo_nivel) as DiabeticFootAssessment['riesgo_nivel'])
+    : '';
+  const notas = typeof raw.notas === 'string' ? raw.notas.trim() : '';
+
+  if (!pulsos && !sens && !piel && !calzado && !riesgo && !notas) {
+    return null;
+  }
+  return {
+    pulsos_pedio_tibial: pulsos,
+    sensibilidad_monofilamento: sens,
+    integridad_piel: piel,
+    calzado_adecuado: calzado,
+    riesgo_nivel: riesgo,
+    notas: notas || undefined,
+  };
+}
+
+function parseStoredDiabeticAssessment(jsonStr: string | null | undefined): DiabeticFootAssessment | null {
+  if (!jsonStr) return null;
+  try {
+    return sanitizeDiabeticAssessment(JSON.parse(jsonStr));
+  } catch {
+    return null;
+  }
+}
+
 function parseStoredPodograma(jsonStr: string | null): PodogramaData {
   if (!jsonStr) {
     return { markers: [], observaciones: '' };
@@ -205,6 +252,7 @@ function hydrateVisit(visitRow: VisitRecord & { created_by_name?: string | null 
     created_by_name: visitRow.created_by_name ?? null,
     procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
     podograma: parseStoredPodograma(visitRow.podograma_json),
+    pie_diabetico: parseStoredDiabeticAssessment(visitRow.pie_diabetico_json),
     photos,
     comparisons,
   };
@@ -293,6 +341,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const referencia_medica = toNullableText(body.referencia_medica);
   const pedigrafia = toNullableText(body.pedigrafia);
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
+  const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
+  const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -314,11 +364,12 @@ router.post('/patients/:patientId/visits', (req, res) => {
     podograma.markers.length === 0 &&
     !notas_evolucion &&
     !pedigrafia &&
-    !estudio_biomecanico
+    !estudio_biomecanico &&
+    !pie_diabetico
   ) {
     res.status(400).json({
       error:
-        'Registra al menos un motivo de consulta, diagnóstico, procedimiento, pedigrafía, estudio biomecánico, marca en el podograma o nota de evolución.',
+        'Registra al menos un motivo de consulta, diagnóstico, procedimiento, pedigrafía, estudio biomecánico, evaluación de pie diabético, marca en el podograma o nota de evolución.',
     });
     return;
   }
@@ -332,12 +383,12 @@ router.post('/patients/:patientId/visits', (req, res) => {
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
-          pedigrafia, estudio_biomecanico, created_by
+          pedigrafia, estudio_biomecanico, pie_diabetico_json, created_by
         ) VALUES (
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
-          @pedigrafia, @estudio_biomecanico, @created_by
+          @pedigrafia, @estudio_biomecanico, @pie_diabetico_json, @created_by
         )`
       )
       .run({
@@ -354,6 +405,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
         referencia_medica,
         pedigrafia,
         estudio_biomecanico,
+        pie_diabetico_json,
         created_by: createdBy,
       });
 
@@ -447,6 +499,8 @@ router.put('/visits/:visitId', (req, res) => {
   const referencia_medica = toNullableText(body.referencia_medica);
   const pedigrafia = toNullableText(body.pedigrafia);
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
+  const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
+  const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -473,7 +527,8 @@ router.put('/visits/:visitId', (req, res) => {
       recomendaciones = @recomendaciones,
       referencia_medica = @referencia_medica,
       pedigrafia = @pedigrafia,
-      estudio_biomecanico = @estudio_biomecanico
+      estudio_biomecanico = @estudio_biomecanico,
+      pie_diabetico_json = @pie_diabetico_json
      WHERE id = @id`
   ).run({
     id: visitId,
@@ -488,6 +543,7 @@ router.put('/visits/:visitId', (req, res) => {
     referencia_medica,
     pedigrafia,
     estudio_biomecanico,
+    pie_diabetico_json,
   });
 
   logActivity({

@@ -181,6 +181,15 @@ export interface PhotoComparison {
   created_at: string;
 }
 
+export interface DiabeticFootAssessment {
+  pulsos_pedio_tibial?: 'presentes' | 'disminuidos' | 'ausentes' | '';
+  sensibilidad_monofilamento?: 'conservada' | 'disminuida' | 'ausente' | '';
+  integridad_piel?: 'integra' | 'hiperqueratosis_fisuras' | 'lesion_ulcera' | '';
+  calzado_adecuado?: 'adecuado' | 'inadecuado' | 'requiere_plantilla' | '';
+  riesgo_nivel?: 'bajo' | 'moderado' | 'alto' | '';
+  notas?: string;
+}
+
 export interface Visit {
   id: number;
   patient_id: number;
@@ -196,6 +205,7 @@ export interface Visit {
   referencia_medica: string | null;
   pedigrafia?: string | null;
   estudio_biomecanico?: string | null;
+  pie_diabetico?: DiabeticFootAssessment | null;
   created_by: number | null;
   created_by_name: string | null;
   photos: VisitPhoto[];
@@ -215,6 +225,7 @@ export interface VisitPayload {
   referencia_medica: string;
   pedigrafia?: string;
   estudio_biomecanico?: string;
+  pie_diabetico?: DiabeticFootAssessment | null;
 }
 
 export type DocumentType =
@@ -635,6 +646,7 @@ export interface AppSettings {
   github_update_token?: string;
   confirmafy_dashboard_url?: string;
   confirmafy_ical_url?: string;
+  idle_lock_minutes?: number;
 }
 
 export interface UpdateCheckResult {

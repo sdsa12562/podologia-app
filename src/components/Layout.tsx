@@ -6,6 +6,7 @@ import {
   CreditCard,
   FileSignature,
   Footprints,
+  Lock,
   LogOut,
   Package,
   ScanLine,
@@ -43,6 +44,7 @@ interface LayoutProps {
   onSelectNav: (nav: ActiveNavSection) => void;
   onOpenSettings: () => void;
   onOpenQuickSearch: () => void;
+  onLockScreen?: () => void;
   onLogout: () => void;
   badges?: SidebarBadges;
   customFooter?: string;
@@ -109,6 +111,7 @@ export function Layout({
   onSelectNav,
   onOpenSettings,
   onOpenQuickSearch,
+  onLockScreen,
   onLogout,
   badges,
   customFooter,
@@ -367,6 +370,18 @@ export function Layout({
                 )}
               </div>
 
+              {onLockScreen && (
+                <button
+                  type="button"
+                  onClick={onLockScreen}
+                  title="Bloquear pantalla (Ctrl+L)"
+                  aria-label="Bloquear pantalla"
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-slate-700 transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-800"
+                >
+                  <Lock className="h-4 w-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -407,10 +422,27 @@ export function Layout({
               </div>
 
               <div className="space-y-2">
+                {onLockScreen && (
+                  <button
+                    type="button"
+                    onClick={onLockScreen}
+                    title="Proteger expedientes con pantalla bloqueada (Ctrl+L)"
+                    className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Lock className="h-4 w-4" />
+                      <span>Bloquear pantalla</span>
+                    </span>
+                    <kbd className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500">
+                      Ctrl+L
+                    </kbd>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="relative flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
+                  className="relative flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
                 >
                   <Settings className="h-4 w-4" />
                   <span>Configuración</span>
@@ -424,7 +456,7 @@ export function Layout({
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700"
                 >
                   <LogOut className="h-4 w-4" />
                   <span>Cerrar sesión</span>

@@ -428,6 +428,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('estudio_biomecanico')) {
     db.exec('ALTER TABLE visits ADD COLUMN estudio_biomecanico TEXT');
   }
+  if (!visitColNames.has('pie_diabetico_json')) {
+    db.exec('ALTER TABLE visits ADD COLUMN pie_diabetico_json TEXT');
+  }
 
   // Ensure the titular podologa account displays Dinorah Salas Blancarte
   db.prepare(
@@ -515,6 +518,7 @@ function seedDefaultSettings(db: Database.Database): void {
     ['github_update_token', ''],
     ['confirmafy_dashboard_url', 'https://app.confirmafy.com'],
     ['confirmafy_ical_url', ''],
+    ['idle_lock_minutes', '15'],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   HardDrive,
   KeyRound,
+  Lock,
   Moon,
   Palette,
   PenTool,
@@ -178,7 +179,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.4');
+  const [appVersion, setAppVersion] = useState<string>('1.0.5');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -959,6 +960,59 @@ export function SettingsModal({
               </div>
             </section>
           </div>
+
+          {/* Section 1B: Screen Lock & Privacy (Idle Auto-Lock) */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-emerald-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Bloqueo automático de pantalla (privacidad de expedientes)
+                </h3>
+              </div>
+              <span className="rounded-lg bg-slate-200/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-700">
+                Atajo rápido: Ctrl+L
+              </span>
+            </div>
+            <p className="mb-3 text-xs text-slate-500">
+              Protege los expedientes abiertos con una pantalla difuminada si te alejas del
+              escritorio. No cierra consultas ni borra cambios sin guardar.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { value: 0, label: 'Desactivado' },
+                { value: 5, label: '5 min' },
+                { value: 10, label: '10 min' },
+                { value: 15, label: '15 min' },
+                { value: 30, label: '30 min' },
+                { value: 60, label: '60 min' },
+              ].map((opt) => {
+                const active = (settings.idle_lock_minutes ?? 15) === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={savingPref}
+                    onClick={() =>
+                      void handleUpdatePreference(
+                        { idle_lock_minutes: opt.value },
+                        opt.value === 0
+                          ? 'Bloqueo automático por inactividad desactivado (aún puedes usar Ctrl+L).'
+                          : `Bloqueo automático configurado en ${opt.label} de inactividad.`
+                      )
+                    }
+                    className={`min-h-[40px] rounded-xl border-2 px-3.5 text-xs font-extrabold transition ${
+                      active
+                        ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
           {/* Section 2: Custom Footer */}
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">

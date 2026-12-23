@@ -131,6 +131,15 @@ export interface PhotoComparisonRecord {
   created_at: string;
 }
 
+export interface DiabeticFootAssessment {
+  pulsos_pedio_tibial?: 'presentes' | 'disminuidos' | 'ausentes' | '';
+  sensibilidad_monofilamento?: 'conservada' | 'disminuida' | 'ausente' | '';
+  integridad_piel?: 'integra' | 'hiperqueratosis_fisuras' | 'lesion_ulcera' | '';
+  calzado_adecuado?: 'adecuado' | 'inadecuado' | 'requiere_plantilla' | '';
+  riesgo_nivel?: 'bajo' | 'moderado' | 'alto' | '';
+  notas?: string;
+}
+
 export interface VisitRecord {
   id: number;
   patient_id: number;
@@ -146,6 +155,7 @@ export interface VisitRecord {
   referencia_medica: string | null;
   pedigrafia?: string | null;
   estudio_biomecanico?: string | null;
+  pie_diabetico_json?: string | null;
   created_by: number | null;
 }
 
@@ -153,6 +163,7 @@ export interface VisitWithDetails extends VisitRecord {
   created_by_name: string | null;
   procedimientos: string[];
   podograma: PodogramaData;
+  pie_diabetico?: DiabeticFootAssessment | null;
   photos: VisitPhotoRecord[];
   comparisons: PhotoComparisonRecord[];
 }

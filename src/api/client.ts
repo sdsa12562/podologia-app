@@ -146,7 +146,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : 'Ocurrió un error al procesar la solicitud.';
-    if (response.status === 401) {
+    if (
+      response.status === 401 &&
+      path !== '/api/auth/verify-password' &&
+      path !== '/api/auth/change-password'
+    ) {
       setStoredToken(null);
     }
     throw new ApiError(message, response.status);
@@ -171,7 +175,11 @@ async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (
+      response.status === 401 &&
+      path !== '/api/auth/verify-password' &&
+      path !== '/api/auth/change-password'
+    ) {
       setStoredToken(null);
     }
     throw new ApiError('No se pudo abrir el archivo solicitado.', response.status);
@@ -881,6 +889,13 @@ export const apiClient = {
   },
 
   // --- Password & Staff Management ---
+  async verifyPassword(password: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/auth/verify-password', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+  },
+
   async changePassword(payload: {
     current_password: string;
     new_password: string;
@@ -955,5 +970,25 @@ export const apiClient = {
 
   async fetchAppointmentsIcsBlob(): Promise<Blob> {
     return fetchAuthenticatedBlob('/api/appointments/export-ics');
+  },
+
+  async importPatientsCsv(payload: {
+    rows: {
+      apellidos?: string;
+      nombres?: string;
+      telefono?: string;
+      edad?: string | number | null;
+      sexo?: string;
+      domicilio?: string;
+      tiene_diabetes?: boolean;
+      alergias_medicamentos?: string;
+      alerta_clinica_nota?: string;
+    }[];
+    skipDuplicates?: boolean;
+  }): Promise<{ ok: boolean; imported: number; skippedDuplicates: number; skippedInvalid: number }> {
+    return request('/api/patients/import-csv', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

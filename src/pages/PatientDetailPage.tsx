@@ -1185,6 +1185,92 @@ export function PatientDetailPage({
                         )}
                       </div>
 
+                      {visit.pie_diabetico &&
+                        (visit.pie_diabetico.pulsos_pedio_tibial ||
+                          visit.pie_diabetico.sensibilidad_monofilamento ||
+                          visit.pie_diabetico.integridad_piel ||
+                          visit.pie_diabetico.calzado_adecuado ||
+                          visit.pie_diabetico.riesgo_nivel ||
+                          visit.pie_diabetico.notas) && (
+                          <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4">
+                            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900">
+                                Evaluación de Pie Diabético
+                              </p>
+                              {visit.pie_diabetico.riesgo_nivel && (
+                                <span
+                                  className={`rounded-lg px-2.5 py-0.5 text-xs font-extrabold uppercase ${
+                                    visit.pie_diabetico.riesgo_nivel === 'alto'
+                                      ? 'bg-red-600 text-white'
+                                      : visit.pie_diabetico.riesgo_nivel === 'moderado'
+                                        ? 'bg-amber-500 text-white'
+                                        : 'bg-emerald-600 text-white'
+                                  }`}
+                                >
+                                  Riesgo {visit.pie_diabetico.riesgo_nivel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                              {visit.pie_diabetico.pulsos_pedio_tibial && (
+                                <div className="rounded-xl border border-rose-200/70 bg-white px-3 py-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-500">
+                                    Pulsos (pedio/tibial)
+                                  </p>
+                                  <p className="mt-0.5 text-xs font-extrabold capitalize text-slate-900">
+                                    {visit.pie_diabetico.pulsos_pedio_tibial}
+                                  </p>
+                                </div>
+                              )}
+                              {visit.pie_diabetico.sensibilidad_monofilamento && (
+                                <div className="rounded-xl border border-rose-200/70 bg-white px-3 py-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-500">
+                                    Sensibilidad (monofilamento)
+                                  </p>
+                                  <p className="mt-0.5 text-xs font-extrabold capitalize text-slate-900">
+                                    {visit.pie_diabetico.sensibilidad_monofilamento}
+                                  </p>
+                                </div>
+                              )}
+                              {visit.pie_diabetico.integridad_piel && (
+                                <div className="rounded-xl border border-rose-200/70 bg-white px-3 py-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-500">
+                                    Integridad de piel
+                                  </p>
+                                  <p className="mt-0.5 text-xs font-extrabold text-slate-900">
+                                    {visit.pie_diabetico.integridad_piel === 'integra'
+                                      ? 'Íntegra'
+                                      : visit.pie_diabetico.integridad_piel ===
+                                          'hiperqueratosis_fisuras'
+                                        ? 'Hiperqueratosis / fisuras'
+                                        : 'Lesión / úlcera'}
+                                  </p>
+                                </div>
+                              )}
+                              {visit.pie_diabetico.calzado_adecuado && (
+                                <div className="rounded-xl border border-rose-200/70 bg-white px-3 py-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-500">
+                                    Calzado
+                                  </p>
+                                  <p className="mt-0.5 text-xs font-extrabold text-slate-900">
+                                    {visit.pie_diabetico.calzado_adecuado === 'adecuado'
+                                      ? 'Adecuado'
+                                      : visit.pie_diabetico.calzado_adecuado === 'inadecuado'
+                                        ? 'Inadecuado'
+                                        : 'Requiere plantilla'}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                            {visit.pie_diabetico.notas && (
+                              <p className="mt-2.5 rounded-xl bg-white/90 px-3 py-2 text-xs font-medium text-slate-700">
+                                <span className="font-bold text-slate-900">Notas: </span>
+                                {visit.pie_diabetico.notas}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
                       {visit.referencia_medica && (
                         <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
                           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />

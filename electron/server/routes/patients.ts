@@ -779,4 +779,141 @@ router.delete('/:id', (req, res) => {
   }
 });
 
+/**
+ * POST /api/patients/import-csv
+ * Bulk imports patients from parsed CSV / Excel rows with automatic name capitalization
+ * and optional duplicate skipping by phone or normalized full name.
+ */
+router.post('/import-csv', (req, res) => {
+  const body = (req.body ?? {}) as {
+    rows?: {
+      apellidos?: string;
+      nombres?: string;
+      telefono?: string;
+      edad?: string | number | null;
+      sexo?: string;
+      domicilio?: string;
+      tiene_diabetes?: boolean;
+      alergias_medicamentos?: string;
+      alerta_clinica_nota?: string;
+    }[];
+    skipDuplicates?: boolean;
+  };
+
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  if (rows.length === 0) {
+    res.status(400).json({ error: 'No se recibieron filas válidas para importar.' });
+    return;
+  }
+  if (rows.length > 2000) {
+    res.status(400).json({ error: 'El límite por importación es de 2,000 pacientes a la vez.' });
+    return;
+  }
+
+  const skipDuplicates = body.skipDuplicates !== false;
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT id, apellidos, nombres, telefono FROM patients')
+    .all() as { id: number; apellidos: string; nombres: string; telefono: string | null }[];
+
+  const seenPhones = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const p of existing) {
+    const digits = (p.telefono || '').replace(/\D/g, '');
+    if (digits.length >= 10) seenPhones.add(digits.slice(-10));
+    const normFull = normalizeSpanish(`${p.apellidos} ${p.nombres}`);
+    if (normFull) seenNames.add(normFull);
+  }
+
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+
+  const insertStmt = db.prepare(`
+    INSERT INTO patients (
+      apellidos, nombres, fecha_registro, telefono, domicilio, sexo, edad,
+      tiene_diabetes, alergias_medicamentos, alerta_clinica_nota
+    ) VALUES (
+      @apellidos, @nombres, @fecha_registro, @telefono, @domicilio, @sexo, @edad,
+      @tiene_diabetes, @alergias_medicamentos, @alerta_clinica_nota
+    )
+  `);
+
+  let imported = 0;
+  let skippedDuplicates = 0;
+  let skippedInvalid = 0;
+
+  const tx = db.transaction(() => {
+    for (const r of rows) {
+      const rawAp = typeof r.apellidos === 'string' ? titleCaseName(r.apellidos) : '';
+      const rawNom = typeof r.nombres === 'string' ? titleCaseName(r.nombres) : '';
+      if (!rawAp && !rawNom) {
+        skippedInvalid++;
+        continue;
+      }
+      const apellidos = rawAp || rawNom;
+      const nombres = rawAp ? rawNom || '-' : '-';
+      const telClean = typeof r.telefono === 'string' ? r.telefono.trim() : '';
+      const telDigits = telClean.replace(/\D/g, '');
+      const phoneKey = telDigits.length >= 10 ? telDigits.slice(-10) : '';
+      const nameKey = normalizeSpanish(`${apellidos} ${nombres}`);
+
+      if (skipDuplicates && ((phoneKey && seenPhones.has(phoneKey)) || (nameKey && seenNames.has(nameKey)))) {
+        skippedDuplicates++;
+        continue;
+      }
+
+      const parsedEdad =
+        r.edad !== null && r.edad !== undefined && String(r.edad).trim() !== ''
+          ? Number(String(r.edad).replace(/[^\d]/g, ''))
+          : null;
+      const edad =
+        parsedEdad !== null && Number.isInteger(parsedEdad) && parsedEdad >= 0 && parsedEdad <= 125
+          ? parsedEdad
+          : null;
+
+      insertStmt.run({
+        apellidos,
+        nombres,
+        fecha_registro: todayIso,
+        telefono: telClean || null,
+        domicilio: typeof r.domicilio === 'string' && r.domicilio.trim() ? r.domicilio.trim() : null,
+        sexo: typeof r.sexo === 'string' && r.sexo.trim() ? r.sexo.trim() : null,
+        edad,
+        tiene_diabetes: r.tiene_diabetes ? 1 : 0,
+        alergias_medicamentos:
+          typeof r.alergias_medicamentos === 'string' && r.alergias_medicamentos.trim()
+            ? r.alergias_medicamentos.trim()
+            : null,
+        alerta_clinica_nota:
+          typeof r.alerta_clinica_nota === 'string' && r.alerta_clinica_nota.trim()
+            ? r.alerta_clinica_nota.trim()
+            : null,
+      });
+
+      if (phoneKey) seenPhones.add(phoneKey);
+      if (nameKey) seenNames.add(nameKey);
+      imported++;
+    }
+  });
+
+  tx();
+
+  logActivity({
+    user: req.user,
+    module: 'patients',
+    action: 'import_csv',
+    summary: `Importó ${imported} paciente(s) desde CSV/Excel (${skippedDuplicates} duplicados omitidos)`,
+    details: { imported, skippedDuplicates, skippedInvalid },
+  });
+
+  res.status(201).json({
+    ok: true,
+    imported,
+    skippedDuplicates,
+    skippedInvalid,
+  });
+});
+
 export default router;

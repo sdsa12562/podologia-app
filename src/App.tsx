@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiClient, getStoredToken } from './api/client';
 import { Layout, type ActiveNavSection, type SidebarBadges } from './components/Layout';
 import { QuickSearchModal } from './components/QuickSearchModal';
+import { ScreenLockOverlay } from './components/ScreenLockOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { AgendaPage } from './pages/AgendaPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -25,6 +26,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   auto_backup_enabled: true,
   auto_backup_retention: 7,
   last_auto_backup_date: '',
+  idle_lock_minutes: 15,
 };
 
 const SETTINGS_CACHE_KEY = 'podologia_ui_settings';
@@ -55,6 +57,7 @@ function applyUiSettings(settings: AppSettings) {
         border_style: settings.border_style || 'rounded',
         accent_color: settings.accent_color || 'emerald',
         custom_footer: settings.custom_footer,
+        idle_lock_minutes: settings.idle_lock_minutes ?? 15,
       })
     );
   } catch {
@@ -90,6 +93,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadCachedSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [screenLocked, setScreenLocked] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [sidebarBadges, setSidebarBadges] = useState<SidebarBadges>({
     agendaTodayPending: 0,
@@ -102,18 +106,62 @@ export function App() {
     applyUiSettings(settings);
   }, [settings]);
 
-  // Global Ctrl+K / Cmd+K Quick-Jump Search shortcut
+  // Global Ctrl+K (Quick-Jump Search) & Ctrl+L (1-Click Screen Lock) shortcuts
   useEffect(() => {
     if (!user) return;
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setQuickSearchOpen(false);
+        setScreenLocked(true);
+        return;
+      }
+      if (!screenLocked && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setQuickSearchOpen((prev) => !prev);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
+  }, [user, screenLocked]);
+
+  // Automatic idle screen lock (configurable in Settings; 0 = disabled)
+  useEffect(() => {
+    const idleMinutes = settings.idle_lock_minutes ?? 15;
+    if (!user || screenLocked || idleMinutes <= 0) return;
+
+    const timeoutMs = idleMinutes * 60 * 1000;
+    let timerId = window.setTimeout(() => {
+      setQuickSearchOpen(false);
+      setScreenLocked(true);
+    }, timeoutMs);
+
+    const resetTimer = () => {
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        setQuickSearchOpen(false);
+        setScreenLocked(true);
+      }, timeoutMs);
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, resetTimer, { passive: true });
+    }
+
+    return () => {
+      window.clearTimeout(timerId);
+      for (const ev of events) {
+        window.removeEventListener(ev, resetTimer);
+      }
+    };
+  }, [user, screenLocked, settings.idle_lock_minutes]);
 
   const refreshSidebarBadges = useCallback(async () => {
     if (!user) return;
@@ -206,6 +254,7 @@ export function App() {
     setConsentPresetPatient(null);
     setBillingPresetPatient(null);
     setQuickSearchOpen(false);
+    setScreenLocked(false);
     setActiveNav('patients');
     setUser(null);
   }
@@ -286,6 +335,10 @@ export function App() {
         onSelectNav={handleSelectNav}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenQuickSearch={() => setQuickSearchOpen(true)}
+        onLockScreen={() => {
+          setQuickSearchOpen(false);
+          setScreenLocked(true);
+        }}
         onLogout={() => void handleLogout()}
         badges={sidebarBadges}
         customFooter={settings.custom_footer}
@@ -382,6 +435,14 @@ export function App() {
           setDataVersion((v) => v + 1);
         }}
       />
+
+      {screenLocked && (
+        <ScreenLockOverlay
+          user={user}
+          onUnlock={() => setScreenLocked(false)}
+          onLogout={() => void handleLogout()}
+        />
+      )}
     </>
   );
 }

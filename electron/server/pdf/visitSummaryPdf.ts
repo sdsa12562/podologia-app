@@ -220,6 +220,48 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       });
     }
 
+    if (input.visit.pie_diabetico_json) {
+      try {
+        const pd = JSON.parse(input.visit.pie_diabetico_json) as Record<string, string | undefined>;
+        const mapVal: Record<string, string> = {
+          presentes: 'Presentes',
+          disminuidos: 'Disminuidos',
+          ausentes: 'Ausentes',
+          conservada: 'Conservada',
+          disminuida: 'Disminuida',
+          ausente: 'Ausente',
+          integra: 'Piel íntegra',
+          hiperqueratosis_fisuras: 'Hiperqueratosis / Fisuras',
+          lesion_ulcera: 'Lesión / Úlcera activa',
+          adecuado: 'Calzado adecuado',
+          inadecuado: 'Calzado inadecuado',
+          requiere_plantilla: 'Requiere plantilla / ortesis',
+          bajo: 'Riesgo BAJO',
+          moderado: 'Riesgo MODERADO',
+          alto: 'Riesgo ALTO',
+        };
+        const pdLines = [
+          pd.riesgo_nivel ? `Clasificación: ${mapVal[pd.riesgo_nivel] || pd.riesgo_nivel}` : '',
+          pd.pulsos_pedio_tibial ? `Pulsos pedio/tibial: ${mapVal[pd.pulsos_pedio_tibial] || pd.pulsos_pedio_tibial}` : '',
+          pd.sensibilidad_monofilamento
+            ? `Sensibilidad (monofilamento): ${mapVal[pd.sensibilidad_monofilamento] || pd.sensibilidad_monofilamento}`
+            : '',
+          pd.integridad_piel ? `Integridad de piel: ${mapVal[pd.integridad_piel] || pd.integridad_piel}` : '',
+          pd.calzado_adecuado ? `Calzado: ${mapVal[pd.calzado_adecuado] || pd.calzado_adecuado}` : '',
+          pd.notas ? `Observaciones: ${pd.notas}` : '',
+        ].filter(Boolean);
+        if (pdLines.length > 0) {
+          addSectionBox('Evaluación de Pie Diabético', pdLines.join('\n'), {
+            bg: '#fef2f2',
+            border: '#fca5a5',
+            titleColor: '#991b1b',
+          });
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+
     // Visual podograma findings summary if markers exist
     if (input.podograma.markers.length > 0 || input.podograma.observaciones?.trim()) {
       const markerLines = input.podograma.markers.map((m, idx) => {

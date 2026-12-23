@@ -441,48 +441,20 @@ async function bootstrap(): Promise<void> {
           };
         }
 
-        const isPackagedApp = app.isPackaged;
-        const relaunchExe = isPackagedApp ? process.execPath : '';
-
-        if (process.platform === 'win32' && isPackagedApp && relaunchExe) {
-          // Run silent NSIS upgrade (/S) after this app exits, then automatically relaunch the updated app!
-          const escPs = (s: string) => s.replace(/'/g, "''");
-          const scriptPath = path.join(os.tmpdir(), `cuidando-update-${Date.now()}.ps1`);
-          const psScript = [
-            `$ErrorActionPreference = 'SilentlyContinue'`,
-            `$oldPid = ${process.pid}`,
-            `Wait-Process -Id $oldPid -Timeout 30 -ErrorAction SilentlyContinue`,
-            `Start-Sleep -Milliseconds 600`,
-            `$proc = Start-Process -FilePath '${escPs(destPath)}' -ArgumentList '/S' -Wait -PassThru`,
-            `Start-Sleep -Milliseconds 800`,
-            `$targetExe = '${escPs(relaunchExe)}'`,
-            `if (-not (Test-Path $targetExe)) {`,
-            `  $fallback = Join-Path $env:LOCALAPPDATA 'Programs\\podologia-app\\Cuidando Tus Pies.exe'`,
-            `  if (Test-Path $fallback) { $targetExe = $fallback }`,
-            `}`,
-            `if (Test-Path $targetExe) { Start-Process -FilePath $targetExe }`,
-            `Remove-Item -LiteralPath '${escPs(destPath)}' -Force -ErrorAction SilentlyContinue`,
-            `Remove-Item -LiteralPath '${escPs(scriptPath)}' -Force -ErrorAction SilentlyContinue`,
-          ].join('\r\n');
-          fs.writeFileSync(scriptPath, psScript, 'utf8');
-
-          const helper = spawn(
-            'powershell.exe',
-            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-            { detached: true, stdio: 'ignore', windowsHide: true }
-          );
-          helper.unref();
-        } else {
-          const child = spawn(destPath, [], {
-            detached: true,
-            stdio: 'ignore',
-          });
-          child.unref();
-        }
+        // Use electron-builder's native NSIS silent-update + auto-relaunch flags:
+        // --updated (preserve user data & skip wizard), /S (silent install), --force-run (auto-relaunch updated app!)
+        const args = app.isPackaged ? ['--updated', '/S', '--force-run'] : [];
+        const child = spawn(destPath, args, {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
 
         setTimeout(() => {
-          app.quit();
-        }, 450);
+          app.releaseSingleInstanceLock();
+          shutdownResources();
+          app.exit(0);
+        }, 250);
 
         return { ok: true };
       } catch (err) {
@@ -505,14 +477,17 @@ async function bootstrap(): Promise<void> {
     }
     const exePath = result.filePaths[0];
     try {
-      const child = spawn(exePath, [], {
+      const args = app.isPackaged ? ['--updated', '/S', '--force-run'] : [];
+      const child = spawn(exePath, args, {
         detached: true,
         stdio: 'ignore',
       });
       child.unref();
       setTimeout(() => {
-        app.quit();
-      }, 450);
+        app.releaseSingleInstanceLock();
+        shutdownResources();
+        app.exit(0);
+      }, 250);
       return { ok: true };
     } catch (err) {
       return {

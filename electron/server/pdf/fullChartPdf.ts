@@ -324,6 +324,24 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
         if (v.estudio_biomecanico?.trim()) {
           rows.push(['Estudio biomecanico', v.estudio_biomecanico.trim()]);
         }
+        if (v.pie_diabetico_json) {
+          try {
+            const pd = JSON.parse(v.pie_diabetico_json) as Record<string, string | undefined>;
+            const parts = [
+              pd.riesgo_nivel ? `Riesgo: ${pd.riesgo_nivel.toUpperCase()}` : '',
+              pd.pulsos_pedio_tibial ? `Pulsos: ${pd.pulsos_pedio_tibial}` : '',
+              pd.sensibilidad_monofilamento ? `Sensibilidad: ${pd.sensibilidad_monofilamento}` : '',
+              pd.integridad_piel ? `Piel: ${pd.integridad_piel.replace(/_/g, ' ')}` : '',
+              pd.calzado_adecuado ? `Calzado: ${pd.calzado_adecuado.replace(/_/g, ' ')}` : '',
+              pd.notas ? `Nota: ${pd.notas}` : '',
+            ].filter(Boolean);
+            if (parts.length > 0) {
+              rows.push(['Evaluacion Pie Diabetico', parts.join(' | ')]);
+            }
+          } catch {
+            // ignore
+          }
+        }
         if (procs.length > 0) rows.push(['Procedimientos', procs.join(', ')]);
         if (v.notas_evolucion?.trim()) rows.push(['Evolucion', v.notas_evolucion.trim()]);
         if (podo.markers.length > 0) {

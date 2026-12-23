@@ -52,6 +52,7 @@ function readAllSettings() {
     has_github_token: getSetting('github_update_token', '').trim().length > 0,
     confirmafy_dashboard_url: getSetting('confirmafy_dashboard_url', 'https://app.confirmafy.com'),
     confirmafy_ical_url: getSetting('confirmafy_ical_url', ''),
+    idle_lock_minutes: Math.max(0, Number(getSetting('idle_lock_minutes', '15')) || 0),
   };
 }
 
@@ -115,6 +116,13 @@ router.put('/', (req, res) => {
     if (!cleaned || /^https?:\/\//i.test(cleaned)) {
       setSetting('confirmafy_ical_url', cleaned);
       changed.push('confirmafy_ical');
+    }
+  }
+  if (body.idle_lock_minutes !== undefined) {
+    const mins = Number(body.idle_lock_minutes);
+    if (Number.isInteger(mins) && mins >= 0 && mins <= 120) {
+      setSetting('idle_lock_minutes', String(mins));
+      changed.push(`bloqueo_inactividad=${mins}min`);
     }
   }
   if (typeof body.custom_footer === 'string') {

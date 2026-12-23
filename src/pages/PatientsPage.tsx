@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   Clock,
+  FileSpreadsheet,
   HeartPulse,
   Package,
   Phone,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { CsvImportModal } from '../components/CsvImportModal';
 import type { ActiveNavSection } from '../components/Layout';
 import { hasRealAlertText } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
@@ -75,6 +77,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   // "Resumen de hoy" strip data (today's appointments + inventory alerts)
   const [todayAppointments, setTodayAppointments] = useState<Appointment[]>([]);
@@ -165,14 +168,26 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNewModal(true)}
-          className="flex min-h-[52px] items-center gap-2.5 rounded-2xl bg-emerald-700 px-6 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99]"
-        >
-          <UserPlus className="h-5 w-5" />
-          <span>Nuevo paciente</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="flex min-h-[52px] items-center gap-2 rounded-2xl border border-emerald-300 bg-white px-4 py-3 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 active:scale-[0.99]"
+            title="Importar lista de pacientes desde archivo CSV o Excel"
+          >
+            <FileSpreadsheet className="h-5 w-5" />
+            <span>Importar CSV / Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="flex min-h-[52px] items-center gap-2.5 rounded-2xl bg-emerald-700 px-6 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99]"
+          >
+            <UserPlus className="h-5 w-5" />
+            <span>Nuevo paciente</span>
+          </button>
+        </div>
       </header>
 
       {/* "Resumen de hoy" Strip: Today's appointments, next upcoming patient & inventory alerts */}
@@ -593,6 +608,14 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           onCancel={() => setShowNewModal(false)}
         />
       )}
+
+      <CsvImportModal
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        onImported={() => {
+          void fetchPatients(searchQuery, activeFilter, activeLetter);
+        }}
+      />
     </div>
   );
 }

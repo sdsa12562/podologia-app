@@ -75,6 +75,27 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
+/**
+ * Verifies the currently signed-in user's password to unlock the Screen Lock overlay
+ * without destroying the active session or closing open clinical work.
+ */
+router.post('/verify-password', requireAuth, (req, res) => {
+  const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!rawPassword) {
+    res.status(400).json({ error: 'Ingresa tu contraseña para desbloquear la pantalla.' });
+    return;
+  }
+  const db = getDb();
+  const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ? AND activo = 1').get(
+    req.user!.id
+  ) as { id: number; password_hash: string } | undefined;
+  if (!user || !verifyPassword(rawPassword, user.password_hash)) {
+    res.status(401).json({ error: 'Contraseña incorrecta. Intenta de nuevo.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 router.post('/logout', requireAuth, (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
