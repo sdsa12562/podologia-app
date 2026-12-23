@@ -5,7 +5,8 @@ import path from 'path';
 import { performance } from 'perf_hooks';
 import { startEmbeddedServer } from '../app';
 import { resetAuthCache } from '../auth';
-import { closeDb, getDb, initDb } from '../db';
+import { getBackupsDir, runAutoDailyBackupIfNeeded } from '../backup';
+import { closeDb, getDb, initDb, setSetting } from '../db';
 import { closeMobileBridgeServer } from '../routes/mobileBridge';
 
 function isoDateDaysAgo(daysAgo: number): string {
@@ -278,6 +279,17 @@ async function runScale700AndV108Verification(): Promise<void> {
     // ------------------------------------------------------------------------
     // 4. Patient Archiving (preserves medical history, hides from default list)
     // ------------------------------------------------------------------------
+    // 4. Patient Archiving (preserves medical history, hides from directory, Agenda & total debt)
+    // ------------------------------------------------------------------------
+    // Mark targetPid as recurrent + owing $500 + 1 no-show appointment before archiving
+    db.prepare('UPDATE patients SET es_recurrente = 1, frecuencia_dias = 30, saldo_pendiente = 500 WHERE id = ?').run(
+      targetPid
+    );
+    db.prepare(
+      `INSERT INTO appointments (patient_id, fecha_hora, motivo, estado, origen)
+       VALUES (?, ?, 'Seguimiento', 'no_asistio', 'manual')`
+    ).run(targetPid, `${isoDateDaysAgo(2)}T10:00:00`);
+
     const archRes = await fetch(`${baseUrl}/api/patients/${targetPid}/archive`, {
       method: 'POST',
       headers: authHeaders(),
@@ -297,17 +309,50 @@ async function runScale700AndV108Verification(): Promise<void> {
     ) as { total: number };
     assert.strictEqual(archivedFilter.total, 1);
 
-    // Restore archived patient
+    // Verify archived patient is excluded from recurrent-due, absences, and adeudos_pendientes_totales
+    const recDueData = (
+      await (await fetch(`${baseUrl}/api/appointments/recurrent-due`, { headers: authHeaders() })).json()
+    ) as { items: { patient_id: number }[] };
+    assert.ok(
+      !recDueData.items.some((p) => p.patient_id === targetPid),
+      'Archived patient must not appear in recurrent-due'
+    );
+
+    const absData = (
+      await (await fetch(`${baseUrl}/api/appointments/absences?days=90`, { headers: authHeaders() })).json()
+    ) as { recentAbsences: { patient_id: number }[]; repeatPatients: { patient_id: number }[] };
+    assert.ok(
+      !absData.recentAbsences.some((a) => a.patient_id === targetPid) &&
+        !absData.repeatPatients.some((p) => p.patient_id === targetPid),
+      'Archived patient must not appear in absences report'
+    );
+
+    const cashArchData = (
+      await (
+        await fetch(
+          `${baseUrl}/api/billing/cash-register?from=${isoDateDaysAgo(0)}&to=${isoDateDaysAgo(0)}`,
+          { headers: authHeaders() }
+        )
+      ).json()
+    ) as { adeudos_pendientes_totales: number };
+    assert.strictEqual(
+      cashArchData.adeudos_pendientes_totales,
+      0,
+      'Archived patient debt must not be summed into adeudos_pendientes_totales'
+    );
+
+    // Restore archived patient and reset test debt
     const unarchRes = await fetch(`${baseUrl}/api/patients/${targetPid}/archive`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ archivado: false }),
     });
     assert.strictEqual(unarchRes.status, 200);
-    console.log('[scale700] Verified patient archive & restore');
+    db.prepare('UPDATE patients SET saldo_pendiente = 0 WHERE id = ?').run(targetPid);
+    console.log('[scale700] Verified patient archive exclusion (directory, Agenda recurrent/absences, total debt) & restore');
 
     // ------------------------------------------------------------------------
-    // 5. Smart Backup with Secret Scrubbing + Restore Benchmark
+    // 5. Smart Backup Pruning + Secret Scrubbing + Local Device Token Preservation on Restore
     // ------------------------------------------------------------------------
     await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
@@ -316,8 +361,40 @@ async function runScale700AndV108Verification(): Promise<void> {
         github_update_token: 'ghp_secret_test_token_12345',
         confirmafy_ical_url: 'https://calendar.google.com/calendar/ical/secret/basic.ics',
         backup_exclude_secrets: true,
+        auto_backup_mode: 'smart',
+        auto_backup_retention: 2,
       }),
     });
+    setSetting('mobile_bridge_token', 'local-device-phone-token-99999');
+
+    // Test Smart Auto-Backup Pruning: 1 full Sunday backup + 3 daily .db-only backups with retention=2
+    // The full backup MUST NOT be deleted by newer .db-only backups!
+    const backupsDir = getBackupsDir(tempDir);
+    const fakeFull = path.join(backupsDir, 'auto-respaldo-2020-01-05.zip');
+    const fakeDb1 = path.join(backupsDir, 'auto-respaldo-db-2020-01-06.zip');
+    const fakeDb2 = path.join(backupsDir, 'auto-respaldo-db-2020-01-07.zip');
+    const fakeDb3 = path.join(backupsDir, 'auto-respaldo-db-2020-01-08.zip');
+    fs.writeFileSync(fakeFull, 'full');
+    fs.utimesSync(fakeFull, new Date('2020-01-05T08:00:00Z'), new Date('2020-01-05T08:00:00Z'));
+    fs.writeFileSync(fakeDb1, 'db1');
+    fs.utimesSync(fakeDb1, new Date('2020-01-06T08:00:00Z'), new Date('2020-01-06T08:00:00Z'));
+    fs.writeFileSync(fakeDb2, 'db2');
+    fs.utimesSync(fakeDb2, new Date('2020-01-07T08:00:00Z'), new Date('2020-01-07T08:00:00Z'));
+    fs.writeFileSync(fakeDb3, 'db3');
+    fs.utimesSync(fakeDb3, new Date('2020-01-08T08:00:00Z'), new Date('2020-01-08T08:00:00Z'));
+    setSetting('last_auto_backup_date', '2020-01-08');
+    setSetting('last_auto_full_backup_date', isoDateDaysAgo(1));
+    await runAutoDailyBackupIfNeeded(tempDir);
+
+    assert.ok(
+      fs.existsSync(fakeFull),
+      'Smart backup pruning MUST preserve the full photo backup even when retention=2 and multiple .db-only backups exist'
+    );
+    const remainingDbOnly = fs
+      .readdirSync(backupsDir)
+      .filter((f) => f.startsWith('auto-respaldo-db-') && f.endsWith('.zip'));
+    assert.strictEqual(remainingDbOnly.length, 2, `Expected 2 .db-only backups retained, got ${remainingDbOnly.length}`);
+    console.log('[scale700] Verified smart auto-backup separate-pool pruning keeps weekly full photo backup');
 
     const tZip0 = performance.now();
     const bkpRes = await fetch(`${baseUrl}/api/settings/backup`, {
@@ -332,6 +409,7 @@ async function runScale700AndV108Verification(): Promise<void> {
       `[scale700] Created 700-patient ZIP backup (${(bkpData.backup.sizeBytes / 1024).toFixed(1)} KB) in ${zipMs.toFixed(1)} ms`
     );
 
+    // Restore onto SAME PC: local device secrets must be preserved automatically!
     const tRest0 = performance.now();
     const restRes = await fetch(`${baseUrl}/api/settings/restore`, {
       method: 'POST',
@@ -342,12 +420,59 @@ async function runScale700AndV108Verification(): Promise<void> {
     const restMs = performance.now() - tRest0;
     console.log(`[scale700] Restored 700-patient ZIP backup in ${restMs.toFixed(1)} ms`);
 
-    // Verify secrets were scrubbed from backup copy
-    const restoredSetting = getDb()
+    const preservedGh = getDb()
       .prepare("SELECT value FROM app_settings WHERE key = 'github_update_token'")
       .get() as { value: string } | undefined;
-    assert.strictEqual(restoredSetting?.value ?? '', '', 'github_update_token should be scrubbed in exported backup');
-    console.log('[scale700] Verified secret tokens scrubbed in exported ZIP backup');
+    const preservedPhone = getDb()
+      .prepare("SELECT value FROM app_settings WHERE key = 'mobile_bridge_token'")
+      .get() as { value: string } | undefined;
+    assert.strictEqual(
+      preservedGh?.value,
+      'ghp_secret_test_token_12345',
+      'Restoring a scrubbed backup onto the same PC must preserve live github_update_token'
+    );
+    assert.strictEqual(
+      preservedPhone?.value,
+      'local-device-phone-token-99999',
+      'Restoring a scrubbed backup onto the same PC must preserve live mobile_bridge_token'
+    );
+
+    // Clear live device tokens (simulating restore on a brand-new PC) and restore same ZIP:
+    // proves the exported ZIP itself genuinely scrubbed the secrets!
+    setSetting('github_update_token', '');
+    setSetting('mobile_bridge_token', '');
+    const restCleanRes = await fetch(`${baseUrl}/api/settings/restore`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ filename: bkpData.backup.filename }),
+    });
+    assert.strictEqual(restCleanRes.status, 200);
+    const scrubbedGh = getDb()
+      .prepare("SELECT value FROM app_settings WHERE key = 'github_update_token'")
+      .get() as { value: string } | undefined;
+    assert.strictEqual(scrubbedGh?.value ?? '', '', 'Exported backup ZIP must have github_update_token scrubbed');
+    console.log('[scale700] Verified ZIP secret scrubbing AND same-PC device token preservation on restore');
+
+    // ------------------------------------------------------------------------
+    // 5B. Security: Loopback-only CORS blocks external browser origins
+    // ------------------------------------------------------------------------
+    const evilCors = await fetch(`${baseUrl}/api/auth/users`, {
+      headers: { Origin: 'https://evil-website.example' },
+    });
+    assert.strictEqual(
+      evilCors.headers.get('access-control-allow-origin'),
+      null,
+      'External Origin must NOT receive Access-Control-Allow-Origin'
+    );
+    const localCors = await fetch(`${baseUrl}/api/auth/users`, {
+      headers: { Origin: 'http://127.0.0.1:5173' },
+    });
+    assert.strictEqual(
+      localCors.headers.get('access-control-allow-origin'),
+      'http://127.0.0.1:5173',
+      'Loopback Origin must be allowed'
+    );
+    console.log('[scale700] Verified strict loopback-only CORS protection');
 
     // ------------------------------------------------------------------------
     // 6. Security: token_version invalidation on password change + 5-attempt 429 rate limit

@@ -341,19 +341,46 @@ export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promis
       setSetting('last_auto_full_backup_date', date);
     }
 
-    // Prune older auto backups beyond retention limit inside targetDir
+    // Prune older auto backups cleanly in SEPARATE pools so daily .db-only backups
+    // NEVER push out and delete the latest full photo backups (auto-respaldo-YYYY-MM-DD.zip).
     try {
       const entries = fs.readdirSync(targetDir, { withFileTypes: true });
-      const autoFiles = entries
-        .filter((e) => e.isFile() && e.name.startsWith('auto-respaldo-') && e.name.toLowerCase().endsWith('.zip'))
+      const dbOnlyFiles = entries
+        .filter((e) => e.isFile() && e.name.startsWith('auto-respaldo-db-') && e.name.toLowerCase().endsWith('.zip'))
         .map((e) => {
           const full = path.join(targetDir, e.name);
-          const st = fs.statSync(full);
-          return { fullPath: full, mtimeMs: st.mtimeMs };
+          return { fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (autoFiles.length > retention) {
-        for (const old of autoFiles.slice(retention)) {
+
+      const fullAutoFiles = entries
+        .filter(
+          (e) =>
+            e.isFile() &&
+            e.name.startsWith('auto-respaldo-') &&
+            !e.name.startsWith('auto-respaldo-db-') &&
+            e.name.toLowerCase().endsWith('.zip')
+        )
+        .map((e) => {
+          const full = path.join(targetDir, e.name);
+          return { fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+      if (dbOnlyFiles.length > retention) {
+        for (const old of dbOnlyFiles.slice(retention)) {
+          try {
+            fs.unlinkSync(old.fullPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      // Always keep at least the latest 2 full backups (with uploads/ photos) even when retention is 1-3 days
+      const fullKeepCount = mode === 'full' ? Math.max(2, retention) : 2;
+      if (fullAutoFiles.length > fullKeepCount) {
+        for (const old of fullAutoFiles.slice(fullKeepCount)) {
           try {
             fs.unlinkSync(old.fullPath);
           } catch {
@@ -425,6 +452,21 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
       throw new Error('El archivo podologia.db dentro del respaldo está dañado o no es una base SQLite.');
     }
 
+    // Snapshot local device tokens before closeDb() so restoring a secret-scrubbed backup
+    // onto the same clinic PC doesn't silently unlink the phone, GitHub updater, or Confirmafy.
+    const DEVICE_SECRET_KEYS = [
+      'github_update_token',
+      'confirmafy_ical_url',
+      'mobile_bridge_token',
+    ] as const;
+    const preservedDeviceSecrets = new Map<string, string>();
+    for (const key of DEVICE_SECRET_KEYS) {
+      const existing = getSetting(key, '').trim();
+      if (existing) {
+        preservedDeviceSecrets.set(key, existing);
+      }
+    }
+
     // Create automatic safety snapshot before touching live data
     const { stamp } = getLocalStamp();
     const safety = await createBackupZip({
@@ -452,6 +494,13 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
     }
 
     initDb(dataDir);
+
+    // Re-apply preserved local device tokens if the restored backup had them scrubbed/blank
+    for (const [key, val] of preservedDeviceSecrets.entries()) {
+      if (getSetting(key, '').trim() === '') {
+        setSetting(key, val);
+      }
+    }
 
     return { safetyBackupFilename: safety.filename };
   } finally {

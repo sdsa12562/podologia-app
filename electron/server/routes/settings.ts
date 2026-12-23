@@ -59,8 +59,8 @@ function readAllSettings() {
       'Independencia y Constitución local 13, Plaza Aztlán'
     ),
     clinic_phone: getSetting('clinic_phone', '6272797509'),
-    clinic_email: getSetting('clinic_email', 'dinorahsalasblancarte'),
-    clinic_web: getSetting('clinic_web', 'cuidandotuspies'),
+    clinic_email: getSetting('clinic_email', ''),
+    clinic_web: getSetting('clinic_web', '@cuidandotuspies'),
     clinic_cedula: getSetting('clinic_cedula', ''),
     auto_backup_mode: (getSetting('auto_backup_mode', 'smart') as 'smart' | 'full' | 'db_only'),
     backup_exclude_secrets: getSetting('backup_exclude_secrets', '1') === '1',

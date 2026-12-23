@@ -197,7 +197,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.8');
+  const [appVersion, setAppVersion] = useState<string>('1.0.9');
   const [activeSettingsTab, setActiveSettingsTab] = useState<
     'appearance' | 'clinic' | 'backups' | 'security' | 'system'
   >(initialTab ?? 'appearance');
@@ -1178,10 +1178,10 @@ export function SettingsModal({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-700">
-                    Correo electrónico
+                    Correo electrónico (opcional)
                   </label>
                   <input
-                    type="email"
+                    type="text"
                     value={clinicEmailDraft}
                     disabled={!isAdmin || savingClinicInfo}
                     onChange={(e) => setClinicEmailDraft(e.target.value)}
@@ -1198,7 +1198,7 @@ export function SettingsModal({
                     value={clinicWebDraft}
                     disabled={!isAdmin || savingClinicInfo}
                     onChange={(e) => setClinicWebDraft(e.target.value)}
-                    placeholder="www.cuidandotuspies.com"
+                    placeholder="@cuidandotuspies o www.cuidandotuspies.com"
                     className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none disabled:opacity-60"
                   />
                 </div>

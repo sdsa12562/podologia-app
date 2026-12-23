@@ -138,17 +138,30 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
     const clinicAddress = getSetting(
       'clinic_address',
       'Independencia y Constitución local 13, Plaza Aztlán'
-    );
-    const clinicPhone = getSetting('clinic_phone', '6272797509');
-    const clinicEmail = getSetting('clinic_email', 'dinorahsalasblancarte');
-    const clinicWeb = getSetting('clinic_web', 'cuidandotuspies');
+    ).trim();
+    const clinicPhone = getSetting('clinic_phone', '6272797509').trim();
+    const clinicEmailRaw = getSetting('clinic_email', '').trim();
+    const clinicWebRaw = getSetting('clinic_web', '@cuidandotuspies').trim();
     const clinicCedula = getSetting('clinic_cedula', '').trim();
 
+    const formatHandleOrUrl = (val: string): string => {
+      if (!val) return '';
+      if (val.includes('@') || val.includes('.') || val.includes('/')) return val;
+      return `@${val}`;
+    };
+
     const contactRows = [
-      { label: 'UBICACIÓN', value: clinicAddress },
-      { label: 'TELÉFONO', value: clinicPhone },
-      { label: 'CORREO / CONTACTO', value: clinicEmail },
-      { label: 'REDES / WEB', value: clinicWeb },
+      ...(clinicAddress ? [{ label: 'UBICACIÓN', value: clinicAddress }] : []),
+      ...(clinicPhone ? [{ label: 'TELÉFONO', value: clinicPhone }] : []),
+      ...(clinicEmailRaw
+        ? [
+            {
+              label: clinicEmailRaw.includes('@') ? 'CORREO' : 'CONTACTO',
+              value: formatHandleOrUrl(clinicEmailRaw),
+            },
+          ]
+        : []),
+      ...(clinicWebRaw ? [{ label: 'REDES / WEB', value: formatHandleOrUrl(clinicWebRaw) }] : []),
       ...(clinicCedula ? [{ label: 'CÉDULA PROF.', value: clinicCedula }] : []),
     ];
 

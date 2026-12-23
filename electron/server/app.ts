@@ -30,12 +30,22 @@ export interface StartedServer {
   url: string;
 }
 
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
+
 export function createExpressApp(staticDir?: string): express.Express {
   const app = express();
 
   app.use(
     cors({
-      origin: true,
+      origin(origin, callback) {
+        // Allow requests with no Origin header (Electron / same-origin / server-to-server)
+        // and explicit loopback origins only — blocks random browser tabs from calling localhost API.
+        if (!origin || LOOPBACK_ORIGIN_RE.test(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
       credentials: false,
     })
   );

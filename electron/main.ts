@@ -508,8 +508,11 @@ async function bootstrap(): Promise<void> {
         const stat = fs.statSync(destPath);
         const magic = Buffer.alloc(2);
         const fd = fs.openSync(destPath, 'r');
-        fs.readSync(fd, magic, 0, 2, 0);
-        fs.closeSync(fd);
+        try {
+          fs.readSync(fd, magic, 0, 2, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
         if (stat.size < 1024 * 1024 || magic.toString('ascii') !== 'MZ') {
           fs.rmSync(destPath, { force: true });
           return {

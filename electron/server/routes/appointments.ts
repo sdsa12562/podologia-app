@@ -209,6 +209,7 @@ router.get('/absences', (req, res) => {
       `${APPOINTMENT_SELECT_SQL}
        WHERE a.estado IN ('no_asistio', 'cancelo')
          AND a.fecha_hora >= ?
+         AND (p.id IS NULL OR COALESCE(p.archivado, 0) = 0)
        ORDER BY a.fecha_hora DESC, a.id DESC`
     )
     .all(cutoffIso) as AppointmentWithPatient[];
@@ -232,6 +233,7 @@ router.get('/absences', (req, res) => {
        FROM patients p
        INNER JOIN appointments a ON a.patient_id = p.id
        WHERE a.fecha_hora >= @cutoffIso
+         AND COALESCE(p.archivado, 0) = 0
        GROUP BY p.id
        HAVING (no_asistio_count + cancelo_count) > 0
        ORDER BY no_asistio_count DESC, cancelo_count DESC, last_absence_date DESC`
@@ -295,6 +297,7 @@ router.get('/recurrent-due', (_req, res) => {
          WHERE a.patient_id = p.id AND a.estado = 'programada' AND a.fecha_hora >= @todayStart) AS next_appointment_date
        FROM patients p
        WHERE p.es_recurrente = 1
+         AND COALESCE(p.archivado, 0) = 0
        ORDER BY normalize_es(p.apellidos) ASC, normalize_es(p.nombres) ASC`
     )
     .all({ todayStart: `${todayIso}T00:00` }) as {

@@ -1381,7 +1381,9 @@ function computeCashRegisterData(from: string, to: string) {
   };
 
   const pendingRow = db
-    .prepare('SELECT SUM(saldo_pendiente) AS total_debt FROM patients WHERE saldo_pendiente > 0')
+    .prepare(
+      'SELECT SUM(saldo_pendiente) AS total_debt FROM patients WHERE saldo_pendiente > 0 AND COALESCE(archivado, 0) = 0'
+    )
     .get() as { total_debt: number | null };
 
   const summary = {

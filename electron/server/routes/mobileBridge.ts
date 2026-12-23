@@ -448,24 +448,37 @@ function buildPersistentMobileHtml(): string {
         mainApp.classList.remove('hidden');
 
         const at = ctx.activeTarget;
+        activeTargetDesc.textContent = '';
+        const titleStrong = document.createElement('strong');
         if (at && at.target === 'visit') {
-          activeTargetDesc.innerHTML =
-            '<strong>Foto de consulta (' + (at.momento || 'antes').toUpperCase() + ')</strong><br />' +
-            'Paciente: ' + (at.patientName || 'Expediente');
+          titleStrong.textContent = 'Foto de consulta (' + String(at.momento || 'antes').toUpperCase() + ')';
+          activeTargetDesc.appendChild(titleStrong);
+          activeTargetDesc.appendChild(document.createElement('br'));
+          activeTargetDesc.appendChild(document.createTextNode('Paciente: ' + String(at.patientName || 'Expediente')));
         } else {
-          activeTargetDesc.innerHTML =
-            '<strong>Escáner OCR / Documento</strong><br />' +
-            'Paciente: ' + ((at && at.patientName) || 'Escáner OCR');
+          titleStrong.textContent = 'Escáner OCR / Documento';
+          activeTargetDesc.appendChild(titleStrong);
+          activeTargetDesc.appendChild(document.createElement('br'));
+          activeTargetDesc.appendChild(
+            document.createTextNode('Paciente: ' + String((at && at.patientName) || 'Escáner OCR'))
+          );
         }
 
         const prevVal = patientVisitSelect.value;
         const visitsList = ctx.recentVisits || [];
+        patientVisitSelect.textContent = '';
         if (visitsList.length === 0) {
-          patientVisitSelect.innerHTML = '<option value="">No hay consultas registradas aún</option>';
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '';
+          emptyOpt.textContent = 'No hay consultas registradas aún';
+          patientVisitSelect.appendChild(emptyOpt);
         } else {
-          patientVisitSelect.innerHTML = visitsList
-            .map((v) => '<option value="' + v.visit_id + '">' + v.apellidos + ', ' + v.nombres + ' (' + v.fecha + ')</option>')
-            .join('');
+          for (const v of visitsList) {
+            const opt = document.createElement('option');
+            opt.value = String(v.visit_id);
+            opt.textContent = String(v.apellidos || '') + ', ' + String(v.nombres || '') + ' (' + String(v.fecha || '') + ')';
+            patientVisitSelect.appendChild(opt);
+          }
           if (prevVal && visitsList.some((v) => String(v.visit_id) === prevVal)) {
             patientVisitSelect.value = prevVal;
           }
