@@ -41,8 +41,10 @@ function readAllSettings() {
     ),
     auto_backup_enabled: autoEnabled,
     auto_backup_retention: Math.max(1, Number(getSetting('auto_backup_retention', '7')) || 7),
+    auto_backup_dir: getSetting('auto_backup_dir', ''),
     last_auto_backup_date: lastAutoDate,
     next_auto_backup_date: autoEnabled ? (lastAutoDate === todayIso ? tomorrowIso : todayIso) : '',
+    professional_signature_data_url: getSetting('professional_signature_data_url', ''),
   };
 }
 
@@ -109,6 +111,48 @@ router.put('/', (req, res) => {
       changed.push(`retencion=${n}`);
     }
   }
+  if (typeof body.auto_backup_dir === 'string') {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede configurar la carpeta de respaldo automático.',
+      });
+      return;
+    }
+    const dir = body.auto_backup_dir.trim();
+    if (dir) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch {
+        res.status(400).json({
+          error: 'No se pudo acceder o crear la carpeta seleccionada para respaldos automáticos.',
+        });
+        return;
+      }
+    }
+    setSetting('auto_backup_dir', dir);
+    changed.push(dir ? `carpeta_auto=${dir}` : 'carpeta_auto=local');
+  }
+  if (typeof body.professional_signature_data_url === 'string') {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede guardar la firma profesional.',
+      });
+      return;
+    }
+    const sig = body.professional_signature_data_url.trim();
+    if (sig && !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(sig)) {
+      res.status(400).json({
+        error: 'La firma profesional debe ser una imagen válida (PNG, JPG o WEBP).',
+      });
+      return;
+    }
+    if (sig.length > 2 * 1024 * 1024) {
+      res.status(400).json({ error: 'La imagen de firma es demasiado pesada (máximo 2 MB).' });
+      return;
+    }
+    setSetting('professional_signature_data_url', sig);
+    changed.push(sig ? 'firma_profesional=guardada' : 'firma_profesional=eliminada');
+  }
 
   if (changed.length > 0) {
     logActivity({
@@ -123,6 +167,12 @@ router.put('/', (req, res) => {
     settings: readAllSettings(),
     storage: getStorageStats(),
     backups: listLocalBackups(),
+  });
+});
+
+router.get('/signature', (_req, res) => {
+  res.json({
+    professional_signature_data_url: getSetting('professional_signature_data_url', ''),
   });
 });
 

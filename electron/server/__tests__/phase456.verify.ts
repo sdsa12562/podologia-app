@@ -1320,6 +1320,159 @@ async function runPhases456Verification(): Promise<void> {
     assert.ok(reports.inactive_patients.length >= 1);
     console.log('[verify-p456] PASS: Remember-me login, Hoja de Recomendaciones PDF, Wi-Fi QR Bridge & Clinic Reports verified.');
 
+    // 5. Verify all 8 production upgrades:
+    // (a) Auto-backup to custom folder + saved professional signature
+    const customBackupDir = path.join(tempDir, 'synced-cloud-backup');
+    const updSettingsRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({
+        auto_backup_dir: customBackupDir,
+        professional_signature_data_url: pngDataUrl,
+      }),
+    });
+    assert.strictEqual(updSettingsRes.status, 200);
+    const updSettingsData = (await updSettingsRes.json()) as {
+      settings: { auto_backup_dir: string; professional_signature_data_url: string };
+    };
+    assert.strictEqual(updSettingsData.settings.auto_backup_dir, customBackupDir);
+    assert.strictEqual(updSettingsData.settings.professional_signature_data_url, pngDataUrl);
+
+    const sigGetRes = await fetch(`${baseUrl}/api/settings/signature`, { headers: asisHeaders });
+    assert.strictEqual(sigGetRes.status, 200);
+    const sigGetData = (await sigGetRes.json()) as { professional_signature_data_url: string };
+    assert.strictEqual(sigGetData.professional_signature_data_url, pngDataUrl);
+
+    // (b) Corte de caja PDF & CSV + Reportes PDF & CSV exports
+    const cashPdfRes = await fetch(`${baseUrl}/api/billing/cash-register/pdf?from=${today}&to=${today}`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(cashPdfRes.status, 200);
+    const cashPdfBuf = Buffer.from(await cashPdfRes.arrayBuffer());
+    assert.strictEqual(cashPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    const cashCsvRes = await fetch(`${baseUrl}/api/billing/cash-register/csv?from=${today}&to=${today}`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(cashCsvRes.status, 200);
+    const cashCsvText = await cashCsvRes.text();
+    assert.ok(cashCsvText.includes('CORTE DE CAJA'), 'Cash register CSV must contain header');
+
+    const repPdfRes = await fetch(`${baseUrl}/api/reports/overview/pdf?months=6`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(repPdfRes.status, 200);
+    const repPdfBuf = Buffer.from(await repPdfRes.arrayBuffer());
+    assert.strictEqual(repPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    const repCsvRes = await fetch(`${baseUrl}/api/reports/overview/csv?months=6`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(repCsvRes.status, 200);
+    const repCsvText = await repCsvRes.text();
+    assert.ok(repCsvText.includes('REPORTE CLINICO'), 'Reports CSV must contain header');
+
+    // (c) Full Clinical Chart PDF ("Expediente completo")
+    const fullChartRes = await fetch(`${baseUrl}/api/patients/${patient.id}/full-chart-pdf`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(fullChartRes.status, 200);
+    const fullChartBuf = Buffer.from(await fullChartRes.arrayBuffer());
+    assert.strictEqual(fullChartBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    // (d) Duplicate patient detection on Nuevo paciente (name + phone match)
+    const dupRes = await fetch(
+      `${baseUrl}/api/patients/check-duplicate?apellidos=${encodeURIComponent('castillo morales')}&nombres=${encodeURIComponent('patricia')}&telefono=${encodeURIComponent('5577778888')}`,
+      { headers: podHeaders }
+    );
+    assert.strictEqual(dupRes.status, 200);
+    const dupData = (await dupRes.json()) as { duplicates: { id: number; matchReason: string }[] };
+    assert.ok(dupData.duplicates.length >= 1, 'Duplicate detector must catch matching existing patient');
+    assert.strictEqual(dupData.duplicates[0].matchReason, 'ambos');
+
+    // (e) Admin-only voidable ticket (asistente blocked 403, podologa voids & restores stock + excludes from cash register)
+    const asisVoidRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({ motivo: 'Prueba asistente' }),
+    });
+    assert.strictEqual(asisVoidRes.status, 403, 'Asistente must not be allowed to void tickets');
+
+    const podVoidRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ motivo: 'Error de captura en prueba' }),
+    });
+    assert.strictEqual(podVoidRes.status, 200);
+    const voidedData = (await podVoidRes.json()) as {
+      ticket: { estado: string; cancelado_motivo: string };
+    };
+    assert.strictEqual(voidedData.ticket.estado, 'cancelado');
+    assert.strictEqual(voidedData.ticket.cancelado_motivo, 'Error de captura en prueba');
+
+    // Verify product stock restored (198 + 2 = 200)
+    const invAfterVoidRes = await fetch(`${baseUrl}/api/inventory?tipo=producto_venta`, {
+      headers: podHeaders,
+    });
+    const invAfterVoid = (await invAfterVoidRes.json()) as {
+      items: { id: number; stock_actual: number }[];
+    };
+    const creamAfterVoid = invAfterVoid.items.find((i) => i.id === cream.id)!;
+    assert.strictEqual(creamAfterVoid.stock_actual, 200, 'Voiding ticket must restore product stock');
+
+    // (f) Password change & Staff management (create assistant, disable, change password)
+    const createStaffRes = await fetch(`${baseUrl}/api/auth/staff`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        username: 'recepcion2',
+        nombre_completo: 'Laura Recepción',
+        role: 'asistente',
+        password: 'claveInicial123',
+      }),
+    });
+    assert.strictEqual(createStaffRes.status, 201);
+    const { user: newStaff } = (await createStaffRes.json()) as { user: { id: number; username: string } };
+
+    const staffLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'recepcion2', password: 'claveInicial123' }),
+    });
+    assert.strictEqual(staffLoginRes.status, 200);
+    const { token: staffToken } = (await staffLoginRes.json()) as { token: string };
+
+    const chgPwRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+      body: JSON.stringify({
+        current_password: 'claveInicial123',
+        new_password: 'nuevaClave456',
+      }),
+    });
+    assert.strictEqual(chgPwRes.status, 200);
+
+    const disableStaffRes = await fetch(`${baseUrl}/api/auth/staff/${newStaff.id}`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ activo: false }),
+    });
+    assert.strictEqual(disableStaffRes.status, 200);
+
+    const disabledLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'recepcion2', password: 'nuevaClave456' }),
+    });
+    assert.strictEqual(disabledLoginRes.status, 401, 'Disabled staff account must be rejected at login');
+
+    // (g) Verify offline Spanish OCR traineddata & worker bundled locally
+    assert.ok(
+      fs.existsSync(path.resolve(__dirname, '..', '..', '..', 'public', 'ocr', 'spa.traineddata.gz')),
+      'Offline Spanish OCR spa.traineddata.gz must be bundled in public/ocr'
+    );
+    console.log('[verify-p456] PASS: Custom auto-backup dir, PDF/CSV exports, Full Chart PDF, duplicate detection, voidable tickets, saved signature, offline OCR & staff/password management verified.');
+
     console.log('[verify-p456] ALL PHASES 4, 5 & 6 CHECKS PASSED SUCCESSFULLY.');
   } finally {
     closeMobileBridgeServer();

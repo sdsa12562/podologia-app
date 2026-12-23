@@ -112,7 +112,27 @@ export function CartaConsentimientoPage({
   const [patientSigConfirmed, setPatientSigConfirmed] = useState(false);
   const [profSigUrl, setProfSigUrl] = useState<string | null>(null);
   const [profSigConfirmed, setProfSigConfirmed] = useState(false);
+  const [savedProfSigUrl, setSavedProfSigUrl] = useState<string | null>(null);
+  const [useManualProfSig, setUseManualProfSig] = useState(false);
   const [sigResetKey, setSigResetKey] = useState(0);
+
+  // Auto-load saved professional signature from Settings so Dinorah doesn't have to re-sign every time
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .getProfessionalSignature()
+      .then((sig) => {
+        if (active && sig) {
+          setSavedProfSigUrl(sig);
+          setProfSigUrl(sig);
+          setProfSigConfirmed(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // History & UI state
   const [consentsHistory, setConsentsHistory] = useState<DocumentSearchResult[]>([]);
@@ -823,14 +843,67 @@ export function CartaConsentimientoPage({
                   onChange={setPatientSigUrl}
                 />
 
-                <SignaturePad
-                  title="Firma del profesional"
-                  signerCaption={profesionalNombre || 'Nombre y firma del podólogo'}
-                  showConfirmButton
-                  confirmed={profSigConfirmed}
-                  onConfirmChange={setProfSigConfirmed}
-                  onChange={setProfSigUrl}
-                />
+                {savedProfSigUrl && !useManualProfSig ? (
+                  <div className="flex flex-col justify-between space-y-3 rounded-2xl border border-emerald-400 bg-emerald-50/40 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-extrabold text-slate-800">
+                        Firma del profesional
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">
+                        Firma guardada activa
+                      </span>
+                    </div>
+                    <div className="flex h-40 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-white p-3">
+                      <img
+                        src={savedProfSigUrl}
+                        alt="Firma profesional guardada"
+                        className="max-h-28 object-contain"
+                      />
+                      <span className="mt-1 text-xs font-semibold text-slate-500">
+                        {profesionalNombre || 'Dinorah Salas Blancarte'}
+                      </span>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseManualProfSig(true);
+                          setProfSigUrl(null);
+                          setProfSigConfirmed(false);
+                        }}
+                        className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        Firmar manualmente esta vez
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <SignaturePad
+                      title="Firma del profesional"
+                      signerCaption={profesionalNombre || 'Nombre y firma del podólogo'}
+                      showConfirmButton
+                      confirmed={profSigConfirmed}
+                      onConfirmChange={setProfSigConfirmed}
+                      onChange={setProfSigUrl}
+                    />
+                    {savedProfSigUrl && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseManualProfSig(false);
+                            setProfSigUrl(savedProfSigUrl);
+                            setProfSigConfirmed(true);
+                          }}
+                          className="text-xs font-bold text-emerald-700 hover:underline"
+                        >
+                          Usar firma profesional guardada
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end pt-2">

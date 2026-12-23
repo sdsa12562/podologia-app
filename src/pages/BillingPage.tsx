@@ -1,12 +1,15 @@
 import {
   Award,
   Banknote,
+  Ban,
   Calculator,
   CheckCircle2,
   CreditCard,
   Download,
   Edit3,
   Eye,
+  FileSpreadsheet,
+  FileText,
   MessageCircle,
   Minus,
   Plus,
@@ -295,6 +298,10 @@ export function BillingPage({
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loadingCash, setLoadingCash] = useState(false);
+  const [exportingCash, setExportingCash] = useState<'pdf' | 'csv' | null>(null);
+  const [voidingTicket, setVoidingTicket] = useState<Ticket | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [submittingVoid, setSubmittingVoid] = useState(false);
 
   // New expense form
   const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
@@ -716,6 +723,58 @@ export function BillingPage({
       await loadCashData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar el gasto.');
+    }
+  }
+
+  async function handleExportCash(kind: 'pdf' | 'csv') {
+    setError(null);
+    setExportingCash(kind);
+    try {
+      const blob =
+        kind === 'pdf'
+          ? await apiClient.fetchCashRegisterPdfBlob(fromDate, toDate)
+          : await apiClient.fetchCashRegisterCsvBlob(fromDate, toDate);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Corte-de-Caja-${fromDate}_a_${toDate}.${kind}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setNotice(
+        kind === 'pdf'
+          ? `Corte de caja PDF descargado (${fromDate} a ${toDate}).`
+          : `Corte de caja Excel (CSV) descargado (${fromDate} a ${toDate}).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo exportar el corte de caja.');
+    } finally {
+      setExportingCash(null);
+    }
+  }
+
+  async function handleConfirmVoidTicket(event: React.FormEvent) {
+    event.preventDefault();
+    if (!voidingTicket) return;
+    if (voidReason.trim().length < 3) {
+      setError('Escribe un motivo de cancelación (mínimo 3 caracteres).');
+      return;
+    }
+    setSubmittingVoid(true);
+    setError(null);
+    try {
+      await apiClient.voidTicket(voidingTicket.id, voidReason.trim());
+      setNotice(
+        `Comprobante ${voidingTicket.folio} anulado correctamente (stock, saldo y bitácora actualizados).`
+      );
+      setVoidingTicket(null);
+      setVoidReason('');
+      await Promise.all([loadCashData(), loadCatalogs()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo anular el comprobante.');
+    } finally {
+      setSubmittingVoid(false);
     }
   }
 
@@ -1597,6 +1656,24 @@ export function BillingPage({
                 onChange={(e) => setToDate(e.target.value)}
                 className="min-h-[38px] rounded-xl border border-slate-300 px-3 text-xs font-bold"
               />
+              <button
+                type="button"
+                disabled={exportingCash !== null}
+                onClick={() => void handleExportCash('pdf')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>{exportingCash === 'pdf' ? 'Generando...' : 'Exportar PDF'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingCash !== null}
+                onClick={() => void handleExportCash('csv')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>{exportingCash === 'csv' ? 'Exportando...' : 'Exportar Excel (CSV)'}</span>
+              </button>
             </div>
           </div>
 
@@ -1806,32 +1883,71 @@ export function BillingPage({
                     <p className="text-xs text-slate-500">Sin cobros registrados en este rango.</p>
                   ) : (
                     <div className="max-h-[420px] space-y-2 overflow-y-auto">
-                      {tickets.map((tk) => (
-                        <div
-                          key={tk.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-extrabold text-slate-900">
-                              {tk.folio} — {tk.patient_apellidos}, {tk.patient_nombres}
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {tk.fecha} • {tk.metodo_pago} • Pagado: {formatMxn(tk.monto_pagado)}
-                              {tk.saldo_generado > 0
-                                ? ` • Saldo: ${formatMxn(tk.saldo_generado)}`
-                                : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setViewingTicket(tk)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800"
+                      {tickets.map((tk) => {
+                        const isVoid = tk.estado === 'cancelado';
+                        return (
+                          <div
+                            key={tk.id}
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs ${
+                              isVoid
+                                ? 'border border-red-200 bg-red-50/70'
+                                : 'bg-slate-50'
+                            }`}
                           >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>PDF</span>
-                          </button>
-                        </div>
-                      ))}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p
+                                  className={`font-extrabold ${
+                                    isVoid ? 'text-red-900 line-through' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {tk.folio} — {tk.patient_apellidos}, {tk.patient_nombres}
+                                </p>
+                                {isVoid && (
+                                  <span className="rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                                    Cancelado
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {tk.fecha} • {tk.metodo_pago} • Pagado: {formatMxn(tk.monto_pagado)}
+                                {tk.saldo_generado > 0
+                                  ? ` • Saldo: ${formatMxn(tk.saldo_generado)}`
+                                  : ''}
+                              </p>
+                              {isVoid && tk.cancelado_motivo && (
+                                <p className="mt-0.5 text-[11px] font-semibold text-red-700">
+                                  Motivo: {tk.cancelado_motivo}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setViewingTicket(tk)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>PDF</span>
+                              </button>
+                              {isAdmin && !isVoid && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVoidingTicket(tk);
+                                    setVoidReason('');
+                                  }}
+                                  title="Anular / cancelar comprobante (solo Admin)"
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 text-xs font-bold text-red-700 hover:bg-red-50"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  <span>Anular</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
@@ -2164,6 +2280,67 @@ export function BillingPage({
                   className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
                 >
                   {savingAbono ? 'Guardando...' : 'Guardar abono'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Void Ticket Modal (Admin-only) */}
+      {voidingTicket && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center gap-2.5 text-red-700">
+              <Ban className="h-6 w-6 shrink-0" />
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Anular comprobante {voidingTicket.folio}
+              </h3>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              Paciente:{' '}
+              <strong>
+                {voidingTicket.patient_apellidos}, {voidingTicket.patient_nombres}
+              </strong>{' '}
+              • Total: <strong>{formatMxn(voidingTicket.total)}</strong>. Al anular, se excluirá del
+              corte de caja, se devolverá el stock de productos vendidos, se ajustará el saldo y se
+              registrará en la Bitácora.
+            </p>
+            <form onSubmit={(e) => void handleConfirmVoidTicket(e)} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Motivo de cancelación (obligatorio)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={3}
+                  autoFocus
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder="Ej. Error de captura en el precio o servicio duplicado"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={submittingVoid}
+                  onClick={() => setVoidingTicket(null)}
+                  className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingVoid}
+                  className="min-h-[42px] rounded-xl bg-red-600 px-5 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {submittingVoid ? 'Anulando...' : 'Sí, anular comprobante'}
                 </button>
               </div>
             </form>

@@ -262,23 +262,49 @@ export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promis
     const retentionRaw = Number(getSetting('auto_backup_retention', '7'));
     const retention = Number.isFinite(retentionRaw) && retentionRaw >= 1 ? Math.min(90, Math.round(retentionRaw)) : 7;
 
-    const filename = `auto-respaldo-${date}.zip`;
-    const created = await createBackupZip({ dataDir, targetDir: getBackupsDir(dataDir), filename });
-    setSetting('last_auto_backup_date', date);
-
-    // Prune older auto backups beyond retention limit
-    const autoBackups = listLocalBackups(dataDir).filter((b) => b.isAuto);
-    if (autoBackups.length > retention) {
-      for (const old of autoBackups.slice(retention)) {
-        try {
-          fs.unlinkSync(old.fullPath);
-        } catch {
-          // ignore
-        }
+    const customDir = getSetting('auto_backup_dir', '').trim();
+    let targetDir = getBackupsDir(dataDir);
+    if (customDir) {
+      try {
+        fs.mkdirSync(customDir, { recursive: true });
+        targetDir = customDir;
+      } catch (dirErr) {
+        console.warn(
+          `[backup] Custom auto_backup_dir "${customDir}" unavailable; falling back to local backups/:`,
+          dirErr
+        );
       }
     }
 
-    console.log(`[backup] Automatic daily backup created: ${created.filename}`);
+    const filename = `auto-respaldo-${date}.zip`;
+    const created = await createBackupZip({ dataDir, targetDir, filename });
+    setSetting('last_auto_backup_date', date);
+
+    // Prune older auto backups beyond retention limit inside targetDir
+    try {
+      const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+      const autoFiles = entries
+        .filter((e) => e.isFile() && e.name.startsWith('auto-respaldo-') && e.name.toLowerCase().endsWith('.zip'))
+        .map((e) => {
+          const full = path.join(targetDir, e.name);
+          const st = fs.statSync(full);
+          return { fullPath: full, mtimeMs: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      if (autoFiles.length > retention) {
+        for (const old of autoFiles.slice(retention)) {
+          try {
+            fs.unlinkSync(old.fullPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore prune issues
+    }
+
+    console.log(`[backup] Automatic daily backup created: ${created.fullPath}`);
     return created;
   } catch (err) {
     console.warn('[backup] Automatic daily backup warning:', err);

@@ -1,6 +1,8 @@
 import {
   Activity,
   BarChart3,
+  FileSpreadsheet,
+  FileText,
   FolderOpen,
   MessageCircle,
   RefreshCw,
@@ -47,6 +49,7 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
   const [months, setMonths] = useState<ReportPeriod>(6);
   const [data, setData] = useState<ClinicReportsOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState<'pdf' | 'csv' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadReports = useCallback(async () => {
@@ -69,6 +72,30 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
   function handleWhatsAppRecontact(patient: ClinicReportsOverview['inactive_patients'][number]) {
     const msg = `Hola ${patient.nombres}, te saludamos de Cuidando Tus Pies (Podología Clínica). Hace tiempo que no nos visitas y queremos invitarte a agendar tu próxima valoración o mantenimiento podológico. ¿Qué día y horario te gustaría que te apartemos?`;
     openWhatsAppChat(patient.telefono, msg);
+  }
+
+  async function handleExport(kind: 'pdf' | 'csv') {
+    setError(null);
+    setExporting(kind);
+    try {
+      const blob =
+        kind === 'pdf'
+          ? await apiClient.fetchClinicReportsPdfBlob(months)
+          : await apiClient.fetchClinicReportsCsvBlob(months);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const suffix = months === 'all' ? 'historial' : `${months}m`;
+      a.download = `Reporte-Clinica-${suffix}.${kind}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo exportar el reporte.');
+    } finally {
+      setExporting(null);
+    }
   }
 
   const maxMonthlyCount = Math.max(
@@ -127,6 +154,26 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             <span>Actualizar</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => void handleExport('pdf')}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <FileText className="h-4 w-4" />
+            <span>{exporting === 'pdf' ? 'Generando...' : 'Exportar PDF'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => void handleExport('csv')}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>{exporting === 'csv' ? 'Exportando...' : 'Excel (CSV)'}</span>
           </button>
         </div>
       </header>

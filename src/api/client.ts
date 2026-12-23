@@ -15,6 +15,7 @@ import type {
   DebtPayment,
   DocumentSearchResult,
   DocumentType,
+  DuplicatePatientMatch,
   Expense,
   InventoryItem,
   InventoryItemPayload,
@@ -681,6 +682,61 @@ export const apiClient = {
     );
   },
 
+  async fetchCashRegisterPdfBlob(from: string, to: string): Promise<Blob> {
+    return fetchAuthenticatedBlob(
+      `/api/billing/cash-register/pdf?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    );
+  },
+
+  async fetchCashRegisterCsvBlob(from: string, to: string): Promise<Blob> {
+    return fetchAuthenticatedBlob(
+      `/api/billing/cash-register/csv?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    );
+  },
+
+  async voidTicket(ticketId: number, motivo: string): Promise<{ ticket: Ticket; patient: Patient }> {
+    return request<{ ticket: Ticket; patient: Patient }>(
+      `/api/billing/tickets/${ticketId}/void`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ motivo }),
+      }
+    );
+  },
+
+  async fetchClinicReportsPdfBlob(months: number | 'all' = 6): Promise<Blob> {
+    return fetchAuthenticatedBlob(
+      `/api/reports/overview/pdf?months=${encodeURIComponent(String(months))}`
+    );
+  },
+
+  async fetchClinicReportsCsvBlob(months: number | 'all' = 6): Promise<Blob> {
+    return fetchAuthenticatedBlob(
+      `/api/reports/overview/csv?months=${encodeURIComponent(String(months))}`
+    );
+  },
+
+  async checkDuplicatePatients(params: {
+    apellidos: string;
+    nombres: string;
+    telefono?: string;
+    excludeId?: number;
+  }): Promise<DuplicatePatientMatch[]> {
+    const sp = new URLSearchParams();
+    if (params.apellidos.trim()) sp.set('apellidos', params.apellidos.trim());
+    if (params.nombres.trim()) sp.set('nombres', params.nombres.trim());
+    if (params.telefono?.trim()) sp.set('telefono', params.telefono.trim());
+    if (params.excludeId) sp.set('exclude_id', String(params.excludeId));
+    const data = await request<{ duplicates: DuplicatePatientMatch[] }>(
+      `/api/patients/check-duplicate?${sp.toString()}`
+    );
+    return data.duplicates;
+  },
+
+  async fetchFullChartPdfBlob(patientId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/patients/${patientId}/full-chart-pdf`);
+  },
+
   // --- Phase 6: OCR Scanner & Global Document Search ---
   async uploadPatientDocument(
     patientId: number,
@@ -813,6 +869,51 @@ export const apiClient = {
 
   async fetchRawDatabaseBlob(): Promise<Blob> {
     return fetchAuthenticatedBlob('/api/settings/database/download');
+  },
+
+  async getProfessionalSignature(): Promise<string> {
+    const data = await request<{ professional_signature_data_url: string }>('/api/settings/signature');
+    return data.professional_signature_data_url || '';
+  },
+
+  // --- Password & Staff Management ---
+  async changePassword(payload: {
+    current_password: string;
+    new_password: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    return request<{ ok: boolean; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async listStaff(): Promise<User[]> {
+    const data = await request<{ users: User[] }>('/api/auth/staff');
+    return data.users;
+  },
+
+  async createStaff(payload: {
+    username: string;
+    nombre_completo: string;
+    role: 'podologa' | 'asistente';
+    password: string;
+  }): Promise<User> {
+    const data = await request<{ user: User }>('/api/auth/staff', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.user;
+  },
+
+  async updateStaff(
+    id: number,
+    payload: { nombre_completo?: string; activo?: boolean; new_password?: string }
+  ): Promise<User> {
+    const data = await request<{ user: User }>(`/api/auth/staff/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.user;
   },
 
   async restoreBackup(payload: {

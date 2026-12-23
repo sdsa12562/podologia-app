@@ -439,6 +439,10 @@ export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPagePro
       {showNewModal && (
         <PatientForm
           currentUserRole={currentUserRole}
+          onOpenExistingPatient={(existingId) => {
+            setShowNewModal(false);
+            onOpenPatient(existingId);
+          }}
           onSubmit={handleCreatePatient}
           onCancel={() => setShowNewModal(false)}
         />

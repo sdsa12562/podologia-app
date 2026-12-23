@@ -276,12 +276,17 @@ export interface TicketRecord {
   desglose_pago_json: string | null;
   pdf_path: string | null;
   created_by: number | null;
+  estado?: 'activo' | 'cancelado';
+  cancelado_motivo?: string | null;
+  cancelado_at?: string | null;
+  cancelado_by?: number | null;
 }
 
 export interface TicketWithDetails extends TicketRecord {
   patient_apellidos: string;
   patient_nombres: string;
   created_by_name: string | null;
+  cancelado_by_name?: string | null;
   desglose_pago: PaymentBreakdown;
   items: TicketItemRecord[];
 }

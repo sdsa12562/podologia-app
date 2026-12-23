@@ -462,6 +462,11 @@ export interface Ticket {
   desglose_pago: PaymentBreakdown;
   pdf_path: string | null;
   created_by: number | null;
+  estado?: 'activo' | 'cancelado';
+  cancelado_motivo?: string | null;
+  cancelado_at?: string | null;
+  cancelado_by?: number | null;
+  cancelado_by_name?: string | null;
   patient_apellidos: string;
   patient_nombres: string;
   created_by_name: string | null;
@@ -614,8 +619,19 @@ export interface AppSettings {
   custom_footer: string;
   auto_backup_enabled: boolean;
   auto_backup_retention: number;
+  auto_backup_dir?: string;
   last_auto_backup_date: string;
   next_auto_backup_date?: string;
+  professional_signature_data_url?: string;
+}
+
+export interface DuplicatePatientMatch {
+  id: number;
+  apellidos: string;
+  nombres: string;
+  telefono: string | null;
+  fecha_registro: string;
+  matchReason: 'nombre' | 'telefono' | 'ambos';
 }
 
 export interface StorageStats {

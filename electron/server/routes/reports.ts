@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../auth';
 import { getDb } from '../db';
+import { generateClinicReportPdfBuffer } from '../pdf/clinicReportPdf';
 import type { PatientRecord } from '../types';
 
 const router = Router();
@@ -42,21 +43,22 @@ function daysBetweenIso(fromIso: string | null, toIso: string): number | null {
   return Math.max(0, Math.round((b - a) / (1000 * 60 * 60 * 24)));
 }
 
-/**
- * GET /api/reports/overview?months=1|2|3|4|5|6|9|12|all
- * Clinic analytics: monthly new patients, most requested treatments,
- * and inactive patients (>3 months without consultation) to re-contact.
- */
-router.get('/overview', (req, res) => {
-  const rawMonthsParam = String(req.query.months ?? '6').trim().toLowerCase();
-  const isAllTime = rawMonthsParam === 'all';
-  const parsedMonths = Number(rawMonthsParam);
-  const months: number | 'all' = isAllTime
-    ? 'all'
-    : Number.isFinite(parsedMonths)
-      ? Math.max(1, Math.min(36, Math.round(parsedMonths)))
-      : 6;
+function csvCell(val: unknown): string {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
 
+function parseMonthsQuery(raw: unknown): number | 'all' {
+  const rawMonthsParam = String(raw ?? '6').trim().toLowerCase();
+  if (rawMonthsParam === 'all') return 'all';
+  const parsed = Number(rawMonthsParam);
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(36, Math.round(parsed))) : 6;
+}
+
+function buildReportsOverview(months: number | 'all') {
   const db = getDb();
   const now = new Date();
   const todayIso = formatLocalIso(now);
@@ -258,13 +260,17 @@ router.get('/overview', (req, res) => {
           `SELECT ti.descripcion, SUM(ti.cantidad) AS total_qty
            FROM ticket_items ti
            INNER JOIN tickets t ON t.id = ti.ticket_id
-           WHERE ti.item_tipo = 'servicio' AND t.fecha >= ?
+           WHERE ti.item_tipo = 'servicio' AND (t.estado IS NULL OR t.estado != 'cancelado') AND t.fecha >= ?
            GROUP BY ti.descripcion`
         )
         .all(periodStartIso) as { descripcion: string; total_qty: number }[])
     : (db
         .prepare(
-          "SELECT descripcion, SUM(cantidad) AS total_qty FROM ticket_items WHERE item_tipo = 'servicio' GROUP BY descripcion"
+          `SELECT ti.descripcion, SUM(ti.cantidad) AS total_qty
+           FROM ticket_items ti
+           INNER JOIN tickets t ON t.id = ti.ticket_id
+           WHERE ti.item_tipo = 'servicio' AND (t.estado IS NULL OR t.estado != 'cancelado')
+           GROUP BY ti.descripcion`
         )
         .all() as { descripcion: string; total_qty: number }[]);
 
@@ -283,21 +289,115 @@ router.get('/overview', (req, res) => {
         totalTreatmentEntries > 0 ? Math.round((count / totalTreatmentEntries) * 100) : 0,
     }));
 
-  res.json({
-    months,
-    kpis: {
-      total_patients: patientRows.length,
-      active_patients: activeCount,
-      inactive_patients: inactiveCount,
-      vip_patients: vipCount,
-      new_patients_this_month: newThisMonth,
-      visits_this_month: visitsMonthRow.count,
-      visits_total: visitsTotalRow.count,
+  return {
+    todayIso,
+    overview: {
+      months,
+      kpis: {
+        total_patients: patientRows.length,
+        active_patients: activeCount,
+        inactive_patients: inactiveCount,
+        vip_patients: vipCount,
+        new_patients_this_month: newThisMonth,
+        visits_this_month: visitsMonthRow.count,
+        visits_total: visitsTotalRow.count,
+      },
+      monthly_new_patients: monthBuckets,
+      top_treatments: topTreatments,
+      inactive_patients: inactivePatients.slice(0, 100),
     },
-    monthly_new_patients: monthBuckets,
-    top_treatments: topTreatments,
-    inactive_patients: inactivePatients.slice(0, 100),
-  });
+  };
+}
+
+/**
+ * GET /api/reports/overview?months=1|2|3|4|5|6|9|12|all
+ */
+router.get('/overview', (req, res) => {
+  const months = parseMonthsQuery(req.query.months);
+  const { overview } = buildReportsOverview(months);
+  res.json(overview);
+});
+
+router.get('/overview/pdf', async (req, res, next) => {
+  try {
+    const months = parseMonthsQuery(req.query.months);
+    const { todayIso, overview } = buildReportsOverview(months);
+    const periodLabel =
+      months === 'all'
+        ? 'Todo el historial'
+        : months === 1
+          ? 'Ultimo mes'
+          : `Ultimos ${months} meses`;
+    const pdfBuf = await generateClinicReportPdfBuffer({
+      periodLabel,
+      generatedDate: todayIso,
+      generatedBy: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+      kpis: overview.kpis,
+      monthly_new_patients: overview.monthly_new_patients,
+      top_treatments: overview.top_treatments,
+      inactive_patients: overview.inactive_patients,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Reporte-Clinica-${todayIso}.pdf"`
+    );
+    res.send(pdfBuf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/overview/csv', (req, res) => {
+  const months = parseMonthsQuery(req.query.months);
+  const { todayIso, overview } = buildReportsOverview(months);
+  const lines: string[] = [];
+  lines.push(['REPORTE CLINICO - CUIDANDO TUS PIES', `Fecha: ${todayIso}`].map(csvCell).join(','));
+  lines.push('');
+  lines.push(['INDICADOR', 'VALOR'].join(','));
+  lines.push(['Total pacientes', overview.kpis.total_patients].join(','));
+  lines.push(['Activos (<= 3 meses)', overview.kpis.active_patients].join(','));
+  lines.push(['Inactivos (> 3 meses)', overview.kpis.inactive_patients].join(','));
+  lines.push(['Pacientes VIP', overview.kpis.vip_patients].join(','));
+  lines.push(['Nuevos este mes', overview.kpis.new_patients_this_month].join(','));
+  lines.push(['Consultas este mes', overview.kpis.visits_this_month].join(','));
+  lines.push(['Consultas totales', overview.kpis.visits_total].join(','));
+  lines.push('');
+  lines.push(['PACIENTES NUEVOS POR MES', 'Mes', 'Registros'].join(','));
+  for (const b of overview.monthly_new_patients) {
+    lines.push(['Mes', b.label, b.count].map(csvCell).join(','));
+  }
+  lines.push('');
+  lines.push(['TRATAMIENTOS MAS SOLICITADOS', 'Tratamiento', 'Cantidad', 'Porcentaje'].join(','));
+  for (const t of overview.top_treatments) {
+    lines.push(['Tratamiento', t.name, t.count, `${t.sharePct}%`].map(csvCell).join(','));
+  }
+  lines.push('');
+  lines.push(
+    ['PACIENTES INACTIVOS (>3 MESES)', 'Paciente', 'Telefono', 'Ultima consulta', 'Dias inactivo']
+      .map(csvCell)
+      .join(',')
+  );
+  for (const p of overview.inactive_patients) {
+    lines.push(
+      [
+        'Inactivo',
+        `${p.apellidos}, ${p.nombres}`,
+        p.telefono || '',
+        p.last_visit_date || 'Sin consultas',
+        p.days_since_last_visit ?? '',
+      ]
+        .map(csvCell)
+        .join(',')
+    );
+  }
+  const csv = `\uFEFF${lines.join('\r\n')}`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="Reporte-Clinica-${todayIso}.csv"`
+  );
+  res.send(csv);
 });
 
 export default router;

@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getUploadsDir, normalizeSpanish } from '../db';
+import { getDb, getSetting, getUploadsDir, normalizeSpanish } from '../db';
 import { generateConsentPdf } from '../pdf/consentPdf';
 import type {
   DocumentRecord,
@@ -456,12 +456,15 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     }
 
     let professionalSignaturePngBuffer: Buffer | null = null;
-    if (typeof body.professionalSignatureDataUrl === 'string' && body.professionalSignatureDataUrl.trim()) {
-      const profMatch = body.professionalSignatureDataUrl
-        .trim()
-        .match(/^data:image\/png;base64,([A-Za-z0-9+/=\r\n]+)$/);
+    const rawProfSig =
+      typeof body.professionalSignatureDataUrl === 'string' &&
+      body.professionalSignatureDataUrl.trim()
+        ? body.professionalSignatureDataUrl.trim()
+        : getSetting('professional_signature_data_url', '').trim();
+    if (rawProfSig) {
+      const profMatch = rawProfSig.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/);
       if (profMatch) {
-        const buf = Buffer.from(profMatch[1], 'base64');
+        const buf = Buffer.from(profMatch[2], 'base64');
         if (buf.length >= 100 && buf.length <= MAX_SIGNATURE_BYTES) {
           professionalSignaturePngBuffer = buf;
         }

@@ -5,6 +5,7 @@ import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
+import { generateCashRegisterPdfBuffer } from '../pdf/cashRegisterPdf';
 import { generateTicketPdf } from '../pdf/ticketPdf';
 import type {
   DebtPaymentRecord,
@@ -131,6 +132,7 @@ function hydrateTicket(
     patient_apellidos: string;
     patient_nombres: string;
     created_by_name?: string | null;
+    cancelado_by_name?: string | null;
   }
 ): TicketWithDetails {
   const db = getDb();
@@ -140,10 +142,20 @@ function hydrateTicket(
 
   return {
     ...row,
+    estado: row.estado === 'cancelado' ? 'cancelado' : 'activo',
     created_by_name: row.created_by_name ?? null,
+    cancelado_by_name: row.cancelado_by_name ?? null,
     desglose_pago: parseBreakdown(row.desglose_pago_json, row.metodo_pago, row.monto_pagado),
     items,
   };
+}
+
+function csvCell(val: unknown): string {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }
 
 // ============================================================================
@@ -305,10 +317,12 @@ router.get('/tickets', (req, res) => {
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const rows = db
     .prepare(
-      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+              u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
        FROM tickets t
        INNER JOIN patients p ON p.id = t.patient_id
        LEFT JOIN users u ON u.id = t.created_by
+       LEFT JOIN users cu ON cu.id = t.cancelado_by
        ${whereSql}
        ORDER BY t.fecha DESC, t.id DESC
        LIMIT 150`
@@ -317,6 +331,7 @@ router.get('/tickets', (req, res) => {
     patient_apellidos: string;
     patient_nombres: string;
     created_by_name?: string | null;
+    cancelado_by_name?: string | null;
   })[];
 
   res.json({ tickets: rows.map(hydrateTicket) });
@@ -724,6 +739,146 @@ router.post('/tickets', async (req, res, next) => {
   }
 });
 
+/**
+ * Admin-only: void/cancel an emitted ticket with a mandatory reason logged to Bitácora.
+ * Automatically restores deducted product stock, reverses pending balance, and adjusts loyalty.
+ */
+router.post('/tickets/:ticketId/void', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede cancelar o anular un cobro emitido.',
+    });
+    return;
+  }
+
+  const ticketId = Number(req.params.ticketId);
+  if (!Number.isInteger(ticketId) || ticketId <= 0) {
+    res.status(400).json({ error: 'Identificador de comprobante inválido.' });
+    return;
+  }
+
+  const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim() : '';
+  if (motivo.length < 3) {
+    res.status(400).json({
+      error: 'Escribe el motivo de cancelación (mínimo 3 caracteres) para registrarlo en la Bitácora.',
+    });
+    return;
+  }
+
+  const db = getDb();
+  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId) as
+    | TicketRecord
+    | undefined;
+  if (!ticket) {
+    res.status(404).json({ error: 'Comprobante no encontrado.' });
+    return;
+  }
+  if (ticket.estado === 'cancelado') {
+    res.status(400).json({ error: 'Este comprobante ya fue cancelado anteriormente.' });
+    return;
+  }
+
+  const items = db
+    .prepare('SELECT * FROM ticket_items WHERE ticket_id = ?')
+    .all(ticketId) as TicketItemRecord[];
+  const hasServiceItem = items.some((i) => i.item_tipo === 'servicio');
+
+  const voidTx = db.transaction(() => {
+    db.prepare(
+      `UPDATE tickets
+       SET estado = 'cancelado',
+           cancelado_motivo = ?,
+           cancelado_at = datetime('now', 'localtime'),
+           cancelado_by = ?
+       WHERE id = ?`
+    ).run(motivo, req.user?.id ?? null, ticketId);
+
+    // Restore product stock that was deducted when this ticket was emitted
+    for (const item of items) {
+      if (item.item_tipo === 'producto' && item.reference_id !== null) {
+        const inv = db
+          .prepare('SELECT id, stock_actual FROM inventory_items WHERE id = ?')
+          .get(item.reference_id) as { id: number; stock_actual: number } | undefined;
+        if (inv) {
+          const nextStock = inv.stock_actual + item.cantidad;
+          db.prepare('UPDATE inventory_items SET stock_actual = ? WHERE id = ?').run(
+            nextStock,
+            inv.id
+          );
+          db.prepare(
+            `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by)
+             VALUES (?, 'entrada', ?, ?, ?, ?)`
+          ).run(
+            inv.id,
+            item.cantidad,
+            nextStock,
+            `Devolución por cancelación de comprobante ${ticket.folio}: ${motivo}`,
+            req.user?.id ?? null
+          );
+        }
+      }
+    }
+
+    // Reverse generated pending debt and loyalty counter on the patient
+    const pat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as
+      | PatientRecord
+      | undefined;
+    if (pat) {
+      const nextSaldo = round2(Math.max(0, (pat.saldo_pendiente || 0) - (ticket.saldo_generado || 0)));
+      let nextLoyalty = pat.contador_lealtad;
+      let nextReward = pat.recompensa_disponible;
+      if (ticket.uso_recompensa_lealtad === 1) {
+        nextLoyalty = 6;
+        nextReward = 1;
+      } else if (hasServiceItem && ticket.total > 0) {
+        nextLoyalty = Math.max(0, pat.contador_lealtad - 1);
+        if (nextLoyalty < 6) {
+          nextReward = 0;
+        }
+      }
+      db.prepare(
+        `UPDATE patients
+         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?
+         WHERE id = ?`
+      ).run(nextSaldo, nextLoyalty, nextReward, pat.id);
+    }
+  });
+
+  voidTx();
+
+  const updatedRow = db
+    .prepare(
+      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+              u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
+       FROM tickets t
+       INNER JOIN patients p ON p.id = t.patient_id
+       LEFT JOIN users u ON u.id = t.created_by
+       LEFT JOIN users cu ON cu.id = t.cancelado_by
+       WHERE t.id = ?`
+    )
+    .get(ticketId) as TicketRecord & {
+    patient_apellidos: string;
+    patient_nombres: string;
+    created_by_name?: string | null;
+    cancelado_by_name?: string | null;
+  };
+  const hydrated = hydrateTicket(updatedRow);
+  const rawPat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as PatientRecord;
+  const updatedPatient = enrichBillingPatient(db, rawPat);
+
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'ticket_void',
+    entityType: 'ticket',
+    entityId: ticketId,
+    summary: `Anuló comprobante ${ticket.folio} (${updatedRow.patient_apellidos}, ${updatedRow.patient_nombres}, $${ticket.total.toFixed(2)}) — Motivo: ${motivo}`,
+    details: { folio: ticket.folio, total: ticket.total, monto_pagado: ticket.monto_pagado, motivo },
+  });
+
+  res.json({ ticket: hydrated, patient: updatedPatient });
+});
+
 router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
   try {
     const ticketId = Number(req.params.ticketId);
@@ -1041,33 +1196,32 @@ router.delete('/expenses/:id', (req, res) => {
 // CASH REGISTER REPORT (CORTE DE CAJA)
 // ============================================================================
 
-router.get('/cash-register', (req, res) => {
+function computeCashRegisterData(from: string, to: string) {
   const db = getDb();
-  const today = getLocalTodayIso();
-  const from =
-    typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
-      ? req.query.from
-      : today;
-  const to =
-    typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
-      ? req.query.to
-      : today;
 
-  const ticketRows = db
+  const allTicketRows = db
     .prepare(
-      `SELECT metodo_pago, monto_pagado, saldo_generado, desglose_pago_json
-       FROM tickets
-       WHERE fecha >= ? AND fecha <= ?`
+      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+              u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
+       FROM tickets t
+       INNER JOIN patients p ON p.id = t.patient_id
+       LEFT JOIN users u ON u.id = t.created_by
+       LEFT JOIN users cu ON cu.id = t.cancelado_by
+       WHERE t.fecha >= ? AND t.fecha <= ?
+       ORDER BY t.fecha DESC, t.id DESC`
     )
-    .all(from, to) as {
-    metodo_pago: PaymentMethod;
-    monto_pagado: number;
-    saldo_generado: number;
-    desglose_pago_json: string | null;
-  }[];
+    .all(from, to) as (TicketRecord & {
+    patient_apellidos: string;
+    patient_nombres: string;
+    created_by_name?: string | null;
+    cancelado_by_name?: string | null;
+  })[];
+
+  const activeTicketRows = allTicketRows.filter((t) => t.estado !== 'cancelado');
+  const voidedCount = allTicketRows.length - activeTicketRows.length;
 
   const ticketTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0, saldo_generado: 0 };
-  for (const t of ticketRows) {
+  for (const t of activeTicketRows) {
     const b = parseBreakdown(t.desglose_pago_json, t.metodo_pago, t.monto_pagado);
     ticketTotals.efectivo = round2(ticketTotals.efectivo + b.efectivo);
     ticketTotals.tarjeta = round2(ticketTotals.tarjeta + b.tarjeta);
@@ -1077,8 +1231,14 @@ router.get('/cash-register', (req, res) => {
   }
 
   const debtRows = db
-    .prepare('SELECT metodo_pago, monto FROM debt_payments WHERE fecha >= ? AND fecha <= ?')
-    .all(from, to) as { metodo_pago: SimplePaymentMethod; monto: number }[];
+    .prepare(
+      `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
+       FROM debt_payments d
+       INNER JOIN patients p ON p.id = d.patient_id
+       WHERE d.fecha >= ? AND d.fecha <= ?
+       ORDER BY d.fecha DESC, d.id DESC`
+    )
+    .all(from, to) as DebtPaymentRecord[];
 
   const debtTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
   for (const d of debtRows) {
@@ -1087,8 +1247,8 @@ router.get('/cash-register', (req, res) => {
   }
 
   const expenseRows = db
-    .prepare('SELECT categoria, metodo_pago, monto FROM expenses WHERE fecha >= ? AND fecha <= ?')
-    .all(from, to) as { categoria: string; metodo_pago: SimplePaymentMethod; monto: number }[];
+    .prepare('SELECT * FROM expenses WHERE fecha >= ? AND fecha <= ? ORDER BY fecha DESC, id DESC')
+    .all(from, to) as ExpenseRecord[];
 
   const expenseTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
   const expByCat = new Map<string, number>();
@@ -1116,10 +1276,11 @@ router.get('/cash-register', (req, res) => {
     .prepare('SELECT SUM(saldo_pendiente) AS total_debt FROM patients WHERE saldo_pendiente > 0')
     .get() as { total_debt: number | null };
 
-  res.json({
+  const summary = {
     from,
     to,
-    tickets_count: ticketRows.length,
+    tickets_count: activeTicketRows.length,
+    voided_tickets_count: voidedCount,
     debt_payments_count: debtRows.length,
     expenses_count: expenseRows.length,
     ingresos_tickets: ticketTotals,
@@ -1131,7 +1292,201 @@ router.get('/cash-register', (req, res) => {
     gastos_por_categoria: Array.from(expByCat.entries())
       .map(([categoria, total]) => ({ categoria, total }))
       .sort((a, b) => b.total - a.total),
-  });
+  };
+
+  return {
+    summary,
+    tickets: allTicketRows.map(hydrateTicket),
+    debtPayments: debtRows,
+    expenses: expenseRows,
+  };
+}
+
+router.get('/cash-register', (req, res) => {
+  const today = getLocalTodayIso();
+  const from =
+    typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
+      ? req.query.from
+      : today;
+  const to =
+    typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
+      ? req.query.to
+      : today;
+
+  const { summary } = computeCashRegisterData(from, to);
+  res.json(summary);
+});
+
+router.get('/cash-register/pdf', async (req, res, next) => {
+  try {
+    const today = getLocalTodayIso();
+    const from =
+      typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
+        ? req.query.from
+        : today;
+    const to =
+      typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
+        ? req.query.to
+        : today;
+
+    const data = computeCashRegisterData(from, to);
+    const pdfBuf = await generateCashRegisterPdfBuffer({
+      from,
+      to,
+      generatedBy: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+      summary: data.summary,
+      tickets: data.tickets,
+      debtPayments: data.debtPayments,
+      expenses: data.expenses,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Corte-de-Caja-${from}_a_${to}.pdf"`
+    );
+    res.send(pdfBuf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/cash-register/csv', (req, res) => {
+  const today = getLocalTodayIso();
+  const from =
+    typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
+      ? req.query.from
+      : today;
+  const to =
+    typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
+      ? req.query.to
+      : today;
+
+  const { summary, tickets, debtPayments, expenses } = computeCashRegisterData(from, to);
+  const lines: string[] = [];
+  lines.push(['CORTE DE CAJA - CUIDANDO TUS PIES', `Periodo: ${from} a ${to}`].map(csvCell).join(','));
+  lines.push('');
+  lines.push(['RESUMEN', 'Efectivo', 'Tarjeta', 'Transferencia', 'Total'].map(csvCell).join(','));
+  lines.push(
+    [
+      'Ingresos por cobros (activos)',
+      summary.ingresos_tickets.efectivo.toFixed(2),
+      summary.ingresos_tickets.tarjeta.toFixed(2),
+      summary.ingresos_tickets.transferencia.toFixed(2),
+      summary.ingresos_tickets.total.toFixed(2),
+    ].join(',')
+  );
+  lines.push(
+    [
+      'Ingresos por abonos',
+      summary.ingresos_abonos.efectivo.toFixed(2),
+      summary.ingresos_abonos.tarjeta.toFixed(2),
+      summary.ingresos_abonos.transferencia.toFixed(2),
+      summary.ingresos_abonos.total.toFixed(2),
+    ].join(',')
+  );
+  lines.push(
+    [
+      'Total ingresos',
+      summary.ingresos_totales.efectivo.toFixed(2),
+      summary.ingresos_totales.tarjeta.toFixed(2),
+      summary.ingresos_totales.transferencia.toFixed(2),
+      summary.ingresos_totales.total.toFixed(2),
+    ].join(',')
+  );
+  lines.push(
+    [
+      'Gastos del periodo',
+      summary.gastos.efectivo.toFixed(2),
+      summary.gastos.tarjeta.toFixed(2),
+      summary.gastos.transferencia.toFixed(2),
+      summary.gastos.total.toFixed(2),
+    ].join(',')
+  );
+  lines.push(
+    [
+      'Balance neto',
+      summary.balance_neto.efectivo.toFixed(2),
+      summary.balance_neto.tarjeta.toFixed(2),
+      summary.balance_neto.transferencia.toFixed(2),
+      summary.balance_neto.total.toFixed(2),
+    ].join(',')
+  );
+  lines.push(
+    ['Cartera por cobrar total', '', '', '', summary.adeudos_pendientes_totales.toFixed(2)].join(',')
+  );
+  lines.push('');
+  lines.push(
+    [
+      'COMPROBANTES',
+      'Folio',
+      'Fecha',
+      'Paciente',
+      'Estado',
+      'Metodo',
+      'Subtotal',
+      'Descuento',
+      'Total',
+      'Pagado',
+      'Saldo',
+      'Motivo cancelacion',
+    ]
+      .map(csvCell)
+      .join(',')
+  );
+  for (const tk of tickets) {
+    lines.push(
+      [
+        'Cobro',
+        tk.folio,
+        tk.fecha,
+        `${tk.patient_apellidos}, ${tk.patient_nombres}`,
+        tk.estado === 'cancelado' ? 'CANCELADO' : 'ACTIVO',
+        tk.metodo_pago,
+        tk.subtotal.toFixed(2),
+        tk.descuento.toFixed(2),
+        tk.total.toFixed(2),
+        tk.monto_pagado.toFixed(2),
+        tk.saldo_generado.toFixed(2),
+        tk.cancelado_motivo || '',
+      ]
+        .map(csvCell)
+        .join(',')
+    );
+  }
+  lines.push('');
+  lines.push(['ABONOS A SALDO', 'Fecha', 'Paciente', 'Metodo', 'Monto', 'Nota'].map(csvCell).join(','));
+  for (const dp of debtPayments) {
+    lines.push(
+      [
+        'Abono',
+        dp.fecha,
+        `${dp.patient_apellidos ?? ''}, ${dp.patient_nombres ?? ''}`,
+        dp.metodo_pago,
+        dp.monto.toFixed(2),
+        dp.nota || '',
+      ]
+        .map(csvCell)
+        .join(',')
+    );
+  }
+  lines.push('');
+  lines.push(['GASTOS', 'Fecha', 'Categoria', 'Descripcion', 'Metodo', 'Monto'].map(csvCell).join(','));
+  for (const exp of expenses) {
+    lines.push(
+      ['Gasto', exp.fecha, exp.categoria, exp.descripcion, exp.metodo_pago, exp.monto.toFixed(2)]
+        .map(csvCell)
+        .join(',')
+    );
+  }
+
+  const csvContent = `\uFEFF${lines.join('\r\n')}`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="Corte-de-Caja-${from}_a_${to}.csv"`
+  );
+  res.send(csvContent);
 });
 
 export default router;

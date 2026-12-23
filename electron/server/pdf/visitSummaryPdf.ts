@@ -26,6 +26,16 @@ function sanitizePdfText(value: string): string {
     .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
 }
 
+function parseSignatureBuffer(dataUrl: string): Buffer | null {
+  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!m) return null;
+  try {
+    return Buffer.from(m[2], 'base64');
+  } catch {
+    return null;
+  }
+}
+
 const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
   heloma: 'Heloma',
@@ -234,13 +244,22 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       });
     }
 
-    // Signature Block
-    const sigY = Math.max(doc.y + 18, doc.page.height - 122);
+    // Signature Block (automatically embeds Dinorah's saved signature if configured in Settings)
+    const sigY = Math.max(doc.y + 18, doc.page.height - 132);
     const sigWidth = 240;
     const sigX = leftX + (pageWidth - sigWidth) / 2;
+    const savedSigDataUrl = getSetting('professional_signature_data_url', '');
+    const sigBuf = savedSigDataUrl ? parseSignatureBuffer(savedSigDataUrl) : null;
+    if (sigBuf) {
+      try {
+        doc.image(sigBuf, sigX + 45, sigY - 12, { fit: [150, 42], align: 'center' });
+      } catch {
+        // ignore invalid image
+      }
+    }
     doc
-      .moveTo(sigX, sigY + 26)
-      .lineTo(sigX + sigWidth, sigY + 26)
+      .moveTo(sigX, sigY + 34)
+      .lineTo(sigX + sigWidth, sigY + 34)
       .strokeColor('#64748b')
       .lineWidth(0.9)
       .stroke();
@@ -248,7 +267,7 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       .fillColor('#0f172a')
       .font('Helvetica-Bold')
       .fontSize(9.5)
-      .text(sanitizePdfText(input.profesionalNombre), sigX, sigY + 32, {
+      .text(sanitizePdfText(input.profesionalNombre), sigX, sigY + 40, {
         width: sigWidth,
         align: 'center',
       });
@@ -256,7 +275,7 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       .fillColor('#475569')
       .font('Helvetica')
       .fontSize(8.2)
-      .text(sanitizePdfText('Podología Clínica · Cuidando Tus Pies'), sigX, sigY + 45, {
+      .text(sanitizePdfText('Podología Clínica · Cuidando Tus Pies'), sigX, sigY + 53, {
         width: sigWidth,
         align: 'center',
       });

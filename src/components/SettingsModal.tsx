@@ -5,20 +5,26 @@ import {
   Download,
   FolderOpen,
   HardDrive,
+  KeyRound,
   Moon,
+  PenTool,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
   Sliders,
   Sun,
+  Trash2,
   Type,
   Upload,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type { AppSettings, BackupFileInfo, StorageStats, User } from '../types';
+import { SignaturePad } from './SignaturePad';
 
 interface SettingsModalProps {
   open: boolean;
@@ -97,6 +103,29 @@ export function SettingsModal({
     null
   );
 
+  // Saved professional signature state
+  const [drawingSignature, setDrawingSignature] = useState(false);
+  const [sigDraft, setSigDraft] = useState<string | null>(null);
+  const [savingSig, setSavingSig] = useState(false);
+  const sigUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  // Staff management state (Admin-only)
+  const [staff, setStaff] = useState<User[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [newStaffUsername, setNewStaffUsername] = useState('');
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState<'asistente' | 'podologa'>('asistente');
+  const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [resettingUserId, setResettingUserId] = useState<number | null>(null);
+  const [resetPasswordDraft, setResetPasswordDraft] = useState('');
+
   useEffect(() => {
     setFooterDraft(settings.custom_footer);
   }, [settings.custom_footer]);
@@ -105,8 +134,187 @@ export function SettingsModal({
     if (!open) return;
     setFeedback(null);
     setPendingRestore(null);
+    setDrawingSignature(false);
+    setSigDraft(null);
+    setResettingUserId(null);
+    setResetPasswordDraft('');
     void refreshServerData();
-  }, [open]);
+    if (isAdmin) {
+      void loadStaffList();
+    }
+  }, [open, isAdmin]);
+
+  async function loadStaffList() {
+    setLoadingStaff(true);
+    try {
+      const list = await apiClient.listStaff();
+      setStaff(list);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingStaff(false);
+    }
+  }
+
+  async function handleSelectAutoBackupDir() {
+    if (!isAdmin) return;
+    if (!window.podologiaAPI?.selectBackupDir) {
+      setFeedback({
+        type: 'error',
+        text: 'El selector de carpetas está disponible en la aplicación de escritorio.',
+      });
+      return;
+    }
+    const chosen = await window.podologiaAPI.selectBackupDir();
+    if (!chosen) return;
+    await handleUpdatePreference(
+      { auto_backup_dir: chosen },
+      `Carpeta de respaldo automático configurada en: ${chosen}`
+    );
+  }
+
+  async function handleSaveSignature(dataUrl: string) {
+    setSavingSig(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.updateSettings({ professional_signature_data_url: dataUrl });
+      onSettingsUpdated(res.settings);
+      setDrawingSignature(false);
+      setSigDraft(null);
+      setFeedback({
+        type: 'success',
+        text: dataUrl
+          ? 'Firma profesional guardada. Se prellenará automáticamente en Consentimientos y PDFs.'
+          : 'Firma profesional eliminada.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar la firma profesional.',
+      });
+    } finally {
+      setSavingSig(false);
+    }
+  }
+
+  function handleUploadSignatureFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!/^data:image\/(png|jpeg|jpg|webp);base64,/.test(dataUrl)) {
+        setFeedback({ type: 'error', text: 'Elige una imagen PNG, JPG o WEBP para la firma.' });
+        return;
+      }
+      void handleSaveSignature(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleChangePassword(event: React.FormEvent) {
+    event.preventDefault();
+    setFeedback(null);
+    if (newPassword.length < 6) {
+      setFeedback({ type: 'error', text: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setFeedback({ type: 'error', text: 'La confirmación de contraseña no coincide.' });
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      const res = await apiClient.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setFeedback({ type: 'success', text: res.message || 'Contraseña actualizada correctamente.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo actualizar la contraseña.',
+      });
+    } finally {
+      setSavingPassword(false);
+    }
+  }
+
+  async function handleCreateStaff(event: React.FormEvent) {
+    event.preventDefault();
+    setFeedback(null);
+    setSavingStaff(true);
+    try {
+      const created = await apiClient.createStaff({
+        username: newStaffUsername.trim().toLowerCase(),
+        nombre_completo: newStaffName.trim(),
+        role: newStaffRole,
+        password: newStaffPassword,
+      });
+      setNewStaffUsername('');
+      setNewStaffName('');
+      setNewStaffPassword('');
+      setNewStaffRole('asistente');
+      await loadStaffList();
+      setFeedback({
+        type: 'success',
+        text: `Cuenta creada para ${created.nombre_completo} (@${created.username}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo crear el usuario.',
+      });
+    } finally {
+      setSavingStaff(false);
+    }
+  }
+
+  async function handleToggleStaffActive(member: User) {
+    setFeedback(null);
+    try {
+      await apiClient.updateStaff(member.id, { activo: member.activo !== 1 });
+      await loadStaffList();
+      setFeedback({
+        type: 'success',
+        text:
+          member.activo === 1
+            ? `Cuenta @${member.username} desactivada.`
+            : `Cuenta @${member.username} reactivada.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo actualizar el estado del usuario.',
+      });
+    }
+  }
+
+  async function handleResetStaffPassword(member: User) {
+    if (resetPasswordDraft.length < 6) {
+      setFeedback({ type: 'error', text: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+    setFeedback(null);
+    try {
+      await apiClient.updateStaff(member.id, { new_password: resetPasswordDraft });
+      setResettingUserId(null);
+      setResetPasswordDraft('');
+      setFeedback({
+        type: 'success',
+        text: `Contraseña restablecida para @${member.username}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo restablecer la contraseña.',
+      });
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -673,6 +881,39 @@ export function SettingsModal({
                     ? ` Próximo automático: ${settings.next_auto_backup_date} (mañana / diario).`
                     : ''}
                 </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700">
+                    Destino: {settings.auto_backup_dir || 'Carpeta local (backups/)'}
+                  </span>
+                  {isAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={savingPref}
+                        onClick={() => void handleSelectAutoBackupDir()}
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>Elegir carpeta (OneDrive / Drive / USB)</span>
+                      </button>
+                      {settings.auto_backup_dir && (
+                        <button
+                          type="button"
+                          disabled={savingPref}
+                          onClick={() =>
+                            void handleUpdatePreference(
+                              { auto_backup_dir: '' },
+                              'Respaldo automático restablecido a la carpeta local.'
+                            )
+                          }
+                          className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                        >
+                          Usar local
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -793,6 +1034,333 @@ export function SettingsModal({
                 </div>
               )}
             </div>
+          </section>
+
+          {/* Section 4: Saved Professional Signature (Admin-only) */}
+          {isAdmin && (
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PenTool className="h-5 w-5 text-emerald-600" />
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Firma profesional guardada (Dinorah Salas Blancarte)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Guarda tu firma una sola vez para que se prellene automáticamente en Cartas de
+                      Consentimiento, Hojas de Recomendaciones y Expediente Completo PDF.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingSig}
+                    onClick={() => {
+                      setDrawingSignature((v) => !v);
+                      setSigDraft(null);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <PenTool className="h-3.5 w-3.5" />
+                    <span>{drawingSignature ? 'Cancelar dibujo' : 'Dibujar firma'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingSig}
+                    onClick={() => sigUploadInputRef.current?.click()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Subir imagen</span>
+                  </button>
+                  <input
+                    ref={sigUploadInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleUploadSignatureFile}
+                    className="hidden"
+                  />
+                  {settings.professional_signature_data_url && (
+                    <button
+                      type="button"
+                      disabled={savingSig}
+                      onClick={() => void handleSaveSignature('')}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 text-xs font-bold text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Quitar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {drawingSignature ? (
+                <div className="space-y-3">
+                  <SignaturePad
+                    title="Dibuja la firma profesional de Dinorah Salas Blancarte"
+                    signerCaption="Dinorah Salas Blancarte · Podología Clínica"
+                    onChange={setSigDraft}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={savingSig || !sigDraft}
+                      onClick={() => sigDraft && void handleSaveSignature(sigDraft)}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <Save className="h-4 w-4" />
+                      <span>{savingSig ? 'Guardando...' : 'Guardar firma profesional'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : settings.professional_signature_data_url ? (
+                <div className="flex flex-col items-center justify-center rounded-xl border border-emerald-200 bg-white p-4">
+                  <img
+                    src={settings.professional_signature_data_url}
+                    alt="Firma profesional guardada"
+                    className="max-h-24 object-contain"
+                  />
+                  <p className="mt-1.5 text-[11px] font-bold text-emerald-800">
+                    Firma activa · Lista para autocompletar documentos clínicos
+                  </p>
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
+                  Aún no hay una firma guardada. Toca <strong>Dibujar firma</strong> o{' '}
+                  <strong>Subir imagen</strong> para configurarla.
+                </p>
+              )}
+            </section>
+          )}
+
+          {/* Section 5: Security — Password & Staff Management */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-4 flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-emerald-600" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Seguridad, contraseñas y personal
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Cambia tu contraseña de acceso antes de trabajar con expedientes reales
+                  {isAdmin ? ' y administra las cuentas de asistentes.' : '.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Change own password */}
+            <form
+              onSubmit={(e) => void handleChangePassword(e)}
+              className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4"
+            >
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                Cambiar mi contraseña (@{user.username})
+              </p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Contraseña actual"
+                  className="min-h-[42px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Nueva contraseña (mín. 6)"
+                  className="min-h-[42px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirmar nueva contraseña"
+                  className="min-h-[42px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>{savingPassword ? 'Guardando...' : 'Actualizar contraseña'}</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Admin-only staff list & create */}
+            {isAdmin && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                    <Users className="h-4 w-4 text-emerald-700" />
+                    <span>Cuentas de personal ({staff.length})</span>
+                  </p>
+                  {loadingStaff && <span className="text-xs text-slate-400">Cargando...</span>}
+                </div>
+
+                <div className="space-y-2">
+                  {staff.map((member) => (
+                    <div
+                      key={member.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-slate-900">
+                              {member.nombre_completo}
+                            </span>
+                            <span className="font-mono text-xs text-slate-500">
+                              @{member.username}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                member.role === 'podologa'
+                                  ? 'bg-emerald-100 text-emerald-900'
+                                  : 'bg-sky-100 text-sky-900'
+                              }`}
+                            >
+                              {member.role === 'podologa' ? 'Admin' : 'Asistente'}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                member.activo === 1
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {member.activo === 1 ? 'Activa' : 'Desactivada'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResettingUserId(resettingUserId === member.id ? null : member.id);
+                              setResetPasswordDraft('');
+                            }}
+                            className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            Restablecer clave
+                          </button>
+                          {member.id !== user.id && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleStaffActive(member)}
+                              className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-bold ${
+                                member.activo === 1
+                                  ? 'border-red-200 bg-white text-red-700 hover:bg-red-50'
+                                  : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {member.activo === 1 ? 'Desactivar' : 'Activar'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {resettingUserId === member.id && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2.5">
+                          <input
+                            type="password"
+                            minLength={6}
+                            value={resetPasswordDraft}
+                            onChange={(e) => setResetPasswordDraft(e.target.value)}
+                            placeholder="Nueva contraseña (mín. 6 caracteres)"
+                            className="min-h-[36px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleResetStaffPassword(member)}
+                            className="min-h-[36px] rounded-lg bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-800"
+                          >
+                            Guardar clave
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setResettingUserId(null)}
+                            className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-600"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Add new staff account */}
+                <form
+                  onSubmit={(e) => void handleCreateStaff(e)}
+                  className="space-y-2.5 border-t border-slate-200 pt-3"
+                >
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                    <UserPlus className="h-3.5 w-3.5 text-emerald-700" />
+                    <span>Agregar nueva asistente o usuaria</span>
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <input
+                      type="text"
+                      required
+                      value={newStaffUsername}
+                      onChange={(e) =>
+                        setNewStaffUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))
+                      }
+                      placeholder="Usuario (ej. maria)"
+                      className="min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={newStaffName}
+                      onChange={(e) => setNewStaffName(e.target.value)}
+                      placeholder="Nombre completo"
+                      className="min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newStaffPassword}
+                      onChange={(e) => setNewStaffPassword(e.target.value)}
+                      placeholder="Contraseña (mín. 6)"
+                      className="min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                    />
+                    <div className="flex gap-1.5">
+                      <select
+                        value={newStaffRole}
+                        onChange={(e) =>
+                          setNewStaffRole(e.target.value as 'asistente' | 'podologa')
+                        }
+                        className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
+                      >
+                        <option value="asistente">Asistente</option>
+                        <option value="podologa">Admin</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={savingStaff}
+                        className="min-h-[40px] rounded-xl bg-emerald-700 px-3 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        {savingStaff ? '...' : 'Crear'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            )}
           </section>
         </div>
 

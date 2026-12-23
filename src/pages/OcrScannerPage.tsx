@@ -24,6 +24,7 @@ import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type {
   DocumentSearchResult,
   DocumentType,
+  DuplicatePatientMatch,
   Patient,
   PatientDocument,
   User,
@@ -122,6 +123,7 @@ export function OcrScannerPage({
   const [quickApellidos, setQuickApellidos] = useState('');
   const [quickNombres, setQuickNombres] = useState('');
   const [quickTelefono, setQuickTelefono] = useState('');
+  const [quickDuplicates, setQuickDuplicates] = useState<DuplicatePatientMatch[]>([]);
   const [creatingQuickPatient, setCreatingQuickPatient] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -213,6 +215,35 @@ export function OcrScannerPage({
       window.clearTimeout(timer);
     };
   }, [patientQuery, selectedPatient]);
+
+  useEffect(() => {
+    if (!showQuickPatient) {
+      setQuickDuplicates([]);
+      return;
+    }
+    const ap = quickApellidos.trim();
+    const nom = quickNombres.trim();
+    const tel = quickTelefono.trim();
+    if (ap.length + nom.length < 3 && tel.replace(/\D/g, '').length < 7) {
+      setQuickDuplicates([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      apiClient
+        .checkDuplicatePatients({ apellidos: ap, nombres: nom, telefono: tel })
+        .then((dups) => {
+          if (active) setQuickDuplicates(dups);
+        })
+        .catch(() => {
+          if (active) setQuickDuplicates([]);
+        });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [showQuickPatient, quickApellidos, quickNombres, quickTelefono]);
 
   async function handleQuickCreatePatient() {
     setError(null);
@@ -355,16 +386,21 @@ export function OcrScannerPage({
 
     try {
       const Tesseract = await import('tesseract.js');
-      const result = await Tesseract.recognize(selectedFile.dataUrl, 'spa', {
+      const ocrBaseUrl = new URL('./ocr', window.location.href).href.replace(/\/$/, '');
+      const worker = await Tesseract.createWorker('spa', 1, {
+        workerPath: `${ocrBaseUrl}/worker.min.js`,
+        corePath: ocrBaseUrl,
+        langPath: ocrBaseUrl,
+        workerBlobURL: false,
         logger: (m) => {
           if (typeof m.progress === 'number') {
             setOcrProgress(Math.max(5, Math.round(m.progress * 100)));
           }
           if (m.status) {
             const labels: Record<string, string> = {
-              'loading tesseract core': 'Cargando núcleo OCR...',
-              'initializing tesseract': 'Inicializando motor...',
-              'loading language traineddata': 'Cargando diccionario español...',
+              'loading tesseract core': 'Cargando núcleo OCR local (sin internet)...',
+              'initializing tesseract': 'Inicializando motor offline...',
+              'loading language traineddata': 'Cargando diccionario español local...',
               'initializing api': 'Preparando reconocimiento...',
               'recognizing text': 'Leyendo texto del documento...',
             };
@@ -372,12 +408,18 @@ export function OcrScannerPage({
           }
         },
       });
+      let extracted = '';
+      try {
+        const result = await worker.recognize(selectedFile.dataUrl);
+        extracted = result.data.text.trim();
+      } finally {
+        await worker.terminate();
+      }
 
-      const extracted = result.data.text.trim();
       if (extracted) {
         setOcrText((prev) => (prev.trim() ? `${prev.trim()}\n\n${extracted}` : extracted));
         setNotice(
-          `Texto extraído correctamente (${extracted.length} caracteres). Puedes revisarlo o corregirlo antes de guardar.`
+          `Texto extraído correctamente en modo 100% offline (${extracted.length} caracteres). Puedes revisarlo o corregirlo antes de guardar.`
         );
       } else {
         setNotice(
@@ -387,7 +429,7 @@ export function OcrScannerPage({
     } catch (err) {
       setError(
         `No se pudo completar el OCR automático (${
-          err instanceof Error ? err.message : 'verifica tu conexión la primera vez para descargar el paquete de español'
+          err instanceof Error ? err.message : 'error inesperado del motor OCR'
         }). Aún puedes escribir o dictar el texto y guardar el documento.`
       );
     } finally {
@@ -576,6 +618,40 @@ export function OcrScannerPage({
                       className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-sm"
                     />
                   </div>
+                  {quickDuplicates.length > 0 && (
+                    <div className="space-y-1.5 rounded-xl border border-amber-400 bg-amber-50 p-2.5 text-xs">
+                      <p className="font-extrabold text-amber-950">
+                        ⚠️ Posible paciente ya registrado:
+                      </p>
+                      {quickDuplicates.map((dup) => (
+                        <div
+                          key={dup.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5"
+                        >
+                          <span className="font-bold text-slate-800">
+                            {dup.apellidos}, {dup.nombres} (Exp. #{dup.id}
+                            {dup.telefono ? ` • ${dup.telefono}` : ''})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPatient({
+                                id: dup.id,
+                                apellidos: dup.apellidos,
+                                nombres: dup.nombres,
+                                telefono: dup.telefono,
+                              });
+                              setShowQuickPatient(false);
+                              setQuickDuplicates([]);
+                            }}
+                            className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                          >
+                            Usar este expediente
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     <input
                       type="tel"

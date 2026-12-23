@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, normalizeSpanish } from '../db';
-import type { PatientRecord } from '../types';
+import { generateFullChartPdfBuffer } from '../pdf/fullChartPdf';
+import type { PatientRecord, PodogramaReportRecord, VisitRecord } from '../types';
 
 const router = Router();
 router.use(requireAuth);
@@ -383,6 +384,153 @@ router.get('/', (req, res) => {
     elapsedMs,
     summary,
   });
+});
+
+/**
+ * Duplicate detection for Nuevo Paciente & OCR quick-create (~700 paper folders migration).
+ * Checks normalized Spanish full name and phone digits (>= 7 digits).
+ */
+router.get('/check-duplicate', (req, res) => {
+  const apellidos = typeof req.query.apellidos === 'string' ? req.query.apellidos.trim() : '';
+  const nombres = typeof req.query.nombres === 'string' ? req.query.nombres.trim() : '';
+  const telefono = typeof req.query.telefono === 'string' ? req.query.telefono.trim() : '';
+  const excludeId = Number(req.query.exclude_id || 0);
+
+  const normAp = normalizeSpanish(apellidos);
+  const normNom = normalizeSpanish(nombres);
+  const normFull = `${normAp} ${normNom}`.trim();
+  const phoneDigits = telefono.replace(/\D/g, '');
+
+  if (normFull.length < 3 && phoneDigits.length < 7) {
+    res.json({ duplicates: [] });
+    return;
+  }
+
+  const db = getDb();
+  const allRows = db
+    .prepare('SELECT id, apellidos, nombres, telefono, fecha_registro FROM patients')
+    .all() as {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono: string | null;
+    fecha_registro: string;
+  }[];
+
+  const duplicates: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono: string | null;
+    fecha_registro: string;
+    matchReason: 'nombre' | 'telefono' | 'ambos';
+  }[] = [];
+
+  for (const row of allRows) {
+    if (excludeId > 0 && row.id === excludeId) continue;
+
+    const rAp = normalizeSpanish(row.apellidos);
+    const rNom = normalizeSpanish(row.nombres);
+    const rFull = `${rAp} ${rNom}`.trim();
+    const rReverse = `${rNom} ${rAp}`.trim();
+    const rDigits = (row.telefono || '').replace(/\D/g, '');
+
+    let nameMatch = false;
+    if (normAp.length >= 2 && normNom.length >= 2) {
+      nameMatch =
+        rFull === normFull ||
+        rReverse === normFull ||
+        (rAp === normAp && (rNom.startsWith(normNom) || normNom.startsWith(rNom)));
+    }
+
+    let phoneMatch = false;
+    if (phoneDigits.length >= 7 && rDigits.length >= 7) {
+      const tailA = phoneDigits.slice(-10);
+      const tailB = rDigits.slice(-10);
+      phoneMatch = tailA === tailB || rDigits.endsWith(phoneDigits) || phoneDigits.endsWith(rDigits);
+    }
+
+    if (nameMatch || phoneMatch) {
+      duplicates.push({
+        ...row,
+        matchReason: nameMatch && phoneMatch ? 'ambos' : nameMatch ? 'nombre' : 'telefono',
+      });
+    }
+  }
+
+  res.json({ duplicates: duplicates.slice(0, 6) });
+});
+
+router.get('/:id/full-chart-pdf', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Identificador de paciente inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const cutoffs = getDateCutoffs();
+    const row = db
+      .prepare(
+        `SELECT p.*,
+          (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+          (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+         FROM patients p
+         WHERE p.id = @id`
+      )
+      .get({
+        id,
+        yearStartIso: cutoffs.yearStartIso,
+        yearEndIso: cutoffs.yearEndIso,
+      }) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number }) | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+      return;
+    }
+
+    const patient = enrichPatientStatus(row, cutoffs);
+    const visits = db
+      .prepare('SELECT * FROM visits WHERE patient_id = ? ORDER BY fecha DESC, id DESC')
+      .all(id) as VisitRecord[];
+    const podogramaReports = db
+      .prepare('SELECT * FROM podograma_reports WHERE patient_id = ? ORDER BY fecha DESC, id DESC')
+      .all(id) as PodogramaReportRecord[];
+
+    const today = getLocalTodayIso();
+    const pdfBuf = await generateFullChartPdfBuffer({
+      patient,
+      visits,
+      podogramaReports,
+      generatedDate: today,
+      generatedBy: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+    });
+
+    logActivity({
+      user: req.user,
+      module: 'patients',
+      action: 'full_chart_pdf',
+      entityType: 'patient',
+      entityId: id,
+      summary: `Exportó Expediente Completo PDF de ${patient.apellidos}, ${patient.nombres} (#${id})`,
+    });
+
+    const safeName = `${patient.apellidos}-${patient.nombres}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 40);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Expediente-${id}-${safeName}.pdf"`
+    );
+    res.send(pdfBuf);
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get('/:id', (req, res) => {

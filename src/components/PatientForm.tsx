@@ -8,13 +8,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
-import type { Patient, PatientPayload, UserRole } from '../types';
+import { useEffect, useState, type FormEvent } from 'react';
+import { apiClient } from '../api/client';
+import type { DuplicatePatientMatch, Patient, PatientPayload, UserRole } from '../types';
 
 interface PatientFormProps {
   initialPatient?: Patient | null;
   initialSection?: 'personal' | 'alerts' | 'family' | 'tracking';
   currentUserRole?: UserRole;
+  onOpenExistingPatient?: (patientId: number) => void;
   onSubmit: (payload: PatientPayload) => Promise<void>;
   onCancel: () => void;
 }
@@ -172,6 +174,7 @@ export function PatientForm({
   initialPatient,
   initialSection = 'personal',
   currentUserRole = 'podologa',
+  onOpenExistingPatient,
   onSubmit,
   onCancel,
 }: PatientFormProps) {
@@ -180,8 +183,39 @@ export function PatientForm({
   const [activeSection, setActiveSection] = useState<FormSection>(initialSection);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicates, setDuplicates] = useState<DuplicatePatientMatch[]>([]);
 
   const isEditing = Boolean(initialPatient);
+
+  // Live duplicate patient detection when creating a new profile
+  useEffect(() => {
+    if (isEditing) {
+      setDuplicates([]);
+      return;
+    }
+    const ap = form.apellidos.trim();
+    const nom = form.nombres.trim();
+    const tel = form.telefono.trim();
+    if (ap.length + nom.length < 3 && tel.replace(/\D/g, '').length < 7) {
+      setDuplicates([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      apiClient
+        .checkDuplicatePatients({ apellidos: ap, nombres: nom, telefono: tel })
+        .then((matches) => {
+          if (active) setDuplicates(matches);
+        })
+        .catch(() => {
+          if (active) setDuplicates([]);
+        });
+    }, 320);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isEditing, form.apellidos, form.nombres, form.telefono]);
 
   function updateField<K extends keyof PatientPayload>(key: K, value: PatientPayload[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -348,6 +382,57 @@ export function PatientForm({
             >
               <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {!isEditing && duplicates.length > 0 && (
+            <div className="mb-5 space-y-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4">
+              <div className="flex items-start gap-2 text-amber-950">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div>
+                  <p className="text-sm font-extrabold">
+                    Posible expediente duplicado encontrado ({duplicates.length})
+                  </p>
+                  <p className="text-xs text-amber-900">
+                    Verifica antes de crear un registro nuevo si este paciente ya existe en el
+                    sistema:
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {duplicates.map((dup) => (
+                  <div
+                    key={dup.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-extrabold text-slate-900">
+                        {dup.apellidos}, {dup.nombres}
+                      </span>{' '}
+                      <span className="text-slate-500">
+                        • Exp. #{dup.id}
+                        {dup.telefono ? ` • Tel: ${dup.telefono}` : ''} • Coincide por{' '}
+                        <strong>
+                          {dup.matchReason === 'ambos'
+                            ? 'nombre y teléfono'
+                            : dup.matchReason === 'nombre'
+                              ? 'nombre'
+                              : 'teléfono'}
+                        </strong>
+                      </span>
+                    </div>
+                    {onOpenExistingPatient && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenExistingPatient(dup.id)}
+                        className="min-h-[34px] rounded-lg bg-amber-600 px-3 text-xs font-extrabold text-white hover:bg-amber-700"
+                      >
+                        Abrir expediente existente
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

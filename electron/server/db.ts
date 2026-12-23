@@ -405,6 +405,21 @@ function ensureSchemaMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE services_catalog ADD COLUMN precio_vip REAL');
   }
 
+  const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as { name: string }[];
+  const ticketColNames = new Set(ticketCols.map((c) => c.name));
+  if (!ticketColNames.has('estado')) {
+    db.exec("ALTER TABLE tickets ADD COLUMN estado TEXT NOT NULL DEFAULT 'activo'");
+  }
+  if (!ticketColNames.has('cancelado_motivo')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN cancelado_motivo TEXT');
+  }
+  if (!ticketColNames.has('cancelado_at')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN cancelado_at TEXT');
+  }
+  if (!ticketColNames.has('cancelado_by')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN cancelado_by INTEGER REFERENCES users(id)');
+  }
+
   // Ensure the titular podologa account displays Dinorah Salas Blancarte
   db.prepare(
     "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
@@ -481,7 +496,9 @@ function seedDefaultSettings(db: Database.Database): void {
     ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
     ['auto_backup_enabled', '1'],
     ['auto_backup_retention', '7'],
+    ['auto_backup_dir', ''],
     ['last_auto_backup_date', ''],
+    ['professional_signature_data_url', ''],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {
