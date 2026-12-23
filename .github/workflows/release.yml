@@ -33,14 +33,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.pkg.outputs.tag }}"
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag *> $null
+          $code = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          if ($code -eq 0) {
             echo "exists=true" >> $env:GITHUB_OUTPUT
             Write-Host "Release $tag already exists. Skipping build."
           } else {
             echo "exists=false" >> $env:GITHUB_OUTPUT
             Write-Host "Release $tag not found yet. Will build and publish installer."
           }
+          exit 0
 
       - name: Setup Node.js 22
         if: steps.check.outputs.exists == 'false'
@@ -53,7 +57,7 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: npm ci
 
-      - name: Run build and tests
+      - name: Run tests and build
         if: steps.check.outputs.exists == 'false'
         run: npm run test:all && npm run build
 
@@ -72,6 +76,11 @@ jobs:
           $tag = "${{ steps.pkg.outputs.tag }}"
           $ver = "${{ steps.pkg.outputs.version }}"
           $exe = "release/CuidandoTusPies-Setup-$ver.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Installer not found at $exe"
+            exit 1
+          }
           gh release create $tag $exe `
+            --target $env:GITHUB_SHA `
             --title "Cuidando Tus Pies v$ver" `
-            --notes "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus datos y expedientes locales se conservan intactos al actualizar."
+            --notes "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus expedientes, fotos, firmas y respaldos locales se conservan intactos."

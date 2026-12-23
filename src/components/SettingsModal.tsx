@@ -1650,8 +1650,8 @@ export function SettingsModal({
                     </span>
                   </div>
                   <p className="text-xs text-slate-500">
-                    Al subir una nueva versión (ej. 1.0.1) a GitHub, presiona Buscar actualizaciones
-                    para instalarla sin perder expedientes ni fotos.
+                    Descarga e instala nuevas versiones directamente dentro de la app y reinicia
+                    automáticamente sin perder expedientes ni fotos.
                   </p>
                 </div>
               </div>
@@ -1733,33 +1733,31 @@ export function SettingsModal({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {(updateResult.downloadUrl || updateResult.assetId) && (
+                        {updateResult.downloadUrl || updateResult.assetId ? (
                           <button
                             type="button"
                             disabled={installingUpdate}
                             onClick={() => void handleDownloadAndInstallUpdate()}
-                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
                           >
                             <Download className="h-4 w-4" />
                             <span>
                               {installingUpdate
-                                ? `Descargando (${updateProgress?.percent ?? 0}%)...`
-                                : `Descargar e instalar v${updateResult.latestVersion}`}
+                                ? updateProgress && updateProgress.percent >= 100
+                                  ? 'Instalando y reiniciando...'
+                                  : `Descargando (${updateProgress?.percent ?? 0}%)...`
+                                : `Descargar, instalar y reiniciar (v${updateResult.latestVersion})`}
                             </span>
                           </button>
-                        )}
-                        {updateResult.htmlUrl && (
+                        ) : (
                           <button
                             type="button"
-                            onClick={() =>
-                              window.podologiaAPI?.openExternalUrl
-                                ? void window.podologiaAPI.openExternalUrl(updateResult.htmlUrl!)
-                                : window.open(updateResult.htmlUrl, '_blank', 'noopener,noreferrer')
-                            }
-                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                            disabled={checkingUpdate}
+                            onClick={() => void handleCheckForUpdates()}
+                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-400 bg-white px-4 text-xs font-extrabold text-emerald-900 hover:bg-emerald-50 disabled:opacity-60"
                           >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            <span>Ver en GitHub</span>
+                            <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                            <span>Comprobar si el instalador ya está listo</span>
                           </button>
                         )}
                       </div>
