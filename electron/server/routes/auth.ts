@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { logActivity } from '../audit';
 import {
   extractBearerToken,
   issueSessionToken,
@@ -60,6 +61,12 @@ router.post('/login', (req, res) => {
   };
 
   const token = issueSessionToken(publicUser);
+  logActivity({
+    user: publicUser,
+    module: 'auth',
+    action: 'login',
+    summary: `Inició sesión: ${publicUser.nombre_completo} (${publicUser.role})`,
+  });
   res.json({ token, user: publicUser });
 });
 
@@ -72,6 +79,12 @@ router.post('/logout', requireAuth, (req, res) => {
   if (token) {
     revokeSessionToken(token);
   }
+  logActivity({
+    user: req.user,
+    module: 'auth',
+    action: 'logout',
+    summary: `Cerró sesión: ${req.user?.nombre_completo ?? 'Usuario'}`,
+  });
   res.json({ ok: true, message: 'Sesión cerrada correctamente.' });
 });
 

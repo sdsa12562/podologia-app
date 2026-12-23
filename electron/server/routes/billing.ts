@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
 import { generateTicketPdf } from '../pdf/ticketPdf';
@@ -147,6 +148,14 @@ router.post('/services', (req, res) => {
   const service = db
     .prepare('SELECT * FROM services_catalog WHERE id = ?')
     .get(info.lastInsertRowid) as ServiceCatalogRecord;
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'service_create',
+    entityType: 'service',
+    entityId: service.id,
+    summary: `Agregó servicio "${service.nombre}" ($${service.precio_base.toFixed(2)})`,
+  });
   res.status(201).json({ service });
 });
 
@@ -196,6 +205,14 @@ router.put('/services/:id', (req, res) => {
   const service = db
     .prepare('SELECT * FROM services_catalog WHERE id = ?')
     .get(id) as ServiceCatalogRecord;
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'service_update',
+    entityType: 'service',
+    entityId: id,
+    summary: `Editó servicio "${service.nombre}" (Precio: $${existing.precio_base.toFixed(2)} -> $${service.precio_base.toFixed(2)}, Activo: ${service.activo ? 'Sí' : 'No'})`,
+  });
   res.json({ service });
 });
 
@@ -321,6 +338,57 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
 
+    const isAdmin = req.user?.role === 'podologa';
+    if (!isAdmin) {
+      for (const item of validatedItems) {
+        if (item.item_tipo === 'servicio') {
+          if (item.reference_id === null) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
+            });
+            return;
+          }
+          const svc = db
+            .prepare('SELECT precio_base FROM services_catalog WHERE id = ? AND activo = 1')
+            .get(item.reference_id) as { precio_base: number } | undefined;
+          if (!svc) {
+            res.status(404).json({ error: 'El servicio seleccionado no está disponible en el catálogo.' });
+            return;
+          }
+          const expectedPrice =
+            patient.es_vip === 1 && patient.precio_congelado_vip !== null
+              ? round2(patient.precio_congelado_vip)
+              : round2(svc.precio_base);
+          if (Math.abs(item.precio_unitario - expectedPrice) > 0.01) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede modificar el precio de un servicio.',
+            });
+            return;
+          }
+        } else if (item.item_tipo === 'producto') {
+          if (item.reference_id === null) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede cobrar productos con precio personalizado.',
+            });
+            return;
+          }
+          const inv = db
+            .prepare('SELECT precio_venta FROM inventory_items WHERE id = ? AND activo = 1')
+            .get(item.reference_id) as { precio_venta: number } | undefined;
+          if (!inv) {
+            res.status(404).json({ error: 'El producto seleccionado no está disponible en inventario.' });
+            return;
+          }
+          if (Math.abs(item.precio_unitario - round2(inv.precio_venta)) > 0.01) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede modificar el precio de un producto.',
+            });
+            return;
+          }
+        }
+      }
+    }
+
     const subtotal = round2(validatedItems.reduce((sum, i) => sum + i.subtotal, 0));
     const usoRecompensa =
       body.uso_recompensa_lealtad === true ||
@@ -340,6 +408,27 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
     const descuento = round2(Math.min(subtotal, rawDiscount));
+
+    if (!isAdmin) {
+      if (usoRecompensa) {
+        const servicePrices = validatedItems
+          .filter((i) => i.item_tipo === 'servicio')
+          .map((i) => i.precio_unitario);
+        const maxLoyaltyDiscount = servicePrices.length > 0 ? Math.max(...servicePrices) : 0;
+        if (descuento > round2(maxLoyaltyDiscount) + 0.01) {
+          res.status(403).json({
+            error: 'Solo la podóloga (administradora) puede aplicar descuentos adicionales a la recompensa 6+1.',
+          });
+          return;
+        }
+      } else if (descuento > 0) {
+        res.status(403).json({
+          error: 'Solo la podóloga (administradora) puede aplicar descuentos manuales.',
+        });
+        return;
+      }
+    }
+
     const total = round2(Math.max(0, subtotal - descuento));
 
     const metodoPago = body.metodo_pago as PaymentMethod;
@@ -548,9 +637,19 @@ router.post('/tickets', async (req, res, next) => {
       saldoPendienteActual: updatedPatient.saldo_pendiente,
       metodoPago,
       desglosePago: desglose,
-      atendidoPor: req.user?.nombre_completo ?? 'Podología Clínica',
+      atendidoPor: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
       contadorLealtadActual: updatedPatient.contador_lealtad,
       recompensaDisponibleActual: updatedPatient.recompensa_disponible,
+    });
+
+    logActivity({
+      user: req.user,
+      module: 'billing',
+      action: 'ticket_create',
+      entityType: 'ticket',
+      entityId: ticketId,
+      summary: `Emitió cobro ${folio} para ${updatedPatient.apellidos}, ${updatedPatient.nombres} — Total: $${total.toFixed(2)}, Pagado: $${montoPagado.toFixed(2)} (${metodoPago})${saldoGenerado > 0 ? `, Saldo: $${saldoGenerado.toFixed(2)}` : ''}`,
+      details: { folio, total, monto_pagado: montoPagado, saldo_generado: saldoGenerado, metodo_pago: metodoPago },
     });
 
     res.status(201).json({ ticket: hydrated, patient: updatedPatient });
@@ -559,32 +658,82 @@ router.post('/tickets', async (req, res, next) => {
   }
 });
 
-router.get('/tickets/:ticketId/pdf', (req, res) => {
-  const ticketId = Number(req.params.ticketId);
-  if (!Number.isInteger(ticketId) || ticketId <= 0) {
-    res.status(400).json({ error: 'Identificador de comprobante inválido.' });
-    return;
+router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.ticketId);
+    if (!Number.isInteger(ticketId) || ticketId <= 0) {
+      res.status(400).json({ error: 'Identificador de comprobante inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const ticketRow = db
+      .prepare(
+        `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+         FROM tickets t
+         INNER JOIN patients p ON p.id = t.patient_id
+         LEFT JOIN users u ON u.id = t.created_by
+         WHERE t.id = ?`
+      )
+      .get(ticketId) as
+      | (TicketRecord & {
+          patient_apellidos: string;
+          patient_nombres: string;
+          created_by_name?: string | null;
+        })
+      | undefined;
+
+    if (!ticketRow) {
+      res.status(404).json({ error: 'No se encontró el comprobante.' });
+      return;
+    }
+
+    const relativePdfPath = ticketRow.pdf_path || path.posix.join('tickets', `${ticketRow.folio}.pdf`);
+    const fullPath = resolveUploadPathSafe(relativePdfPath);
+    if (!fullPath) {
+      res.status(400).json({ error: 'Ruta de comprobante inválida.' });
+      return;
+    }
+
+    if (!fs.existsSync(fullPath)) {
+      const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticketRow.patient_id) as
+        | PatientRecord
+        | undefined;
+      if (!patient) {
+        res.status(404).json({ error: 'No se encontró el expediente asociado al comprobante.' });
+        return;
+      }
+      const hydrated = hydrateTicket(ticketRow);
+      await generateTicketPdf({
+        outputPath: fullPath,
+        folio: ticketRow.folio,
+        fecha: ticketRow.fecha,
+        patient,
+        items: hydrated.items,
+        subtotal: ticketRow.subtotal,
+        descuento: ticketRow.descuento,
+        usoRecompensaLealtad: ticketRow.uso_recompensa_lealtad === 1,
+        total: ticketRow.total,
+        montoPagado: ticketRow.monto_pagado,
+        saldoGenerado: ticketRow.saldo_generado,
+        saldoPendienteActual: patient.saldo_pendiente,
+        metodoPago: ticketRow.metodo_pago,
+        desglosePago: hydrated.desglose_pago,
+        atendidoPor: ticketRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+        contadorLealtadActual: patient.contador_lealtad,
+        recompensaDisponibleActual: patient.recompensa_disponible,
+      });
+      if (!ticketRow.pdf_path) {
+        db.prepare('UPDATE tickets SET pdf_path = ? WHERE id = ?').run(relativePdfPath, ticketId);
+      }
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${ticketRow.folio}.pdf"`);
+    fs.createReadStream(fullPath).pipe(res);
+  } catch (err) {
+    next(err);
   }
-
-  const db = getDb();
-  const ticket = db
-    .prepare('SELECT folio, pdf_path FROM tickets WHERE id = ?')
-    .get(ticketId) as { folio: string; pdf_path: string | null } | undefined;
-
-  if (!ticket || !ticket.pdf_path) {
-    res.status(404).json({ error: 'No se encontró el comprobante PDF.' });
-    return;
-  }
-
-  const fullPath = resolveUploadPathSafe(ticket.pdf_path);
-  if (!fullPath || !fs.existsSync(fullPath)) {
-    res.status(404).json({ error: 'El archivo PDF del comprobante no existe en disco.' });
-    return;
-  }
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="${ticket.folio}.pdf"`);
-  fs.createReadStream(fullPath).pipe(res);
 });
 
 // ============================================================================
@@ -697,6 +846,15 @@ router.post('/debt-payments', (req, res) => {
     )
     .get(paymentId) as DebtPaymentRecord;
 
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'debt_payment',
+    entityType: 'debt_payment',
+    entityId: paymentId,
+    summary: `Registró abono de $${monto.toFixed(2)} (${metodo_pago}) para ${payment.patient_apellidos}, ${payment.patient_nombres} — Saldo restante: $${nextSaldo.toFixed(2)}`,
+  });
+
   res.status(201).json({ payment, saldo_pendiente: nextSaldo });
 });
 
@@ -769,6 +927,15 @@ router.post('/expenses', (req, res) => {
     .prepare('SELECT * FROM expenses WHERE id = ?')
     .get(info.lastInsertRowid) as ExpenseRecord;
 
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'expense_create',
+    entityType: 'expense',
+    entityId: expense.id,
+    summary: `Registró gasto "${expense.descripcion}" (${expense.categoria}) por $${expense.monto.toFixed(2)} (${expense.metodo_pago})`,
+  });
+
   res.status(201).json({ expense });
 });
 
@@ -785,11 +952,22 @@ router.delete('/expenses/:id', (req, res) => {
   }
 
   const db = getDb();
+  const existingExp = db
+    .prepare('SELECT descripcion, monto FROM expenses WHERE id = ?')
+    .get(id) as { descripcion: string; monto: number } | undefined;
   const result = db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
   if (result.changes === 0) {
     res.status(404).json({ error: 'Gasto no encontrado.' });
     return;
   }
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'expense_delete',
+    entityType: 'expense',
+    entityId: id,
+    summary: `Eliminó gasto #${id}${existingExp ? `: "${existingExp.descripcion}" ($${existingExp.monto.toFixed(2)})` : ''}`,
+  });
   res.json({ ok: true });
 });
 

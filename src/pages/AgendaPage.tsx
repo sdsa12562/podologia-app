@@ -321,7 +321,7 @@ export function AgendaPage({
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Fase 3 • Agenda Clínica
+            Agenda Clínica
           </p>
           <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Agenda e inasistencias
@@ -643,8 +643,8 @@ export function AgendaPage({
                                     </span>
                                   )}
                                   {appt.es_vip === 1 && (
-                                    <span className="inline-flex items-center gap-0.5 rounded-md bg-teal-100 px-2 py-0.5 text-[11px] font-bold text-teal-900">
-                                      <Star className="h-3 w-3" />
+                                    <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-amber-950 shadow-sm">
+                                      <Star className="h-3 w-3 fill-amber-700 text-amber-800" />
                                       VIP
                                     </span>
                                   )}

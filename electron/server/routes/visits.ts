@@ -2,9 +2,11 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
 import type {
+  PhotoComparisonRecord,
   PhotoMoment,
   PodogramaData,
   PodogramaFindingType,
@@ -26,10 +28,16 @@ const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'onicocriptosis',
   'onicomicosis',
   'hiperqueratosis',
+  'heloma',
+  'xerosis',
+  'creatoderma',
+  'pie_de_atleta',
+  'ampolla',
   'verruga',
   'ulcera',
   'fisura',
   'inflamacion',
+  'dolor',
   'otro',
 ]);
 
@@ -186,12 +194,17 @@ function hydrateVisit(visitRow: VisitRecord & { created_by_name?: string | null 
     )
     .all(visitRow.id) as VisitPhotoRecord[];
 
+  const comparisons = db
+    .prepare('SELECT * FROM photo_comparisons WHERE visit_id = ? ORDER BY id DESC')
+    .all(visitRow.id) as PhotoComparisonRecord[];
+
   return {
     ...visitRow,
     created_by_name: visitRow.created_by_name ?? null,
     procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
     podograma: parseStoredPodograma(visitRow.podograma_json),
     photos,
+    comparisons,
   };
 }
 
@@ -338,6 +351,17 @@ router.post('/patients/:patientId/visits', (req, res) => {
       'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
     ).run(patientId);
 
+    // Auto-VIP rule: active within 1 year and >= 3 consultations in the current calendar year (01/01/YYYY..12/31/YYYY)
+    const currentYear = new Date().getFullYear();
+    const yearCountRow = db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND fecha >= ? AND fecha <= ?'
+      )
+      .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
+    if (yearCountRow.cnt >= 3) {
+      db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(patientId);
+    }
+
     if (appointment_id !== null) {
       db.prepare("UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?").run(
         patientId,
@@ -351,8 +375,18 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const newVisitId = createTx();
   const visit = getVisitById(newVisitId);
   const updatedCounts = db
-    .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
-    .get(patientId) as { consultas_completadas: number };
+    .prepare('SELECT consultas_completadas, apellidos, nombres FROM patients WHERE id = ?')
+    .get(patientId) as { consultas_completadas: number; apellidos: string; nombres: string };
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'create',
+    entityType: 'visit',
+    entityId: newVisitId,
+    summary: `Registró consulta #${newVisitId} para ${updatedCounts.apellidos}, ${updatedCounts.nombres} (${fecha})`,
+    details: { patient_id: patientId, procedimientos_count: procedimientos.length, markers_count: podograma.markers.length },
+  });
 
   res.status(201).json({
     visit,
@@ -433,6 +467,15 @@ router.put('/visits/:visitId', (req, res) => {
     referencia_medica,
   });
 
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'update',
+    entityType: 'visit',
+    entityId: visitId,
+    summary: `Editó consulta clínica #${visitId} (${fecha})`,
+  });
+
   res.json({ visit: getVisitById(visitId) });
 });
 
@@ -466,9 +509,13 @@ router.delete('/visits/:visitId', (req, res) => {
   const photos = db
     .prepare('SELECT file_path FROM visit_photos WHERE visit_id = ?')
     .all(visitId) as { file_path: string }[];
+  const comparisons = db
+    .prepare('SELECT file_path FROM photo_comparisons WHERE visit_id = ?')
+    .all(visitId) as { file_path: string }[];
 
   try {
     const deleteTx = db.transaction(() => {
+      db.prepare('DELETE FROM photo_comparisons WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visit_photos WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visits WHERE id = ?').run(visitId);
       db.prepare(
@@ -480,10 +527,22 @@ router.delete('/visits/:visitId', (req, res) => {
     for (const p of photos) {
       safeUnlinkUpload(p.file_path);
     }
+    for (const c of comparisons) {
+      safeUnlinkUpload(c.file_path);
+    }
 
     const updatedCounts = db
       .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
       .get(existing.patient_id) as { consultas_completadas: number };
+
+    logActivity({
+      user: req.user,
+      module: 'visits',
+      action: 'delete',
+      entityType: 'visit',
+      entityId: visitId,
+      summary: `Eliminó consulta clínica #${visitId} (Expediente #${existing.patient_id})`,
+    });
 
     res.json({
       ok: true,
@@ -579,6 +638,15 @@ router.post('/visits/:visitId/photos', (req, res) => {
     .prepare('SELECT * FROM visit_photos WHERE id = ?')
     .get(info.lastInsertRowid) as VisitPhotoRecord;
 
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'photo_upload',
+    entityType: 'visit_photo',
+    entityId: photo.id,
+    summary: `Subió foto clínica (${momento}) en consulta #${visit.id}`,
+  });
+
   res.status(201).json({ photo });
 });
 
@@ -636,6 +704,146 @@ router.delete('/visits/photos/:photoId', (req, res) => {
 
   db.prepare('DELETE FROM visit_photos WHERE id = ?').run(photoId);
   safeUnlinkUpload(photo.file_path);
+  res.json({ ok: true });
+});
+
+/**
+ * POST /api/visits/:visitId/comparisons
+ * Saves a side-by-side Before & After composite comparison image permanently to disk and DB.
+ */
+router.post('/visits/:visitId/comparisons', (req, res) => {
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'Identificador de consulta inválido.' });
+    return;
+  }
+
+  const db = getDb();
+  const visit = db.prepare('SELECT id, patient_id FROM visits WHERE id = ?').get(visitId) as
+    | { id: number; patient_id: number }
+    | undefined;
+  if (!visit) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) {
+    res.status(400).json({ error: 'Formato de imagen de comparativa no válido.' });
+    return;
+  }
+
+  const mimeType = match[1].toLowerCase();
+  const ext = MIME_TO_EXT[mimeType] ?? '.png';
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_PHOTO_BYTES) {
+    res.status(400).json({ error: 'El archivo de comparativa está vacío o excede 12 MB.' });
+    return;
+  }
+
+  const titulo =
+    toNullableText(body.titulo) ?? `Comparativa Antes y Después (${getLocalTodayIso()})`;
+  const nota = toNullableText(body.nota);
+  const beforePhotoId =
+    body.before_photo_id && Number.isInteger(Number(body.before_photo_id))
+      ? Number(body.before_photo_id)
+      : null;
+  const afterPhotoId =
+    body.after_photo_id && Number.isInteger(Number(body.after_photo_id))
+      ? Number(body.after_photo_id)
+      : null;
+
+  const filename = `comparativa-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+  const relativePath = path.posix.join(
+    'patients',
+    String(visit.patient_id),
+    'comparisons',
+    filename
+  );
+  const fullPath = resolveUploadPathSafe(relativePath);
+  if (!fullPath) {
+    res.status(400).json({ error: 'Ruta de almacenamiento inválida.' });
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, buffer);
+
+  const info = db
+    .prepare(
+      `INSERT INTO photo_comparisons (
+        patient_id, visit_id, before_photo_id, after_photo_id, titulo, nota, file_path, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      visit.patient_id,
+      visit.id,
+      beforePhotoId,
+      afterPhotoId,
+      titulo,
+      nota,
+      relativePath,
+      req.user?.id ?? null
+    );
+
+  const comparison = db
+    .prepare('SELECT * FROM photo_comparisons WHERE id = ?')
+    .get(info.lastInsertRowid) as PhotoComparisonRecord;
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'comparison_save',
+    entityType: 'photo_comparison',
+    entityId: comparison.id,
+    summary: `Guardó comparativa Antes/Después "${titulo}" en consulta #${visit.id}`,
+  });
+
+  res.status(201).json({ comparison });
+});
+
+router.get('/visits/comparisons/:id/file', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+  const db = getDb();
+  const comp = db
+    .prepare('SELECT * FROM photo_comparisons WHERE id = ?')
+    .get(id) as PhotoComparisonRecord | undefined;
+  if (!comp) {
+    res.status(404).json({ error: 'Comparativa no encontrada.' });
+    return;
+  }
+  const fullPath = resolveUploadPathSafe(comp.file_path);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'El archivo de comparativa no existe en disco.' });
+    return;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  res.setHeader('Content-Type', EXT_TO_MIME[ext] ?? 'image/png');
+  fs.createReadStream(fullPath).pipe(res);
+});
+
+router.delete('/visits/comparisons/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+  const db = getDb();
+  const comp = db
+    .prepare('SELECT * FROM photo_comparisons WHERE id = ?')
+    .get(id) as PhotoComparisonRecord | undefined;
+  if (!comp) {
+    res.status(404).json({ error: 'Comparativa no encontrada.' });
+    return;
+  }
+  db.prepare('DELETE FROM photo_comparisons WHERE id = ?').run(id);
+  safeUnlinkUpload(comp.file_path);
   res.json({ ok: true });
 });
 

@@ -1,0 +1,809 @@
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  Sliders,
+  Sun,
+  Type,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { apiClient } from '../api/client';
+import type { AppSettings, BackupFileInfo, StorageStats, User } from '../types';
+
+interface SettingsModalProps {
+  open: boolean;
+  user: User;
+  settings: AppSettings;
+  onClose: () => void;
+  onSettingsUpdated: (next: AppSettings) => void;
+  onDataRestored: () => void;
+}
+
+const FONT_SIZE_OPTIONS: {
+  value: AppSettings['font_size'];
+  label: string;
+  sample: string;
+}[] = [
+  { value: 'small', label: 'Pequeña', sample: 'Aa' },
+  { value: 'normal', label: 'Normal', sample: 'Aa' },
+  { value: 'large', label: 'Grande', sample: 'Aa' },
+  { value: 'xlarge', label: 'Extra grande', sample: 'Aa' },
+];
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(2)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+function formatDateTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('es-MX', {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function SettingsModal({
+  open,
+  user,
+  settings,
+  onClose,
+  onSettingsUpdated,
+  onDataRestored,
+}: SettingsModalProps) {
+  const isAdmin = user.role === 'podologa';
+  const [storage, setStorage] = useState<StorageStats | null>(null);
+  const [backups, setBackups] = useState<BackupFileInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [footerDraft, setFooterDraft] = useState(settings.custom_footer);
+  const [savingFooter, setSavingFooter] = useState(false);
+  const [savingPref, setSavingPref] = useState(false);
+
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [downloadingFilename, setDownloadingFilename] = useState<string | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
+    label: string;
+    filename?: string;
+    zipPath?: string;
+  } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    setFooterDraft(settings.custom_footer);
+  }, [settings.custom_footer]);
+
+  useEffect(() => {
+    if (!open) return;
+    setFeedback(null);
+    setPendingRestore(null);
+    void refreshServerData();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !restoring) {
+        if (pendingRestore) {
+          setPendingRestore(null);
+        } else {
+          onClose();
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, restoring, pendingRestore, onClose]);
+
+  async function refreshServerData() {
+    setLoading(true);
+    try {
+      const res = await apiClient.getSettings();
+      onSettingsUpdated(res.settings);
+      setFooterDraft(res.settings.custom_footer);
+      setStorage(res.storage);
+      setBackups(res.backups);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo cargar la configuración.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleUpdatePreference(partial: Partial<AppSettings>, successMsg?: string) {
+    setSavingPref(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.updateSettings(partial);
+      onSettingsUpdated(res.settings);
+      setStorage(res.storage);
+      setBackups(res.backups);
+      if (successMsg) {
+        setFeedback({ type: 'success', text: successMsg });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar el ajuste.',
+      });
+    } finally {
+      setSavingPref(false);
+    }
+  }
+
+  async function handleSaveFooter() {
+    setSavingFooter(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.updateSettings({ custom_footer: footerDraft.trim() });
+      onSettingsUpdated(res.settings);
+      setFooterDraft(res.settings.custom_footer);
+      setFeedback({
+        type: 'success',
+        text: 'Pie de página personalizado guardado. Se aplicará en la app y en los PDFs.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar el pie de página.',
+      });
+    } finally {
+      setSavingFooter(false);
+    }
+  }
+
+  async function handleOpenDataFolder() {
+    setFeedback(null);
+    if (window.podologiaAPI?.openDataDir) {
+      const result = await window.podologiaAPI.openDataDir();
+      if (!result.ok) {
+        setFeedback({
+          type: 'error',
+          text: result.error || 'No se pudo abrir la carpeta en el Explorador de archivos.',
+        });
+      }
+    } else {
+      setFeedback({
+        type: 'error',
+        text: 'Abrir carpeta solo está disponible desde la aplicación de escritorio.',
+      });
+    }
+  }
+
+  async function handleCreateBackupNow(chooseFolder: boolean) {
+    setCreatingBackup(true);
+    setFeedback(null);
+    try {
+      let targetDir: string | undefined;
+      if (chooseFolder && window.podologiaAPI?.selectBackupDir) {
+        const picked = await window.podologiaAPI.selectBackupDir();
+        if (!picked) {
+          setCreatingBackup(false);
+          return;
+        }
+        targetDir = picked;
+      }
+
+      const res = await apiClient.createBackupNow(targetDir);
+      setStorage(res.storage);
+      setBackups(res.backups);
+      setFeedback({
+        type: 'success',
+        text: targetDir
+          ? `Respaldo creado correctamente en: ${res.backup.fullPath} (${formatBytes(res.backup.sizeBytes)})`
+          : `Respaldo local creado: ${res.backup.filename} (${formatBytes(res.backup.sizeBytes)})`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo crear el respaldo.',
+      });
+    } finally {
+      setCreatingBackup(false);
+    }
+  }
+
+  async function handleDownloadBackup(filename: string) {
+    setDownloadingFilename(filename);
+    setFeedback(null);
+    try {
+      const blob = await apiClient.fetchBackupZipBlob(filename);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo descargar el respaldo.',
+      });
+    } finally {
+      setDownloadingFilename(null);
+    }
+  }
+
+  async function handlePickExternalRestoreFile() {
+    if (!isAdmin) return;
+    setFeedback(null);
+    if (!window.podologiaAPI?.selectRestoreFile) {
+      setFeedback({
+        type: 'error',
+        text: 'Seleccionar un archivo .zip externo requiere la aplicación de escritorio.',
+      });
+      return;
+    }
+    const zipPath = await window.podologiaAPI.selectRestoreFile();
+    if (!zipPath) return;
+    setPendingRestore({
+      label: zipPath,
+      zipPath,
+    });
+  }
+
+  async function handleConfirmRestore() {
+    if (!pendingRestore || !isAdmin) return;
+    setRestoring(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.restoreBackup({
+        filename: pendingRestore.filename,
+        zipPath: pendingRestore.zipPath,
+      });
+      onSettingsUpdated(res.settings);
+      setStorage(res.storage);
+      setBackups(res.backups);
+      setPendingRestore(null);
+      setFeedback({
+        type: 'success',
+        text: `Respaldo restaurado correctamente. Se guardó copia de seguridad previa: ${res.safetyBackupFilename}`,
+      });
+      onDataRestored();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo restaurar el respaldo.',
+      });
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Configuración del sistema"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !restoring) {
+          onClose();
+        }
+      }}
+    >
+      <div className="relative flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+              <Sliders className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-xl font-extrabold text-slate-900">Configuración</h2>
+              <p className="text-xs font-medium text-slate-500">
+                Apariencia, tamaño de interfaz, pie de página y respaldos locales
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={restoring}
+            aria-label="Cerrar configuración"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 space-y-6 overflow-y-auto p-6">
+          {feedback && (
+            <div
+              role="status"
+              className={`flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm font-semibold ${
+                feedback.type === 'success'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-red-300 bg-red-50 text-red-800'
+              }`}
+            >
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+              )}
+              <span className="break-all">{feedback.text}</span>
+            </div>
+          )}
+
+          {/* Section 1: Appearance (Day / Night + Interface Font Size) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Day / Night Mode */}
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex items-center gap-2">
+                {settings.theme === 'dark' ? (
+                  <Moon className="h-5 w-5 text-emerald-600" />
+                ) : (
+                  <Sun className="h-5 w-5 text-amber-500" />
+                )}
+                <h3 className="text-base font-bold text-slate-900">Modo Día / Noche</h3>
+              </div>
+              <p className="mb-4 text-xs text-slate-500">
+                Cambia la iluminación de la pantalla para mayor comodidad visual en consulta.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => void handleUpdatePreference({ theme: 'light' })}
+                  className={`flex min-h-[54px] items-center justify-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-bold transition ${
+                    settings.theme === 'light'
+                      ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Sun className="h-5 w-5 text-amber-500" />
+                  <span>Modo Día</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => void handleUpdatePreference({ theme: 'dark' })}
+                  className={`flex min-h-[54px] items-center justify-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-bold transition ${
+                    settings.theme === 'dark'
+                      ? 'border-emerald-500 bg-emerald-900/30 text-emerald-300 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Moon className="h-5 w-5 text-indigo-400" />
+                  <span>Modo Noche</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Interface Font Size */}
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Type className="h-5 w-5 text-emerald-600" />
+                <h3 className="text-base font-bold text-slate-900">Tamaño de letra de interfaz</h3>
+              </div>
+              <p className="mb-4 text-xs text-slate-500">
+                Ajusta el tamaño del texto y botones en toda la aplicación.
+              </p>
+              <div className="grid grid-cols-4 gap-2">
+                {FONT_SIZE_OPTIONS.map((opt) => {
+                  const active = settings.font_size === opt.value;
+                  const sampleSize =
+                    opt.value === 'small'
+                      ? 'text-xs'
+                      : opt.value === 'normal'
+                      ? 'text-sm'
+                      : opt.value === 'large'
+                      ? 'text-base'
+                      : 'text-lg';
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={savingPref}
+                      onClick={() => void handleUpdatePreference({ font_size: opt.value })}
+                      className={`flex min-h-[58px] flex-col items-center justify-center rounded-xl border-2 px-2 py-2 transition ${
+                        active
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className={`font-extrabold ${sampleSize}`}>{opt.sample}</span>
+                      <span className="mt-0.5 text-[11px] font-semibold">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+
+          {/* Section 2: Custom Footer */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">Pie de página personalizado</h3>
+              {!isAdmin && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                  Solo Administradora
+                </span>
+              )}
+            </div>
+            <p className="mb-3 text-xs text-slate-500">
+              Se muestra en la parte inferior de la aplicación y en el pie de página de los PDFs
+              generados (cartas de consentimiento, informes de mapa podal y tickets).
+            </p>
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <input
+                type="text"
+                value={footerDraft}
+                disabled={!isAdmin || savingFooter}
+                onChange={(e) => setFooterDraft(e.target.value)}
+                placeholder="Ej. Cuidando Tus Pies · Tel. 667-000-0000 · Culiacán, Sinaloa"
+                className="min-h-[48px] flex-1 rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:opacity-60"
+              />
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={savingFooter}
+                  onClick={() => void handleSaveFooter()}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{savingFooter ? 'Guardando...' : 'Guardar pie de página'}</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Section 3: Data Folder & Storage */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-5 w-5 text-emerald-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Carpeta de datos y almacenamiento local
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshServerData()}
+                  disabled={loading}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                  <span>Actualizar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDataFolder()}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-800 px-4 text-xs font-bold text-white hover:bg-slate-900"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span>Abrir en Explorador</span>
+                </button>
+              </div>
+            </div>
+
+            {storage ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Ruta local de la clínica
+                  </p>
+                  <p className="mt-0.5 break-all font-mono text-xs font-semibold text-slate-800">
+                    {storage.dataDir}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">Base de datos</p>
+                    <p className="mt-1 text-base font-extrabold text-slate-900">
+                      {formatBytes(storage.dbSizeBytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">Fotos y PDFs</p>
+                    <p className="mt-1 text-base font-extrabold text-slate-900">
+                      {formatBytes(storage.uploadsSizeBytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">Respaldos (.zip)</p>
+                    <p className="mt-1 text-base font-extrabold text-slate-900">
+                      {formatBytes(storage.backupsSizeBytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                    <p className="text-[11px] font-semibold text-emerald-700">Total usado</p>
+                    <p className="mt-1 text-base font-extrabold text-emerald-900">
+                      {formatBytes(storage.totalSizeBytes)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500">Cargando información de almacenamiento...</p>
+            )}
+          </section>
+
+          {/* Section 4: Local Backups & Restore */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Database className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Respaldos y restauración (podologia.db + uploads/)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Exporta un paquete .zip completo a una memoria USB o carpeta externa, o
+                    programa respaldos automáticos diarios.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 1-click Backup Actions */}
+            <div className="mb-4 flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={creatingBackup}
+                onClick={() => void handleCreateBackupNow(true)}
+                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+              >
+                <Download className="h-5 w-5" />
+                <span>
+                  {creatingBackup
+                    ? 'Generando respaldo .zip...'
+                    : 'Crear respaldo ahora (Carpeta / USB)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={creatingBackup}
+                onClick={() => void handleCreateBackupNow(false)}
+                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-bold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-60"
+              >
+                <Database className="h-4 w-4" />
+                <span>Respaldo rápido en carpeta local</span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => void handlePickExternalRestoreFile()}
+                  className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-sm font-bold text-amber-900 transition hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>Restaurar desde archivo .zip / USB</span>
+                </button>
+              )}
+            </div>
+
+            {/* Automatic Daily Schedule */}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4">
+              <div>
+                <p className="text-sm font-bold text-slate-900">
+                  Respaldo automático diario local
+                </p>
+                <p className="text-xs text-slate-500">
+                  Guarda automáticamente una copia al abrir el sistema cada día y conserva los
+                  últimos respaldos en <span className="font-mono">backups/</span>.
+                  {settings.last_auto_backup_date
+                    ? ` Último automático: ${settings.last_auto_backup_date}.`
+                    : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                  <span>Conservar:</span>
+                  <select
+                    disabled={!isAdmin || savingPref}
+                    value={settings.auto_backup_retention}
+                    onChange={(e) =>
+                      void handleUpdatePreference(
+                        { auto_backup_retention: Number(e.target.value) },
+                        'Retención de respaldos automáticos actualizada.'
+                      )
+                    }
+                    className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800 disabled:opacity-60"
+                  >
+                    <option value={3}>Últimos 3 días</option>
+                    <option value={7}>Últimos 7 días</option>
+                    <option value={14}>Últimos 14 días</option>
+                    <option value={30}>Últimos 30 días</option>
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={!isAdmin || savingPref}
+                  onClick={() =>
+                    void handleUpdatePreference(
+                      { auto_backup_enabled: !settings.auto_backup_enabled },
+                      !settings.auto_backup_enabled
+                        ? 'Respaldo automático diario activado.'
+                        : 'Respaldo automático diario pausado.'
+                    )
+                  }
+                  className={`min-h-[40px] rounded-xl px-4 text-xs font-extrabold transition disabled:opacity-60 ${
+                    settings.auto_backup_enabled
+                      ? 'bg-emerald-700 text-white'
+                      : 'border border-slate-300 bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {settings.auto_backup_enabled ? 'Activo' : 'Desactivado'}
+                </button>
+              </div>
+            </div>
+
+            {/* Existing Backups List */}
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Respaldos guardados en esta computadora ({backups.length})
+                </p>
+                {!isAdmin && (
+                  <span className="text-xs font-semibold text-amber-700">
+                    Solo la Administradora puede restaurar respaldos
+                  </span>
+                )}
+              </div>
+
+              {backups.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-sm text-slate-500">
+                  Aún no hay respaldos guardados en la carpeta local. Usa el botón{' '}
+                  <span className="font-bold">Crear respaldo ahora</span> para generar el primero.
+                </div>
+              ) : (
+                <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                  {backups.map((b) => (
+                    <div
+                      key={b.filename}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-mono text-xs font-bold text-slate-900">
+                            {b.filename}
+                          </span>
+                          {b.isAuto && (
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                              Automático
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {formatDateTime(b.createdAt)} · {formatBytes(b.sizeBytes)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={downloadingFilename === b.filename}
+                          onClick={() => void handleDownloadBackup(b.filename)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>
+                            {downloadingFilename === b.filename ? 'Bajando...' : 'Descargar'}
+                          </span>
+                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={restoring}
+                            onClick={() =>
+                              setPendingRestore({
+                                label: b.filename,
+                                filename: b.filename,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>Restaurar</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end border-t border-slate-200 px-6 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={restoring}
+            className="min-h-[44px] rounded-xl bg-slate-900 px-6 text-sm font-bold text-white transition hover:bg-slate-800 disabled:opacity-50"
+          >
+            Listo
+          </button>
+        </div>
+
+        {/* Restore Confirmation Overlay */}
+        {pendingRestore && isAdmin && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/60 p-6 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-amber-300 bg-white p-6 shadow-2xl">
+              <div className="mb-3 flex items-center gap-3 text-amber-700">
+                <ShieldAlert className="h-7 w-7 shrink-0" />
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  ¿Confirmar restauración de respaldo?
+                </h3>
+              </div>
+              <p className="text-sm text-slate-700">
+                Se reemplazará la base de datos (<span className="font-mono">podologia.db</span>) y
+                la carpeta de archivos (<span className="font-mono">uploads/</span>) con el
+                contenido de:
+              </p>
+              <p className="mt-2 break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-bold text-slate-900">
+                {pendingRestore.label}
+              </p>
+              <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                Seguridad automática: Antes de restaurar, el sistema guardará un respaldo de
+                seguridad de los datos actuales.
+              </p>
+              <div className="mt-5 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => setPendingRestore(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => void handleConfirmRestore()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-600 px-5 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <RotateCcw className={`h-4 w-4 ${restoring ? 'animate-spin' : ''}`} />
+                  <span>{restoring ? 'Restaurando...' : 'Sí, restaurar ahora'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -15,9 +15,16 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { PatientForm } from '../components/PatientForm';
-import type { Patient, PatientFilter, PatientPayload, PatientSummaryCounts } from '../types';
+import type {
+  Patient,
+  PatientFilter,
+  PatientPayload,
+  PatientSummaryCounts,
+  UserRole,
+} from '../types';
 
 interface PatientsPageProps {
+  currentUserRole: UserRole;
   onOpenPatient: (patientId: number) => void;
 }
 
@@ -25,6 +32,8 @@ const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
 const INITIAL_SUMMARY: PatientSummaryCounts = {
   total: 0,
+  active: 0,
+  inactive: 0,
   diabetes: 0,
   allergies: 0,
   recurrent: 0,
@@ -41,7 +50,7 @@ function formatMxn(amount: number): string {
   }).format(amount);
 }
 
-export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
+export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPageProps) {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [summary, setSummary] = useState<PatientSummaryCounts>(INITIAL_SUMMARY);
   const [searchQuery, setSearchQuery] = useState('');
@@ -88,13 +97,21 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
     onOpenPatient(created.id);
   }
 
-  const filterChips: { id: PatientFilter; label: string; count: number; danger?: boolean }[] = [
+  const filterChips: {
+    id: PatientFilter;
+    label: string;
+    count: number;
+    danger?: boolean;
+    gold?: boolean;
+  }[] = [
     { id: 'all', label: 'Todos', count: summary.total },
+    { id: 'active', label: 'Activos', count: summary.active },
+    { id: 'inactive', label: 'Inactivos', count: summary.inactive },
+    { id: 'vip', label: 'VIP', count: summary.vip, gold: true },
     { id: 'diabetes', label: 'Diabetes', count: summary.diabetes, danger: true },
     { id: 'allergies', label: 'Alergias', count: summary.allergies, danger: true },
     { id: 'out_of_scope', label: 'Fuera de competencia', count: summary.out_of_scope, danger: true },
     { id: 'recurrent', label: 'Recurrentes', count: summary.recurrent },
-    { id: 'vip', label: 'VIP', count: summary.vip },
     { id: 'debt', label: 'Con adeudo', count: summary.debt, danger: true },
   ];
 
@@ -162,18 +179,26 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
                   isSelected
                     ? chip.danger
                       ? 'border-red-700 bg-red-700 text-white'
-                      : 'border-emerald-700 bg-emerald-700 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      : chip.gold
+                        ? 'border-amber-500 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-amber-950 shadow-sm'
+                        : 'border-emerald-700 bg-emerald-700 text-white'
+                    : chip.gold
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 <span>{chip.label}</span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-bold ${
                     isSelected
-                      ? 'bg-white/20 text-white'
+                      ? chip.gold
+                        ? 'bg-amber-950/15 text-amber-950'
+                        : 'bg-white/20 text-white'
                       : chip.danger && chip.count > 0
                         ? 'bg-red-100 text-red-700'
-                        : 'bg-slate-200 text-slate-700'
+                        : chip.gold && chip.count > 0
+                          ? 'bg-amber-200 text-amber-950'
+                          : 'bg-slate-200 text-slate-700'
                   }`}
                 >
                   {chip.count}
@@ -285,6 +310,8 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
             const hasAllergies = Boolean(patient.alergias_medicamentos?.trim());
             const isOutOfScope = patient.fuera_de_competencia === 1;
             const hasDebt = patient.saldo_pendiente > 0;
+            const isVip = patient.es_vip === 1;
+            const isActiveExpediente = patient.estado_expediente === 'activo';
 
             return (
               <button
@@ -294,13 +321,13 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
                 className={`group flex w-full flex-col justify-between gap-3 rounded-2xl border-2 bg-white p-4 text-left shadow-sm transition hover:border-emerald-500 hover:shadow-md sm:flex-row sm:items-center sm:p-5 ${
                   isOutOfScope
                     ? 'border-red-300 bg-red-50/30'
-                    : hasDiabetes || hasAllergies
-                      ? 'border-slate-200'
+                    : isVip
+                      ? 'border-amber-400 bg-gradient-to-r from-amber-50/40 via-white to-yellow-50/30'
                       : 'border-slate-200'
                 }`}
               >
                 <div className="min-w-0 space-y-2">
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <h3 className="text-lg font-extrabold text-slate-900 group-hover:text-emerald-800">
                       {patient.apellidos},{' '}
                       <span className="font-semibold text-slate-700">{patient.nombres}</span>
@@ -310,9 +337,23 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
                         {patient.edad} años
                       </span>
                     )}
-                    {patient.es_vip === 1 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-bold text-teal-900">
-                        <Star className="h-3.5 w-3.5" />
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                        isActiveExpediente
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isActiveExpediente ? 'bg-emerald-600' : 'bg-slate-500'
+                        }`}
+                      />
+                      {isActiveExpediente ? 'Activo' : 'Inactivo'}
+                    </span>
+                    {isVip && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-amber-950 shadow-sm">
+                        <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                         VIP
                       </span>
                     )}
@@ -361,10 +402,17 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
                           Alergia: {patient.alergias_medicamentos}
                         </span>
                       )}
+                      {patient.tiene_leucemia === 1 && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-purple-700 px-2.5 py-1 text-xs font-extrabold text-white">
+                          <AlertOctagon className="h-3.5 w-3.5" />
+                          LEUCEMIA{patient.leucemia_detalle ? `: ${patient.leucemia_detalle}` : ''}
+                        </span>
+                      )}
                       {hasHypertension && (
                         <span className="inline-flex items-center gap-1 rounded-lg bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-900">
                           <HeartPulse className="h-3.5 w-3.5 text-rose-700" />
                           Hipertensión
+                          {patient.hipertension_detalle ? `: ${patient.hipertension_detalle}` : ''}
                         </span>
                       )}
                       {hasDebt && (
@@ -389,6 +437,7 @@ export function PatientsPage({ onOpenPatient }: PatientsPageProps) {
 
       {showNewModal && (
         <PatientForm
+          currentUserRole={currentUserRole}
           onSubmit={handleCreatePatient}
           onCancel={() => setShowNewModal(false)}
         />

@@ -18,25 +18,74 @@ export interface FindingToolMeta {
 
 export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   {
+    type: 'hiperqueratosis',
+    label: 'Callo / Hiperqueratosis',
+    shortLabel: 'Callo',
+    color: '#d97706',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
+  },
+  {
+    type: 'heloma',
+    label: 'Heloma',
+    shortLabel: 'Heloma',
+    color: '#f59e0b',
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-400',
+  },
+  {
+    type: 'xerosis',
+    label: 'Xerosis',
+    shortLabel: 'Xerosis',
+    color: '#0891b2',
+    badgeClass: 'bg-cyan-100 text-cyan-900 border-cyan-300',
+  },
+  {
+    type: 'creatoderma',
+    label: 'Creatoderma (Queratodermia)',
+    shortLabel: 'Creatoderma',
+    color: '#92400e',
+    badgeClass: 'bg-orange-100 text-orange-950 border-orange-300',
+  },
+  {
+    type: 'pie_de_atleta',
+    label: 'Pie de Atleta',
+    shortLabel: 'Pie de Atleta',
+    color: '#16a34a',
+    badgeClass: 'bg-green-100 text-green-900 border-green-300',
+  },
+  {
+    type: 'ampolla',
+    label: 'Ampolla',
+    shortLabel: 'Ampolla',
+    color: '#0284c7',
+    badgeClass: 'bg-sky-100 text-sky-900 border-sky-300',
+  },
+  {
+    type: 'ulcera',
+    label: 'Úlcera / Herida',
+    shortLabel: 'Úlcera / herida',
+    color: '#be123c',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
+  },
+  {
+    type: 'dolor',
+    label: 'Dolor localizado',
+    shortLabel: 'Dolor',
+    color: '#dc2626',
+    badgeClass: 'bg-red-100 text-red-900 border-red-300',
+  },
+  {
     type: 'onicocriptosis',
     label: 'Onicocriptosis (Uña encarnada)',
     shortLabel: 'Uña encarnada',
-    color: '#dc2626',
+    color: '#e11d48',
     badgeClass: 'bg-red-100 text-red-900 border-red-300',
   },
   {
     type: 'onicomicosis',
     label: 'Onicomicosis (Hongos)',
     shortLabel: 'Onicomicosis',
-    color: '#d97706',
-    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
-  },
-  {
-    type: 'hiperqueratosis',
-    label: 'Hiperqueratosis / Heloma (Callo)',
-    shortLabel: 'Callo / Heloma',
-    color: '#ea580c',
-    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+    color: '#ca8a04',
+    badgeClass: 'bg-yellow-100 text-yellow-900 border-yellow-300',
   },
   {
     type: 'verruga',
@@ -44,13 +93,6 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
     shortLabel: 'Verruga',
     color: '#7c3aed',
     badgeClass: 'bg-violet-100 text-violet-900 border-violet-300',
-  },
-  {
-    type: 'ulcera',
-    label: 'Úlcera / Lesión abierta',
-    shortLabel: 'Úlcera / Lesión',
-    color: '#be123c',
-    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
   },
   {
     type: 'fisura',
@@ -61,7 +103,7 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   },
   {
     type: 'inflamacion',
-    label: 'Inflamación / Dolor',
+    label: 'Inflamación',
     shortLabel: 'Inflamación',
     color: '#2563eb',
     badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
@@ -76,39 +118,51 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
 ];
 
 export function getFindingMeta(type: PodogramaFindingType): FindingToolMeta {
-  return PODOLOGIA_FINDING_TOOLS.find((t) => t.type === type) ?? PODOLOGIA_FINDING_TOOLS[7];
+  return (
+    PODOLOGIA_FINDING_TOOLS.find((t) => t.type === type) ??
+    PODOLOGIA_FINDING_TOOLS[PODOLOGIA_FINDING_TOOLS.length - 1]
+  );
 }
 
-function inferZoneName(foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number): string {
-  // Determine whether the big toe (hallux) is on the right or left side of this diagram
-  // Left dorsal: big toe is on the RIGHT (inner medial side); Left plantar: big toe is on the LEFT
-  // Right dorsal: big toe is on the LEFT (inner medial side); Right plantar: big toe is on the RIGHT
+export function getFootImageSrc(foot: PodogramaFoot, view: PodogramaView): string {
+  const prefix = foot === 'derecho' ? 'pd' : 'pi';
+  return `./assets/feet/${prefix}-${view}.jpg`;
+}
+
+export function inferFootZoneName(
+  foot: PodogramaFoot,
+  view: PodogramaView,
+  xPct: number,
+  yPct: number
+): string {
+  // PD dorsal: big toe is on LEFT; PI dorsal: big toe is on RIGHT
+  // PD plantar: big toe is on RIGHT; PI plantar: big toe is on LEFT
   const halluxOnRight =
     (foot === 'izquierdo' && view === 'dorsal') || (foot === 'derecho' && view === 'plantar');
   const medialPct = halluxOnRight ? xPct : 100 - xPct;
 
-  if (yPct <= 27) {
+  if (yPct <= 30) {
     if (medialPct >= 62) {
       return view === 'dorsal' ? '1er dedo / Uña (Hallux)' : 'Pulpejo 1er dedo';
     }
-    if (medialPct >= 44) {
+    if (medialPct >= 46) {
       return view === 'dorsal' ? '2do dedo / Uña' : '2do dedo plantar';
     }
-    if (medialPct >= 30) {
+    if (medialPct >= 34) {
       return view === 'dorsal' ? '3er dedo / Uña' : '3er dedo plantar';
     }
-    if (medialPct >= 18) {
+    if (medialPct >= 23) {
       return view === 'dorsal' ? '4to dedo / Uña' : '4to dedo plantar';
     }
     return view === 'dorsal' ? '5to dedo / Uña' : '5to dedo plantar';
   }
 
-  if (yPct <= 48) {
+  if (yPct <= 52) {
     return view === 'dorsal' ? 'Antepié dorsal' : 'Metatarso / Antepié plantar';
   }
 
-  if (yPct <= 73) {
-    if (medialPct >= 55) {
+  if (yPct <= 76) {
+    if (medialPct >= 54) {
       return view === 'dorsal' ? 'Empeine medial' : 'Arco plantar interno';
     }
     return view === 'dorsal' ? 'Empeine lateral' : 'Borde externo mediopié';
@@ -117,155 +171,94 @@ function inferZoneName(foot: PodogramaFoot, view: PodogramaView, xPct: number, y
   return view === 'dorsal' ? 'Tobillo / Retropié' : 'Talón / Calcáneo';
 }
 
-interface FootDiagramProps {
+interface FootCanvasCardProps {
   foot: PodogramaFoot;
   view: PodogramaView;
   markers: PodogramaMarker[];
   allMarkers: PodogramaMarker[];
   readOnly?: boolean;
+  large?: boolean;
   onPlaceMarker?: (foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number) => void;
   onRemoveMarker?: (markerId: string) => void;
 }
 
-function FootDiagram({
+export function FootCanvasCard({
   foot,
   view,
   markers,
   allMarkers,
-  readOnly,
+  readOnly = false,
+  large = false,
   onPlaceMarker,
   onRemoveMarker,
-}: FootDiagramProps) {
-  const title = `${foot === 'izquierdo' ? 'Pie Izquierdo' : 'Pie Derecho'} — ${
-    view === 'dorsal' ? 'Dorsal (Uñas)' : 'Plantar (Planta)'
+}: FootCanvasCardProps) {
+  const heading = `${foot === 'derecho' ? 'PIE DERECHO' : 'PIE IZQUIERDO'} · ${
+    view === 'dorsal' ? 'DORSAL' : 'PLANTAR'
   }`;
 
-  // Base SVG silhouette has the big toe (hallux) on the RIGHT side (x ~ 66).
-  // Mirror horizontally when hallux should appear on the LEFT.
-  const halluxOnRight =
-    (foot === 'izquierdo' && view === 'dorsal') || (foot === 'derecho' && view === 'plantar');
-
-  function handleSvgClick(event: React.MouseEvent<SVGSVGElement>) {
-    if (readOnly || !onPlaceMarker) {
-      return;
-    }
+  function handleClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (readOnly || !onPlaceMarker) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    const xPct = Math.max(4, Math.min(96, ((event.clientX - rect.left) / rect.width) * 100));
-    const yPct = Math.max(4, Math.min(96, ((event.clientY - rect.top) / rect.height) * 100));
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.max(3, Math.min(97, ((event.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(3, Math.min(97, ((event.clientY - rect.top) / rect.height) * 100));
     onPlaceMarker(foot, view, Number(xPct.toFixed(1)), Number(yPct.toFixed(1)));
   }
 
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
-      <p className="mb-2 text-center text-xs font-bold uppercase tracking-wide text-slate-600">
-        {title}
+    <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+      <p className="mb-2 text-center text-[11px] font-extrabold tracking-wider text-slate-500">
+        {heading}
       </p>
 
-      <div className="relative w-full max-w-[165px]">
-        <svg
-          viewBox="0 0 100 180"
-          onClick={handleSvgClick}
-          role="img"
-          aria-label={title}
-          className={`h-auto w-full select-none ${
-            readOnly ? 'cursor-default' : 'cursor-crosshair'
-          }`}
-        >
-          {/* Anatomical Foot Silhouette */}
-          <g transform={halluxOnRight ? undefined : 'translate(100, 0) scale(-1, 1)'}>
-            {/* Foot sole / body */}
-            <path
-              d="M 27 52
-                 C 20 62, 18 82, 23 108
-                 C 27 128, 28 148, 34 162
-                 C 40 174, 62 174, 69 162
-                 C 75 150, 74 132, 72 114
-                 C 70 96, 76 80, 79 64
-                 C 82 50, 76 42, 66 42
-                 C 52 42, 36 44, 27 52 Z"
-              fill={view === 'dorsal' ? '#fff7ed' : '#fef3c7'}
-              stroke="#94a3b8"
-              strokeWidth="2"
-            />
+      <div
+        onClick={handleClick}
+        className={`relative w-full overflow-hidden rounded-2xl border border-slate-100 bg-white select-none ${
+          large ? 'max-w-[360px]' : 'max-w-[190px]'
+        } ${readOnly ? 'cursor-default' : 'cursor-crosshair'}`}
+        style={{ aspectRatio: '3 / 4' }}
+      >
+        <img
+          src={getFootImageSrc(foot, view)}
+          alt={heading}
+          draggable={false}
+          className="pointer-events-none h-full w-full object-cover"
+        />
 
-            {/* Plantar arch & metatarsal subtle guide lines */}
-            {view === 'plantar' && (
-              <g stroke="#cbd5e1" strokeWidth="1.2" fill="none" strokeDasharray="3 2">
-                <ellipse cx="52" cy="64" rx="22" ry="11" />
-                <path d="M 68 82 C 56 92, 56 116, 68 128" />
-                <ellipse cx="51" cy="148" rx="15" ry="14" />
-              </g>
-            )}
-
-            {/* 5 Toes (1st big toe on right, 5th little toe on left) */}
-            {/* 1st toe (Hallux) */}
-            <ellipse cx="70" cy="24" rx="10.5" ry="15" fill="#fff7ed" stroke="#94a3b8" strokeWidth="2" />
-            {/* 2nd toe */}
-            <ellipse cx="52" cy="21" rx="6.8" ry="12.5" fill="#fff7ed" stroke="#94a3b8" strokeWidth="1.8" />
-            {/* 3rd toe */}
-            <ellipse cx="38" cy="25" rx="6" ry="11" fill="#fff7ed" stroke="#94a3b8" strokeWidth="1.8" />
-            {/* 4th toe */}
-            <ellipse cx="26" cy="32" rx="5.4" ry="9.5" fill="#fff7ed" stroke="#94a3b8" strokeWidth="1.8" />
-            {/* 5th toe */}
-            <ellipse cx="16.5" cy="42" rx="4.8" ry="8" fill="#fff7ed" stroke="#94a3b8" strokeWidth="1.8" />
-
-            {/* Nails visible in Dorsal view */}
-            {view === 'dorsal' && (
-              <g fill="#f1f5f9" stroke="#64748b" strokeWidth="1.1">
-                <rect x="63.5" y="13" width="13" height="11" rx="4" />
-                <rect x="48" y="12" width="8" height="8" rx="3" />
-                <rect x="34.5" y="17" width="7" height="7" rx="2.5" />
-                <rect x="23" y="25" width="6" height="6" rx="2" />
-                <rect x="14" y="36" width="5" height="5" rx="2" />
-              </g>
-            )}
-          </g>
-
-          {/* Placed Clinical Markers */}
-          {markers.map((marker) => {
-            const globalIndex = allMarkers.findIndex((m) => m.id === marker.id) + 1;
-            const meta = getFindingMeta(marker.type);
-            const cx = marker.x;
-            const cy = (marker.y / 100) * 180;
-            return (
-              <g
-                key={marker.id}
-                onClick={(e) => {
-                  if (!readOnly && onRemoveMarker) {
-                    e.stopPropagation();
-                    onRemoveMarker(marker.id);
-                  }
-                }}
-                className={readOnly ? undefined : 'cursor-pointer'}
-              >
-                <title>
-                  #{globalIndex} {meta.shortLabel} ({marker.zone})
-                  {marker.note ? ` — ${marker.note}` : ''}
-                  {readOnly ? '' : ' — Clic para quitar'}
-                </title>
-                <circle cx={cx} cy={cy} r="7.5" fill={meta.color} stroke="#ffffff" strokeWidth="2" />
-                <text
-                  x={cx}
-                  y={cy + 2.8}
-                  textAnchor="middle"
-                  fontSize="7.5"
-                  fontWeight="800"
-                  fill="#ffffff"
-                >
-                  {globalIndex}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+        {markers.map((marker) => {
+          const globalIndex = allMarkers.findIndex((m) => m.id === marker.id) + 1;
+          const meta = getFindingMeta(marker.type);
+          return (
+            <button
+              key={marker.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!readOnly && onRemoveMarker) {
+                  onRemoveMarker(marker.id);
+                }
+              }}
+              style={{
+                left: `${marker.x}%`,
+                top: `${marker.y}%`,
+                backgroundColor: meta.color,
+              }}
+              title={`#${globalIndex} ${meta.label} (${marker.zone})${
+                marker.note ? ` — ${marker.note}` : ''
+              }${readOnly ? '' : ' — Clic para quitar'}`}
+              className={`absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition ${
+                large ? 'h-8 w-8 text-xs hover:scale-110' : 'h-6 w-6 text-[10px]'
+              } ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
+            >
+              {globalIndex}
+            </button>
+          );
+        })}
       </div>
 
       {!readOnly && (
-        <p className="mt-1 text-[11px] font-medium text-slate-400">
-          Toca sobre el pie para marcar
+        <p className="mt-2 text-[11px] font-medium text-slate-400">
+          Toca el punto exacto en el pie para marcar
         </p>
       )}
     </div>
@@ -276,15 +269,29 @@ interface PodogramaEditorProps {
   value: PodogramaData;
   onChange?: (next: PodogramaData) => void;
   readOnly?: boolean;
+  /** 'tabs' shows the big focused 1-foot interactive canvas with PD/PI dorsal/plantar pills; 'grid' shows all 4 feet side-by-side */
+  layoutMode?: 'tabs' | 'grid';
 }
 
-export function PodogramaEditor({ value, onChange, readOnly = false }: PodogramaEditorProps) {
-  const [selectedTool, setSelectedTool] = useState<PodogramaFindingType>('onicocriptosis');
+// Grouped by foot: PI + PI together, and PD + PD together to avoid any confusion
+const VIEW_TABS: { foot: PodogramaFoot; view: PodogramaView; label: string }[] = [
+  { foot: 'izquierdo', view: 'dorsal', label: 'PI dorsal' },
+  { foot: 'izquierdo', view: 'plantar', label: 'PI plantar' },
+  { foot: 'derecho', view: 'dorsal', label: 'PD dorsal' },
+  { foot: 'derecho', view: 'plantar', label: 'PD plantar' },
+];
+
+export function PodogramaEditor({
+  value,
+  onChange,
+  readOnly = false,
+  layoutMode = 'grid',
+}: PodogramaEditorProps) {
+  const [selectedTool, setSelectedTool] = useState<PodogramaFindingType>('hiperqueratosis');
+  const [activeViewIdx, setActiveViewIdx] = useState(0); // PI dorsal default (PI + PI, PD + PD)
 
   function handlePlaceMarker(foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number) {
-    if (!onChange) {
-      return;
-    }
+    if (!onChange) return;
     const newMarker: PodogramaMarker = {
       id: `mk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       foot,
@@ -292,7 +299,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
       x: xPct,
       y: yPct,
       type: selectedTool,
-      zone: inferZoneName(foot, view, xPct, yPct),
+      zone: inferFootZoneName(foot, view, xPct, yPct),
     };
     onChange({
       ...value,
@@ -301,9 +308,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
   }
 
   function handleRemoveMarker(markerId: string) {
-    if (!onChange) {
-      return;
-    }
+    if (!onChange) return;
     onChange({
       ...value,
       markers: value.markers.filter((m) => m.id !== markerId),
@@ -311,9 +316,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
   }
 
   function handleUpdateMarkerNote(markerId: string, note: string) {
-    if (!onChange) {
-      return;
-    }
+    if (!onChange) return;
     onChange({
       ...value,
       markers: value.markers.map((m) => (m.id === markerId ? { ...m, note } : m)),
@@ -321,18 +324,11 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
   }
 
   function handleClearAll() {
-    if (!onChange) {
-      return;
-    }
+    if (!onChange) return;
     onChange({ ...value, markers: [] });
   }
 
-  const diagrams: { foot: PodogramaFoot; view: PodogramaView }[] = [
-    { foot: 'izquierdo', view: 'dorsal' },
-    { foot: 'derecho', view: 'dorsal' },
-    { foot: 'izquierdo', view: 'plantar' },
-    { foot: 'derecho', view: 'plantar' },
-  ];
+  const activeTab = VIEW_TABS[activeViewIdx] ?? VIEW_TABS[0];
 
   return (
     <div className="space-y-4">
@@ -340,7 +336,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              1. Selecciona el hallazgo y toca la zona del pie
+              1. Elige el hallazgo y toca el punto exacto en el pie
             </p>
             {value.markers.length > 0 && (
               <button
@@ -362,14 +358,14 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
                   key={tool.type}
                   type="button"
                   onClick={() => setSelectedTool(tool.type)}
-                  className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  className={`inline-flex min-h-[42px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
                     active
-                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      ? 'border-emerald-900 bg-emerald-900 text-white shadow-sm'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   <span
-                    className="h-3 w-3 shrink-0 rounded-full border border-white/60"
+                    className="h-3 w-3 shrink-0 rounded-full border border-white/70"
                     style={{ backgroundColor: tool.color }}
                   />
                   <span>{tool.shortLabel}</span>
@@ -380,21 +376,121 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
         </div>
       )}
 
-      {/* 4 Foot Diagrams */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {diagrams.map(({ foot, view }) => (
-          <FootDiagram
-            key={`${foot}-${view}`}
-            foot={foot}
-            view={view}
-            markers={value.markers.filter((m) => m.foot === foot && m.view === view)}
-            allMarkers={value.markers}
-            readOnly={readOnly}
-            onPlaceMarker={handlePlaceMarker}
-            onRemoveMarker={handleRemoveMarker}
-          />
-        ))}
-      </div>
+      {/* Foot Views */}
+      {layoutMode === 'tabs' && !readOnly ? (
+        <div className="space-y-3">
+          {/* Grouped clearly: Pie Izquierdo (PI + PI) and Pie Derecho (PD + PD) */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-2.5">
+              <p className="mb-2 px-1 text-[11px] font-extrabold uppercase tracking-wider text-sky-800">
+                Pie Izquierdo (PI)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {VIEW_TABS.slice(0, 2).map((tab, offset) => {
+                  const idx = offset;
+                  const count = value.markers.filter(
+                    (m) => m.foot === tab.foot && m.view === tab.view
+                  ).length;
+                  const isSelected = idx === activeViewIdx;
+                  return (
+                    <button
+                      key={tab.label}
+                      type="button"
+                      onClick={() => setActiveViewIdx(idx)}
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition ${
+                        isSelected
+                          ? 'border-sky-800 bg-sky-800 text-white shadow-sm'
+                          : 'border-sky-200 bg-white text-slate-700 hover:bg-sky-50'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {count > 0 && (
+                        <span
+                          className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
+                            isSelected ? 'bg-white text-sky-900' : 'bg-sky-100 text-sky-900'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+              <p className="mb-2 px-1 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                Pie Derecho (PD)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {VIEW_TABS.slice(2, 4).map((tab, offset) => {
+                  const idx = offset + 2;
+                  const count = value.markers.filter(
+                    (m) => m.foot === tab.foot && m.view === tab.view
+                  ).length;
+                  const isSelected = idx === activeViewIdx;
+                  return (
+                    <button
+                      key={tab.label}
+                      type="button"
+                      onClick={() => setActiveViewIdx(idx)}
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition ${
+                        isSelected
+                          ? 'border-emerald-900 bg-emerald-900 text-white shadow-sm'
+                          : 'border-emerald-200 bg-white text-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {count > 0 && (
+                        <span
+                          className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
+                            isSelected ? 'bg-white text-emerald-900' : 'bg-emerald-100 text-emerald-900'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-center">
+            <div className="w-full max-w-md">
+              <FootCanvasCard
+                foot={activeTab.foot}
+                view={activeTab.view}
+                markers={value.markers.filter(
+                  (m) => m.foot === activeTab.foot && m.view === activeTab.view
+                )}
+                allMarkers={value.markers}
+                readOnly={false}
+                large
+                onPlaceMarker={handlePlaceMarker}
+                onRemoveMarker={handleRemoveMarker}
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {VIEW_TABS.map(({ foot, view }) => (
+            <FootCanvasCard
+              key={`${foot}-${view}`}
+              foot={foot}
+              view={view}
+              markers={value.markers.filter((m) => m.foot === foot && m.view === view)}
+              allMarkers={value.markers}
+              readOnly={readOnly}
+              onPlaceMarker={handlePlaceMarker}
+              onRemoveMarker={handleRemoveMarker}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Marker Legend & Notes List */}
       {value.markers.length > 0 && (
@@ -405,6 +501,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
           <div className="space-y-2">
             {value.markers.map((marker, idx) => {
               const meta = getFindingMeta(marker.type);
+              const shortFoot = marker.foot === 'derecho' ? 'PD' : 'PI';
               return (
                 <div
                   key={marker.id}
@@ -416,11 +513,13 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
                   >
                     {idx + 1}
                   </span>
-                  <span className={`rounded-lg border px-2 py-0.5 text-xs font-bold ${meta.badgeClass}`}>
+                  <span
+                    className={`rounded-lg border px-2 py-0.5 text-xs font-bold ${meta.badgeClass}`}
+                  >
                     {meta.shortLabel}
                   </span>
                   <span className="text-xs font-semibold text-slate-700">
-                    Pie {marker.foot} ({marker.view}) — {marker.zone}
+                    {shortFoot} {marker.view} — {marker.zone}
                   </span>
 
                   {readOnly ? (
@@ -433,7 +532,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
                         type="text"
                         value={marker.note ?? ''}
                         onChange={(e) => handleUpdateMarkerNote(marker.id, e.target.value)}
-                        placeholder="Nota breve (ej. borde tibial)"
+                        placeholder="Nota breve (ej. borde lateral)"
                         className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
                       />
                       <button
@@ -456,7 +555,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
       {!readOnly && onChange && (
         <div>
           <label className="mb-1 block text-xs font-bold text-slate-600">
-            Observaciones generales del podograma
+            Observaciones generales del mapa podal
           </label>
           <input
             type="text"
@@ -470,7 +569,7 @@ export function PodogramaEditor({ value, onChange, readOnly = false }: Podograma
 
       {readOnly && value.observaciones && (
         <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700">
-          <span className="font-bold text-slate-900">Observaciones del podograma:</span>{' '}
+          <span className="font-bold text-slate-900">Observaciones del mapa podal:</span>{' '}
           {value.observaciones}
         </p>
       )}

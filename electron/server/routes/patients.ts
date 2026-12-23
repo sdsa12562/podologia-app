@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, normalizeSpanish } from '../db';
 import type { PatientRecord } from '../types';
@@ -8,12 +9,78 @@ router.use(requireAuth);
 
 type PatientFilter =
   | 'all'
+  | 'active'
+  | 'inactive'
   | 'diabetes'
   | 'allergies'
   | 'recurrent'
   | 'vip'
   | 'debt'
   | 'out_of_scope';
+
+function titleCaseName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, ' ')
+    .split(' ')
+    .map((word) => {
+      if (!word) return '';
+      // Handle hyphenated names like "José-Luis"
+      return word
+        .split('-')
+        .map((part) => {
+          if (!part) return '';
+          const chars = Array.from(part);
+          return chars[0].toLocaleUpperCase('es-MX') + chars.slice(1).join('').toLocaleLowerCase('es-MX');
+        })
+        .join('-');
+    })
+    .join(' ');
+}
+
+function getDateCutoffs(): {
+  threeMonthsAgoIso: string;
+  oneYearAgoIso: string;
+  yearStartIso: string;
+  yearEndIso: string;
+} {
+  const now = new Date();
+  const fmt = (dt: Date) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}`;
+
+  const threeMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate());
+  const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+  const year = now.getFullYear();
+
+  return {
+    threeMonthsAgoIso: fmt(threeMonthsAgo),
+    oneYearAgoIso: fmt(oneYearAgo),
+    yearStartIso: `${year}-01-01`,
+    yearEndIso: `${year}-12-31`,
+  };
+}
+
+function enrichPatientStatus(
+  patient: PatientRecord & { last_visit_date?: string | null; visits_current_year?: number | null },
+  cutoffs: ReturnType<typeof getDateCutoffs>
+): PatientRecord {
+  const lastVisit = patient.last_visit_date ?? null;
+  const visitsThisYear = Number(patient.visits_current_year ?? 0);
+  const isActive = Boolean(lastVisit && lastVisit >= cutoffs.threeMonthsAgoIso);
+  const isActiveWithinYear = Boolean(lastVisit && lastVisit >= cutoffs.oneYearAgoIso);
+  const isAutoVip = isActiveWithinYear && visitsThisYear >= 3 ? 1 : 0;
+
+  return {
+    ...patient,
+    last_visit_date: lastVisit,
+    visits_current_year: visitsThisYear,
+    estado_expediente: isActive ? 'activo' : 'inactivo',
+    is_auto_vip: isAutoVip,
+    es_vip: patient.es_vip === 1 || isAutoVip === 1 ? 1 : 0,
+  };
+}
 
 function toNullableText(value: unknown): string | null {
   if (typeof value !== 'string') {
@@ -66,6 +133,9 @@ interface ParsedPatientInput {
   tiene_diabetes: number;
   diabetes_detalle: string | null;
   tiene_hipertension: number;
+  hipertension_detalle: string | null;
+  tiene_leucemia: number;
+  leucemia_detalle: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -82,15 +152,18 @@ interface ParsedPatientInput {
 function parseAndValidatePatient(
   body: Record<string, unknown>
 ): { data?: ParsedPatientInput; error?: string } {
-  const apellidos = typeof body.apellidos === 'string' ? body.apellidos.trim() : '';
-  const nombres = typeof body.nombres === 'string' ? body.nombres.trim() : '';
+  const rawApellidos = typeof body.apellidos === 'string' ? body.apellidos.trim() : '';
+  const rawNombres = typeof body.nombres === 'string' ? body.nombres.trim() : '';
 
-  if (!apellidos) {
+  if (!rawApellidos) {
     return { error: 'Los apellidos del paciente son obligatorios.' };
   }
-  if (!nombres) {
+  if (!rawNombres) {
     return { error: 'El nombre o nombres del paciente son obligatorios.' };
   }
+
+  const apellidos = titleCaseName(rawApellidos);
+  const nombres = titleCaseName(rawNombres);
 
   const fecha_registro =
     typeof body.fecha_registro === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_registro.trim())
@@ -130,6 +203,8 @@ function parseAndValidatePatient(
   }
 
   const tiene_diabetes = toBooleanInt(body.tiene_diabetes);
+  const tiene_hipertension = toBooleanInt(body.tiene_hipertension);
+  const tiene_leucemia = toBooleanInt(body.tiene_leucemia);
   const es_vip = toBooleanInt(body.es_vip);
 
   return {
@@ -147,12 +222,17 @@ function parseAndValidatePatient(
       peso_kg,
       estatura_cm,
       numero_calzado: toNullableText(body.numero_calzado),
-      responsable_nombre: toNullableText(body.responsable_nombre),
+      responsable_nombre: toNullableText(body.responsable_nombre)
+        ? titleCaseName(String(body.responsable_nombre))
+        : null,
       responsable_telefono: toNullableText(body.responsable_telefono),
       responsable_parentesco: toNullableText(body.responsable_parentesco),
       tiene_diabetes,
       diabetes_detalle: tiene_diabetes ? toNullableText(body.diabetes_detalle) : null,
-      tiene_hipertension: toBooleanInt(body.tiene_hipertension),
+      tiene_hipertension,
+      hipertension_detalle: tiene_hipertension ? toNullableText(body.hipertension_detalle) : null,
+      tiene_leucemia,
+      leucemia_detalle: tiene_leucemia ? toNullableText(body.leucemia_detalle) : null,
       alergias_medicamentos: toNullableText(body.alergias_medicamentos),
       operaciones: toNullableText(body.operaciones),
       fracturas: toNullableText(body.fracturas),
@@ -175,13 +255,19 @@ function parseAndValidatePatient(
 router.get('/', (req, res) => {
   const start = performance.now();
   const db = getDb();
+  const cutoffs = getDateCutoffs();
 
   const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const filter = (typeof req.query.filter === 'string' ? req.query.filter : 'all') as PatientFilter;
   const letter = typeof req.query.letter === 'string' ? normalizeSpanish(req.query.letter).slice(0, 1) : '';
 
   const whereClauses: string[] = [];
-  const params: Record<string, unknown> = {};
+  const params: Record<string, unknown> = {
+    threeMonthsAgoIso: cutoffs.threeMonthsAgoIso,
+    oneYearAgoIso: cutoffs.oneYearAgoIso,
+    yearStartIso: cutoffs.yearStartIso,
+    yearEndIso: cutoffs.yearEndIso,
+  };
 
   if (rawQuery.length > 0) {
     const normalized = normalizeSpanish(rawQuery);
@@ -191,76 +277,92 @@ router.get('/', (req, res) => {
     if (digitsOnly.length >= 2) {
       params.phoneLike = `%${digitsOnly}%`;
       whereClauses.push(`(
-        normalize_es(apellidos) LIKE @qLike
-        OR normalize_es(nombres) LIKE @qLike
-        OR normalize_es(apellidos || ' ' || nombres) LIKE @qLike
-        OR normalize_es(nombres || ' ' || apellidos) LIKE @qLike
-        OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(telefono, ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE @phoneLike
+        normalize_es(p.apellidos) LIKE @qLike
+        OR normalize_es(p.nombres) LIKE @qLike
+        OR normalize_es(p.apellidos || ' ' || p.nombres) LIKE @qLike
+        OR normalize_es(p.nombres || ' ' || p.apellidos) LIKE @qLike
+        OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(p.telefono, ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE @phoneLike
       )`);
     } else {
       whereClauses.push(`(
-        normalize_es(apellidos) LIKE @qLike
-        OR normalize_es(nombres) LIKE @qLike
-        OR normalize_es(apellidos || ' ' || nombres) LIKE @qLike
-        OR normalize_es(nombres || ' ' || apellidos) LIKE @qLike
-        OR COALESCE(telefono, '') LIKE @qLike
+        normalize_es(p.apellidos) LIKE @qLike
+        OR normalize_es(p.nombres) LIKE @qLike
+        OR normalize_es(p.apellidos || ' ' || p.nombres) LIKE @qLike
+        OR normalize_es(p.nombres || ' ' || p.apellidos) LIKE @qLike
+        OR COALESCE(p.telefono, '') LIKE @qLike
       )`);
     }
   }
 
   if (letter && /^[a-z]$/.test(letter)) {
     params.letterLike = `${letter}%`;
-    whereClauses.push('normalize_es(apellidos) LIKE @letterLike');
-  }
-
-  switch (filter) {
-    case 'diabetes':
-      whereClauses.push('tiene_diabetes = 1');
-      break;
-    case 'allergies':
-      whereClauses.push("alergias_medicamentos IS NOT NULL AND TRIM(alergias_medicamentos) <> ''");
-      break;
-    case 'recurrent':
-      whereClauses.push('es_recurrente = 1');
-      break;
-    case 'vip':
-      whereClauses.push('es_vip = 1');
-      break;
-    case 'debt':
-      whereClauses.push('saldo_pendiente > 0');
-      break;
-    case 'out_of_scope':
-      whereClauses.push('fuera_de_competencia = 1');
-      break;
-    case 'all':
-    default:
-      break;
+    whereClauses.push('normalize_es(p.apellidos) LIKE @letterLike');
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  const patients = db
+  const allMatchingRows = db
     .prepare(
-      `SELECT *
-       FROM patients
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p
        ${whereSql}
-       ORDER BY normalize_es(apellidos) ASC, normalize_es(nombres) ASC, id ASC`
+       ORDER BY normalize_es(p.apellidos) ASC, normalize_es(p.nombres) ASC, p.id ASC`
     )
-    .all(params) as PatientRecord[];
+    .all(params) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number })[];
 
-  const summary = db
+  const enrichedMatching = allMatchingRows.map((row) => enrichPatientStatus(row, cutoffs));
+
+  const patients = enrichedMatching.filter((p) => {
+    switch (filter) {
+      case 'active':
+        return p.estado_expediente === 'activo';
+      case 'inactive':
+        return p.estado_expediente === 'inactivo';
+      case 'diabetes':
+        return p.tiene_diabetes === 1;
+      case 'allergies':
+        return Boolean(p.alergias_medicamentos && p.alergias_medicamentos.trim());
+      case 'recurrent':
+        return p.es_recurrente === 1;
+      case 'vip':
+        return p.es_vip === 1;
+      case 'debt':
+        return p.saldo_pendiente > 0;
+      case 'out_of_scope':
+        return p.fuera_de_competencia === 1;
+      case 'all':
+      default:
+        return true;
+    }
+  });
+
+  // Compute global clinic summary counts using the exact same active/inactive & golden VIP logic
+  const allClinicRows = db
     .prepare(
-      `SELECT
-        COUNT(*) AS total,
-        SUM(CASE WHEN tiene_diabetes = 1 THEN 1 ELSE 0 END) AS diabetes,
-        SUM(CASE WHEN alergias_medicamentos IS NOT NULL AND TRIM(alergias_medicamentos) <> '' THEN 1 ELSE 0 END) AS allergies,
-        SUM(CASE WHEN es_recurrente = 1 THEN 1 ELSE 0 END) AS recurrent,
-        SUM(CASE WHEN es_vip = 1 THEN 1 ELSE 0 END) AS vip,
-        SUM(CASE WHEN saldo_pendiente > 0 THEN 1 ELSE 0 END) AS debt,
-        SUM(CASE WHEN fuera_de_competencia = 1 THEN 1 ELSE 0 END) AS out_of_scope
-       FROM patients`
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p`
     )
-    .get() as Record<string, number | null>;
+    .all({
+      yearStartIso: cutoffs.yearStartIso,
+      yearEndIso: cutoffs.yearEndIso,
+    }) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number })[];
+
+  const enrichedAll = allClinicRows.map((r) => enrichPatientStatus(r, cutoffs));
+  const summary = {
+    total: enrichedAll.length,
+    active: enrichedAll.filter((p) => p.estado_expediente === 'activo').length,
+    inactive: enrichedAll.filter((p) => p.estado_expediente === 'inactivo').length,
+    diabetes: enrichedAll.filter((p) => p.tiene_diabetes === 1).length,
+    allergies: enrichedAll.filter((p) => Boolean(p.alergias_medicamentos?.trim())).length,
+    recurrent: enrichedAll.filter((p) => p.es_recurrente === 1).length,
+    vip: enrichedAll.filter((p) => p.es_vip === 1).length,
+    debt: enrichedAll.filter((p) => p.saldo_pendiente > 0).length,
+    out_of_scope: enrichedAll.filter((p) => p.fuera_de_competencia === 1).length,
+  };
 
   const elapsedMs = Number((performance.now() - start).toFixed(2));
 
@@ -268,15 +370,7 @@ router.get('/', (req, res) => {
     patients,
     total: patients.length,
     elapsedMs,
-    summary: {
-      total: summary.total ?? 0,
-      diabetes: summary.diabetes ?? 0,
-      allergies: summary.allergies ?? 0,
-      recurrent: summary.recurrent ?? 0,
-      vip: summary.vip ?? 0,
-      debt: summary.debt ?? 0,
-      out_of_scope: summary.out_of_scope ?? 0,
-    },
+    summary,
   });
 });
 
@@ -288,16 +382,27 @@ router.get('/:id', (req, res) => {
   }
 
   const db = getDb();
-  const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(id) as
-    | PatientRecord
-    | undefined;
+  const cutoffs = getDateCutoffs();
+  const row = db
+    .prepare(
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p
+       WHERE p.id = @id`
+    )
+    .get({
+      id,
+      yearStartIso: cutoffs.yearStartIso,
+      yearEndIso: cutoffs.yearEndIso,
+    }) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number }) | undefined;
 
-  if (!patient) {
+  if (!row) {
     res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
     return;
   }
 
-  res.json({ patient });
+  res.json({ patient: enrichPatientStatus(row, cutoffs) });
 });
 
 router.post('/', (req, res) => {
@@ -305,6 +410,13 @@ router.post('/', (req, res) => {
   if (error || !data) {
     res.status(400).json({ error: error ?? 'Datos del paciente inválidos.' });
     return;
+  }
+
+  // Only administrator (podologa) can set VIP frozen prices or manual starting balance
+  if (req.user?.role !== 'podologa') {
+    data.es_vip = 0;
+    data.precio_congelado_vip = null;
+    data.saldo_pendiente = 0;
   }
 
   const db = getDb();
@@ -315,7 +427,8 @@ router.post('/', (req, res) => {
         estado_civil, religion, sexo, edad, ocupacion,
         peso_kg, estatura_cm, numero_calzado,
         responsable_nombre, responsable_telefono, responsable_parentesco,
-        tiene_diabetes, diabetes_detalle, tiene_hipertension,
+        tiene_diabetes, diabetes_detalle, tiene_hipertension, hipertension_detalle,
+        tiene_leucemia, leucemia_detalle,
         alergias_medicamentos, operaciones, fracturas, otros_padecimientos,
         fuera_de_competencia, alerta_clinica_nota,
         es_recurrente, frecuencia_dias, es_vip, precio_congelado_vip,
@@ -325,7 +438,8 @@ router.post('/', (req, res) => {
         @estado_civil, @religion, @sexo, @edad, @ocupacion,
         @peso_kg, @estatura_cm, @numero_calzado,
         @responsable_nombre, @responsable_telefono, @responsable_parentesco,
-        @tiene_diabetes, @diabetes_detalle, @tiene_hipertension,
+        @tiene_diabetes, @diabetes_detalle, @tiene_hipertension, @hipertension_detalle,
+        @tiene_leucemia, @leucemia_detalle,
         @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos,
         @fuera_de_competencia, @alerta_clinica_nota,
         @es_recurrente, @frecuencia_dias, @es_vip, @precio_congelado_vip,
@@ -334,9 +448,27 @@ router.post('/', (req, res) => {
     )
     .run(data);
 
-  const created = db
+  const createdRow = db
     .prepare('SELECT * FROM patients WHERE id = ?')
     .get(result.lastInsertRowid) as PatientRecord;
+  const created = enrichPatientStatus(
+    { ...createdRow, last_visit_date: null, visits_current_year: 0 },
+    getDateCutoffs()
+  );
+
+  logActivity({
+    user: req.user,
+    module: 'patients',
+    action: 'create',
+    entityType: 'patient',
+    entityId: created.id,
+    summary: `Creó expediente #${created.id}: ${created.apellidos}, ${created.nombres}`,
+    details: {
+      tiene_diabetes: created.tiene_diabetes,
+      tiene_hipertension: created.tiene_hipertension,
+      tiene_leucemia: created.tiene_leucemia,
+    },
+  });
 
   res.status(201).json({ patient: created });
 });
@@ -349,7 +481,11 @@ router.put('/:id', (req, res) => {
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT id FROM patients WHERE id = ?').get(id);
+  const existing = db
+    .prepare('SELECT id, es_vip, precio_congelado_vip, saldo_pendiente FROM patients WHERE id = ?')
+    .get(id) as
+    | { id: number; es_vip: number; precio_congelado_vip: number | null; saldo_pendiente: number }
+    | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
     return;
@@ -359,6 +495,13 @@ router.put('/:id', (req, res) => {
   if (error || !data) {
     res.status(400).json({ error: error ?? 'Datos del paciente inválidos.' });
     return;
+  }
+
+  // Only administrator (podologa) can edit VIP pricing or manually override balance
+  if (req.user?.role !== 'podologa') {
+    data.es_vip = existing.es_vip;
+    data.precio_congelado_vip = existing.precio_congelado_vip;
+    data.saldo_pendiente = existing.saldo_pendiente;
   }
 
   db.prepare(
@@ -382,6 +525,9 @@ router.put('/:id', (req, res) => {
       tiene_diabetes = @tiene_diabetes,
       diabetes_detalle = @diabetes_detalle,
       tiene_hipertension = @tiene_hipertension,
+      hipertension_detalle = @hipertension_detalle,
+      tiene_leucemia = @tiene_leucemia,
+      leucemia_detalle = @leucemia_detalle,
       alergias_medicamentos = @alergias_medicamentos,
       operaciones = @operaciones,
       fracturas = @fracturas,
@@ -396,7 +542,31 @@ router.put('/:id', (req, res) => {
     WHERE id = @id`
   ).run({ ...data, id });
 
-  const updated = db.prepare('SELECT * FROM patients WHERE id = ?').get(id) as PatientRecord;
+  const cutoffs = getDateCutoffs();
+  const updatedRow = db
+    .prepare(
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p
+       WHERE p.id = @id`
+    )
+    .get({
+      id,
+      yearStartIso: cutoffs.yearStartIso,
+      yearEndIso: cutoffs.yearEndIso,
+    }) as PatientRecord & { last_visit_date: string | null; visits_current_year: number };
+  const updated = enrichPatientStatus(updatedRow, cutoffs);
+
+  logActivity({
+    user: req.user,
+    module: 'patients',
+    action: 'update',
+    entityType: 'patient',
+    entityId: updated.id,
+    summary: `Actualizó expediente #${updated.id}: ${updated.apellidos}, ${updated.nombres}`,
+  });
+
   res.json({ patient: updated });
 });
 
@@ -415,12 +585,23 @@ router.delete('/:id', (req, res) => {
   }
 
   const db = getDb();
+  const target = db.prepare('SELECT apellidos, nombres FROM patients WHERE id = ?').get(id) as
+    | { apellidos: string; nombres: string }
+    | undefined;
   try {
     const result = db.prepare('DELETE FROM patients WHERE id = ?').run(id);
     if (result.changes === 0) {
       res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
       return;
     }
+    logActivity({
+      user: req.user,
+      module: 'patients',
+      action: 'delete',
+      entityType: 'patient',
+      entityId: id,
+      summary: `Eliminó expediente #${id}: ${target ? `${target.apellidos}, ${target.nombres}` : `#${id}`}`,
+    });
     res.json({ ok: true, message: 'Expediente eliminado correctamente.' });
   } catch (err) {
     console.error('[patients] Delete failed due to related clinical records:', err);

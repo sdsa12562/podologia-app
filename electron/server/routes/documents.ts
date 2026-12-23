@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir, normalizeSpanish } from '../db';
 import { generateConsentPdf } from '../pdf/consentPdf';
@@ -331,6 +332,15 @@ router.post('/patients/:patientId/documents/upload', (req, res) => {
     .prepare('SELECT * FROM documents WHERE id = ?')
     .get(info.lastInsertRowid) as DocumentRecord;
 
+  logActivity({
+    user: req.user,
+    module: 'documents',
+    action: 'upload_ocr',
+    entityType: 'document',
+    entityId: document.id,
+    summary: `Digitalizó documento (${tipo}): "${document.titulo}" en expediente #${patientId}`,
+  });
+
   res.status(201).json({ document });
 });
 
@@ -399,10 +409,26 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const procedimiento = toNullableText(body.procedimiento);
+    const rawProcedures = Array.isArray(body.procedimientos_seleccionados)
+      ? body.procedimientos_seleccionados
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .map((p) => p.trim())
+      : [];
+    const masajeDetalle = toNullableText(body.masaje_detalle);
+    const otroProcedimientoDetalle = toNullableText(body.otro_procedimiento_detalle);
+    const procedimientoExplicit = toNullableText(body.procedimiento);
+    const procedimiento =
+      procedimientoExplicit ??
+      [
+        ...rawProcedures,
+        masajeDetalle ? `MASAJE: ${masajeDetalle}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
     if (!procedimiento) {
       res.status(400).json({
-        error: 'Indica el procedimiento o tratamiento que cubre el consentimiento informado.',
+        error: 'Selecciona al menos un procedimiento o escribe el tratamiento que cubre la carta de consentimiento.',
       });
       return;
     }
@@ -412,7 +438,7 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     const sigMatch = signatureDataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=\r\n]+)$/);
     if (!sigMatch) {
       res.status(400).json({
-        error: 'La firma digital es obligatoria antes de generar el PDF del consentimiento.',
+        error: 'La firma digital del paciente es obligatoria antes de generar el PDF del consentimiento.',
       });
       return;
     }
@@ -420,7 +446,7 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     const signaturePngBuffer = Buffer.from(sigMatch[1], 'base64');
     if (signaturePngBuffer.length < 100) {
       res.status(400).json({
-        error: 'La firma digital está vacía. Pide al paciente o responsable que firme en el recuadro.',
+        error: 'La firma digital del paciente está vacía. Pide al paciente o responsable que firme en el recuadro.',
       });
       return;
     }
@@ -429,10 +455,31 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
       return;
     }
 
+    let professionalSignaturePngBuffer: Buffer | null = null;
+    if (typeof body.professionalSignatureDataUrl === 'string' && body.professionalSignatureDataUrl.trim()) {
+      const profMatch = body.professionalSignatureDataUrl
+        .trim()
+        .match(/^data:image\/png;base64,([A-Za-z0-9+/=\r\n]+)$/);
+      if (profMatch) {
+        const buf = Buffer.from(profMatch[1], 'base64');
+        if (buf.length >= 100 && buf.length <= MAX_SIGNATURE_BYTES) {
+          professionalSignaturePngBuffer = buf;
+        }
+      }
+    }
+
     const fechaDocumento =
       typeof body.fecha_documento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_documento.trim())
         ? body.fecha_documento.trim()
         : getLocalTodayIso();
+    const fechaInicio =
+      typeof body.fecha_inicio === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_inicio.trim())
+        ? body.fecha_inicio.trim()
+        : null;
+    const fechaFin =
+      typeof body.fecha_fin === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_fin.trim())
+        ? body.fecha_fin.trim()
+        : null;
 
     const firmanteTipo = body.firmante_tipo === 'responsable' ? 'responsable' : 'paciente';
     const defaultSignerName =
@@ -445,11 +492,17 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
         ? toNullableText(body.firmante_parentesco) ?? patient.responsable_parentesco
         : null;
 
+    const enfermedad = toNullableText(body.enfermedad);
     const riesgosExplicados =
       toNullableText(body.riesgos_explicados) ??
       'Posible sensibilidad o enrojecimiento local temporal, sangrado mínimo en procedimientos ungueales y necesidad de mantener higiene y calzado adecuado según indicaciones.';
     const autorizaFotos =
       body.autoriza_fotos === true || body.autoriza_fotos === 1 || body.autoriza_fotos === 'true';
+    const autorizaPublicidad =
+      body.autoriza_publicidad === true ||
+      body.autoriza_publicidad === 1 ||
+      body.autoriza_publicidad === 'true';
+    const referencias = toNullableText(body.referencias);
     const notasAdicionales = toNullableText(body.notas_adicionales);
     const profesionalNombre =
       toNullableText(body.profesional_nombre) ?? req.user?.nombre_completo ?? 'Podóloga Titular';
@@ -473,16 +526,25 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
       outputPath: fullPath,
       folio,
       fechaDocumento,
+      fechaInicio,
+      fechaFin,
       patient,
+      enfermedad,
+      procedimientosSeleccionados: rawProcedures,
+      otroProcedimientoDetalle,
+      masajeDetalle,
       procedimiento,
       riesgosExplicados,
       autorizaFotos,
+      autorizaPublicidad,
       firmanteTipo,
       firmanteNombre,
       firmanteParentesco,
       profesionalNombre,
+      referencias,
       notasAdicionales,
       signaturePngBuffer,
+      professionalSignaturePngBuffer,
     });
 
     const titulo =
@@ -500,6 +562,15 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     const document = db
       .prepare('SELECT * FROM documents WHERE id = ?')
       .get(info.lastInsertRowid) as DocumentRecord;
+
+    logActivity({
+      user: req.user,
+      module: 'documents',
+      action: 'consent_pdf',
+      entityType: 'document',
+      entityId: document.id,
+      summary: `Generó consentimiento firmado ${folio} para ${patient.apellidos}, ${patient.nombres}`,
+    });
 
     res.status(201).json({ document, folio });
   } catch (err) {
@@ -581,6 +652,14 @@ router.delete('/documents/:documentId', (req, res) => {
 
   db.prepare('DELETE FROM documents WHERE id = ?').run(documentId);
   safeUnlinkUpload(docRecord.file_path);
+  logActivity({
+    user: req.user,
+    module: 'documents',
+    action: 'delete',
+    entityType: 'document',
+    entityId: documentId,
+    summary: `Eliminó documento #${documentId}: "${docRecord.titulo}"`,
+  });
   res.json({ ok: true });
 });
 

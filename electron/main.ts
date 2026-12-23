@@ -1,10 +1,13 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { spawn } from 'child_process';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'path';
 import { startEmbeddedServer, type StartedServer } from './server/app';
+import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, initDb } from './server/db';
 
 let mainWindow: BrowserWindow | null = null;
 let embeddedServer: StartedServer | null = null;
+let autoBackupTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 function resolveDataDir(): string {
@@ -79,6 +82,79 @@ async function bootstrap(): Promise<void> {
     dataDir,
   }));
 
+  ipcMain.handle('app:openDataDir', async () => {
+    const errMsg = await shell.openPath(dataDir);
+    return { ok: !errMsg, error: errMsg || undefined };
+  });
+
+  ipcMain.handle('app:selectBackupDir', async () => {
+    const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+      title: 'Elegir carpeta o memoria USB para el respaldo',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle('app:selectRestoreFile', async () => {
+    const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+      title: 'Seleccionar archivo de respaldo (.zip) para restaurar',
+      properties: ['openFile'],
+      filters: [{ name: 'Respaldo de Podología (.zip)', extensions: ['zip'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle('app:triggerNativeDictation', async () => {
+    if (process.platform !== 'win32') {
+      return { ok: false, reason: 'unsupported_platform' };
+    }
+    try {
+      // Triggers Windows 10/11 native Spanish Voice Typing (Win + H) directly into the focused input
+      const psScript = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class WinKeyHelper {
+  [DllImport("user32.dll")]
+  public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  public static void TriggerWinH() {
+    const byte VK_LWIN = 0x5B;
+    const byte VK_H = 0x48;
+    const uint KEYEVENTF_KEYUP = 0x0002;
+    keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
+    keybd_event(VK_H, 0, 0, UIntPtr.Zero);
+    System.Threading.Thread.Sleep(60);
+    keybd_event(VK_H, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+  }
+}
+"@
+[WinKeyHelper]::TriggerWinH()
+`;
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+        { windowsHide: true, stdio: 'ignore' }
+      );
+      child.unref();
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'spawn_failed' };
+    }
+  });
+
+  // Run automatic daily local backup cleanly in background (and re-check every 6 hours)
+  void runAutoDailyBackupIfNeeded(dataDir);
+  autoBackupTimer = setInterval(() => {
+    void runAutoDailyBackupIfNeeded(dataDir);
+  }, 1000 * 60 * 60 * 6);
+
   await createMainWindow(embeddedServer.url);
 }
 
@@ -87,6 +163,11 @@ function shutdownResources(): void {
     return;
   }
   isShuttingDown = true;
+
+  if (autoBackupTimer) {
+    clearInterval(autoBackupTimer);
+    autoBackupTimer = null;
+  }
 
   if (embeddedServer) {
     try {

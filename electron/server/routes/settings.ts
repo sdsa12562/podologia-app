@@ -1,0 +1,219 @@
+import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { logActivity } from '../audit';
+import { requireAuth } from '../auth';
+import {
+  createBackupZip,
+  getBackupsDir,
+  getStorageStats,
+  listLocalBackups,
+  restoreFromBackupZip,
+} from '../backup';
+import { getSetting, setSetting } from '../db';
+
+const router = Router();
+router.use(requireAuth);
+
+const VALID_THEMES = new Set(['light', 'dark']);
+const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
+
+function readAllSettings() {
+  return {
+    theme: getSetting('theme', 'light') as 'light' | 'dark',
+    font_size: getSetting('font_size', 'normal') as 'small' | 'normal' | 'large' | 'xlarge',
+    custom_footer: getSetting(
+      'custom_footer',
+      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
+    ),
+    auto_backup_enabled: getSetting('auto_backup_enabled', '1') === '1',
+    auto_backup_retention: Math.max(1, Number(getSetting('auto_backup_retention', '7')) || 7),
+    last_auto_backup_date: getSetting('last_auto_backup_date', ''),
+  };
+}
+
+/**
+ * GET /api/settings
+ * Returns app settings, local storage statistics, and list of local backups.
+ */
+router.get('/', (_req, res) => {
+  res.json({
+    settings: readAllSettings(),
+    storage: getStorageStats(),
+    backups: listLocalBackups(),
+  });
+});
+
+/**
+ * PUT /api/settings
+ * Updates UI appearance (theme, font_size) for any user, and footer/backup schedule (admin preferred).
+ */
+router.put('/', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const isAdmin = req.user?.role === 'podologa';
+  const changed: string[] = [];
+
+  if (typeof body.theme === 'string' && VALID_THEMES.has(body.theme)) {
+    setSetting('theme', body.theme);
+    changed.push(`tema=${body.theme}`);
+  }
+  if (typeof body.font_size === 'string' && VALID_FONT_SIZES.has(body.font_size)) {
+    setSetting('font_size', body.font_size);
+    changed.push(`letra=${body.font_size}`);
+  }
+  if (typeof body.custom_footer === 'string') {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede editar el pie de página personalizado.',
+      });
+      return;
+    }
+    setSetting('custom_footer', body.custom_footer.trim());
+    changed.push('pie_de_pagina');
+  }
+  if (body.auto_backup_enabled !== undefined) {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cambiar el respaldo automático.',
+      });
+      return;
+    }
+    const enabled = body.auto_backup_enabled === true || body.auto_backup_enabled === '1';
+    setSetting('auto_backup_enabled', enabled ? '1' : '0');
+    changed.push(`respaldo_auto=${enabled ? 'on' : 'off'}`);
+  }
+  if (body.auto_backup_retention !== undefined) {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cambiar la retención de respaldos.',
+      });
+      return;
+    }
+    const n = Number(body.auto_backup_retention);
+    if (Number.isInteger(n) && n >= 1 && n <= 90) {
+      setSetting('auto_backup_retention', String(n));
+      changed.push(`retencion=${n}`);
+    }
+  }
+
+  if (changed.length > 0) {
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'settings_update',
+      summary: `Actualizó configuración (${changed.join(', ')})`,
+    });
+  }
+
+  res.json({
+    settings: readAllSettings(),
+    storage: getStorageStats(),
+    backups: listLocalBackups(),
+  });
+});
+
+/**
+ * POST /api/settings/backup
+ * 1-click "Crear respaldo ahora" to either a chosen folder/USB drive (targetDir) or local backups/.
+ */
+router.post('/backup', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const targetDir =
+      typeof body.targetDir === 'string' && body.targetDir.trim()
+        ? body.targetDir.trim()
+        : undefined;
+
+    const backup = await createBackupZip({ targetDir });
+
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'backup_create',
+      summary: `Creó respaldo manual: ${backup.filename} (${Math.round(backup.sizeBytes / 1024)} KB)${
+        targetDir ? ` en ${targetDir}` : ''
+      }`,
+    });
+
+    res.status(201).json({
+      backup,
+      storage: getStorageStats(),
+      backups: listLocalBackups(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/settings/backups/:filename/download
+ * Downloads a backup .zip file from the local backups directory.
+ */
+router.get('/backups/:filename/download', (req, res) => {
+  const filename = path.basename(req.params.filename || '');
+  if (!filename.toLowerCase().endsWith('.zip')) {
+    res.status(400).json({ error: 'Archivo de respaldo inválido.' });
+    return;
+  }
+  const fullPath = path.join(getBackupsDir(), filename);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'No se encontró el archivo de respaldo.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  fs.createReadStream(fullPath).pipe(res);
+});
+
+/**
+ * POST /api/settings/restore
+ * Admin-only (`podologa`): restores podologia.db + uploads/ from a .zip backup after creating a safety snapshot.
+ */
+router.post('/restore', async (req, res, next) => {
+  try {
+    if (req.user?.role !== 'podologa') {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede restaurar respaldos de la base de datos.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    let targetZipPath = '';
+
+    if (typeof body.filename === 'string' && body.filename.trim()) {
+      const safeName = path.basename(body.filename.trim());
+      targetZipPath = path.join(getBackupsDir(), safeName);
+    } else if (typeof body.zipPath === 'string' && body.zipPath.trim()) {
+      targetZipPath = path.resolve(body.zipPath.trim());
+    } else {
+      res.status(400).json({ error: 'Selecciona un archivo de respaldo (.zip) para restaurar.' });
+      return;
+    }
+
+    const { safetyBackupFilename } = await restoreFromBackupZip(targetZipPath);
+
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'backup_restore',
+      summary: `Restauró respaldo desde ${path.basename(targetZipPath)} (respaldo previo de seguridad: ${safetyBackupFilename})`,
+    });
+
+    res.json({
+      ok: true,
+      safetyBackupFilename,
+      settings: readAllSettings(),
+      storage: getStorageStats(),
+      backups: listLocalBackups(),
+    });
+  } catch (err) {
+    if (err instanceof Error) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+export default router;

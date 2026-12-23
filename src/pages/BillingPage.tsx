@@ -5,11 +5,13 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  Edit3,
   Eye,
   Minus,
   Plus,
   Printer,
   Receipt,
+  Save,
   Search,
   ShoppingBag,
   Star,
@@ -94,20 +96,28 @@ interface TicketPdfModalProps {
   onClose: () => void;
 }
 
-function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
+export function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
     let active = true;
     let url: string | null = null;
+    setLoading(true);
+    setPdfError(null);
     apiClient
       .fetchTicketPdfBlob(ticket.id)
       .then((blob) => {
         if (!active) return;
         url = URL.createObjectURL(blob);
         setPdfUrl(url);
+      })
+      .catch((err) => {
+        if (active) {
+          setPdfError(err instanceof Error ? err.message : 'No se pudo cargar el comprobante PDF.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -123,7 +133,9 @@ function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
     const a = document.createElement('a');
     a.href = pdfUrl;
     a.download = `${ticket.folio}.pdf`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
   }
 
   function handlePrint() {
@@ -191,7 +203,7 @@ function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
             />
           ) : (
             <div className="p-6 text-center text-sm font-semibold text-red-700">
-              No se pudo cargar el comprobante.
+              {pdfError || 'No se pudo cargar el comprobante.'}
             </div>
           )}
         </div>
@@ -202,10 +214,23 @@ function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
 
 interface BillingPageProps {
   currentUser: User;
+  presetPatient?: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono?: string | null;
+  } | null;
+  onClearPresetPatient?: () => void;
   onOpenPatient: (patientId: number) => void;
 }
 
-export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
+export function BillingPage({
+  currentUser,
+  presetPatient,
+  onClearPresetPatient,
+  onOpenPatient,
+}: BillingPageProps) {
+  const isAdmin = currentUser.role === 'podologa';
   const [activeTab, setActiveTab] = useState<BillingTab>('pos');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -253,10 +278,15 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
   const [abonoNota, setAbonoNota] = useState('');
   const [savingAbono, setSavingAbono] = useState(false);
 
-  // Service catalog admin
+  // Service catalog admin & inline POS procedure price edit
   const [newSvcName, setNewSvcName] = useState('');
   const [newSvcPrice, setNewSvcPrice] = useState('');
   const [savingSvc, setSavingSvc] = useState(false);
+  const [editingSvcId, setEditingSvcId] = useState<number | null>(null);
+  const [editSvcName, setEditSvcName] = useState('');
+  const [editSvcPrice, setEditSvcPrice] = useState('');
+  const [posEditingSvcId, setPosEditingSvcId] = useState<number | null>(null);
+  const [posEditPrice, setPosEditPrice] = useState('');
 
   const loadCatalogs = useCallback(async () => {
     try {
@@ -309,6 +339,25 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
   }, [loadCatalogs]);
 
   useEffect(() => {
+    if (!presetPatient) return;
+    let active = true;
+    apiClient
+      .getPatient(presetPatient.id)
+      .then((fullPatient) => {
+        if (active) {
+          setSelectedPatient(fullPatient);
+          setActiveTab('pos');
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, [presetPatient]);
+
+  useEffect(() => {
     if (activeTab === 'cash') {
       void loadCashData();
     } else if (activeTab === 'debts') {
@@ -343,10 +392,12 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
   const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
   const descuento = round2(Math.min(subtotal, Math.max(0, Number(descuentoInput) || 0)));
   const total = round2(Math.max(0, subtotal - descuento));
-  const montoPagado =
+  const montoRecibido =
     montoPagadoInput.trim() === ''
       ? total
-      : round2(Math.min(total, Math.max(0, Number(montoPagadoInput) || 0)));
+      : round2(Math.max(0, Number(montoPagadoInput) || 0));
+  const montoPagado = round2(Math.min(total, montoRecibido));
+  const cambio = round2(Math.max(0, montoRecibido - total));
   const saldoGenerado = round2(Math.max(0, total - montoPagado));
 
   function addServiceToCart(svc: ServiceCatalogItem) {
@@ -412,6 +463,38 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
         })
         .filter((l) => l.cantidad > 0)
     );
+  }
+
+  async function handleSavePosServicePrice(svc: ServiceCatalogItem) {
+    const parsed = Number(posEditPrice);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setError('Ingresa un precio válido mayor o igual a 0.');
+      return;
+    }
+    setError(null);
+    setSavingSvc(true);
+    try {
+      const updated = await apiClient.updateService(svc.id, { precio_base: round2(parsed) });
+      setPosEditingSvcId(null);
+      setNotice(`Precio de "${updated.nombre}" actualizado a ${formatMxn(updated.precio_base)}.`);
+      // Also update matching non-VIP item already in cart if present
+      const hasVipPrice =
+        selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null;
+      if (!hasVipPrice) {
+        setCart((prev) =>
+          prev.map((line) =>
+            line.item_tipo === 'servicio' && line.reference_id === svc.id
+              ? { ...line, precio_unitario: updated.precio_base }
+              : line
+          )
+        );
+      }
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el precio.');
+    } finally {
+      setSavingSvc(false);
+    }
   }
 
   function handleToggleLoyalty(checked: boolean) {
@@ -571,6 +654,25 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
     }
   }
 
+  async function handleSaveServiceEdit(event: React.FormEvent, svcId: number) {
+    event.preventDefault();
+    setError(null);
+    setSavingSvc(true);
+    try {
+      await apiClient.updateService(svcId, {
+        nombre: editSvcName.trim(),
+        precio_base: Number(editSvcPrice),
+      });
+      setEditingSvcId(null);
+      setNotice('Precio del servicio actualizado correctamente.');
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el precio del servicio.');
+    } finally {
+      setSavingSvc(false);
+    }
+  }
+
   const activeServices = services.filter((s) => s.activo === 1);
 
   return (
@@ -578,10 +680,10 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
       {/* Header */}
       <header>
         <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Fase 5 • Punto de Venta y Finanzas
+          Punto de Venta y Finanzas
         </p>
         <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Cobros y caja
+          Cobros
         </h2>
         <p className="mt-1 text-sm text-slate-500">
           Cobro de consultas y productos con lealtad 6+1, tarifas VIP, pagos mixtos, abonos de
@@ -663,6 +765,7 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
                         setSelectedPatient(null);
                         setUseLoyaltyReward(false);
                         setDescuentoInput('0');
+                        onClearPresetPatient?.();
                       }}
                       className="min-h-[36px] rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                     >
@@ -672,8 +775,8 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
 
                   <div className="flex flex-wrap gap-2">
                     {selectedPatient.es_vip === 1 && (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-teal-100 px-2.5 py-1 text-xs font-bold text-teal-900">
-                        <Star className="h-3.5 w-3.5" />
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-1 text-xs font-extrabold text-amber-950 shadow-sm">
+                        <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                         VIP
                         {selectedPatient.precio_congelado_vip !== null
                           ? ` (${formatMxn(selectedPatient.precio_congelado_vip)})`
@@ -729,30 +832,111 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
               )}
             </section>
 
-            {/* Clinical Services Picker */}
+            {/* Clinical Services Picker (with Admin inline price editing right on procedures) */}
             <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
-                <Stethoscope className="h-4 w-4 text-emerald-700" />
-                <span>2. Servicios clínicos</span>
-              </h3>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {activeServices.map((svc) => (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
+                  <Stethoscope className="h-4 w-4 text-emerald-700" />
+                  <span>2. Servicios clínicos</span>
+                </h3>
+                {isAdmin && (
                   <button
-                    key={svc.id}
                     type="button"
-                    onClick={() => addServiceToCart(svc)}
-                    className="flex min-h-[54px] items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition hover:border-emerald-400 hover:bg-emerald-50"
+                    onClick={() => setActiveTab('services')}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
                   >
-                    <span className="text-xs font-bold text-slate-900">{svc.nombre}</span>
-                    <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-emerald-800 shadow-sm">
-                      {formatMxn(
-                        selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null
-                          ? selectedPatient.precio_congelado_vip
-                          : svc.precio_base
-                      )}
-                    </span>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Agregar / administrar</span>
                   </button>
-                ))}
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {activeServices.map((svc) => {
+                  const isEditingPrice = isAdmin && posEditingSvcId === svc.id;
+                  const displayPrice =
+                    selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null
+                      ? selectedPatient.precio_congelado_vip
+                      : svc.precio_base;
+
+                  if (isEditingPrice) {
+                    return (
+                      <div
+                        key={svc.id}
+                        className="flex min-h-[54px] items-center gap-1.5 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 px-3 py-2"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-xs font-bold text-slate-900">
+                          {svc.nombre}
+                        </span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          autoFocus
+                          value={posEditPrice}
+                          onChange={(e) => setPosEditPrice(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSavePosServicePrice(svc);
+                            } else if (e.key === 'Escape') {
+                              setPosEditingSvcId(null);
+                            }
+                          }}
+                          className="h-9 w-24 rounded-lg border border-emerald-400 bg-white px-2 text-right text-xs font-extrabold text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingSvc}
+                          onClick={() => void handleSavePosServicePrice(svc)}
+                          title="Guardar nuevo precio"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          <Save className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPosEditingSvcId(null)}
+                          title="Cancelar"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={svc.id}
+                      className="flex min-h-[54px] items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 pr-2 transition hover:border-emerald-400 hover:bg-emerald-50"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => addServiceToCart(svc)}
+                        className="flex min-h-[52px] min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+                      >
+                        <span className="text-xs font-bold text-slate-900">{svc.nombre}</span>
+                        <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-emerald-800 shadow-sm">
+                          {formatMxn(displayPrice)}
+                        </span>
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPosEditingSvcId(svc.id);
+                            setPosEditPrice(String(svc.precio_base));
+                          }}
+                          title={`Editar precio de ${svc.nombre}`}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
@@ -796,6 +980,7 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
           {/* Right Column: Ticket / Checkout */}
           <div className="lg:col-span-5">
             <form
+              noValidate
               onSubmit={(e) => void handleEmitTicket(e)}
               className="sticky top-6 space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"
             >
@@ -869,16 +1054,17 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-500">
-                    Descuento (MXN)
+                    Descuento (MXN) {!isAdmin && '(Solo admin)'}
                   </label>
                   <input
                     type="number"
                     min="0"
                     max={subtotal}
                     step="0.01"
+                    disabled={!isAdmin}
                     value={descuentoInput}
                     onChange={(e) => setDescuentoInput(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -888,7 +1074,6 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
                   <input
                     type="number"
                     min="0"
-                    max={total}
                     step="0.01"
                     value={montoPagadoInput}
                     onChange={(e) => setMontoPagadoInput(e.target.value)}
@@ -915,7 +1100,21 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
                     <button
                       key={m.key}
                       type="button"
-                      onClick={() => setMetodoPago(m.key)}
+                      onClick={() => {
+                        setMetodoPago(m.key);
+                        if (
+                          m.key === 'mixto' &&
+                          (Number(mixEfectivo) || 0) +
+                            (Number(mixTarjeta) || 0) +
+                            (Number(mixTransferencia) || 0) ===
+                            0 &&
+                          montoPagado > 0
+                        ) {
+                          setMixEfectivo(montoPagado.toFixed(2));
+                          setMixTarjeta('0');
+                          setMixTransferencia('0');
+                        }
+                      }}
                       className={`min-h-[40px] rounded-xl border text-xs font-bold transition ${
                         metodoPago === m.key
                           ? 'border-emerald-700 bg-emerald-700 text-white'
@@ -1012,6 +1211,12 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
                   <span>Total a cobrar</span>
                   <span>{formatMxn(total)}</span>
                 </div>
+                {cambio > 0 && (
+                  <div className="flex justify-between rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
+                    <span>Cambio a entregar</span>
+                    <span>{formatMxn(cambio)}</span>
+                  </div>
+                )}
                 {saldoGenerado > 0 && (
                   <div className="flex justify-between rounded-xl bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">
                     <span>Quedará como saldo pendiente</span>
@@ -1019,6 +1224,15 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
                   </div>
                 )}
               </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
+                >
+                  {error}
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -1426,7 +1640,14 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
             </div>
           </div>
 
-          {currentUser.role === 'podologa' && (
+          {!isAdmin && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-100/80 px-4 py-3 text-xs font-semibold text-slate-700">
+              Modo solo consulta (Asistente): solo la podóloga (administradora) puede agregar o
+              editar precios del catálogo de servicios.
+            </div>
+          )}
+
+          {isAdmin && (
             <form onSubmit={(e) => void handleCreateService(e)} className="flex flex-wrap gap-2">
               <input
                 type="text"
@@ -1457,33 +1678,91 @@ export function BillingPage({ currentUser, onOpenPatient }: BillingPageProps) {
           )}
 
           <div className="space-y-2">
-            {services.map((svc) => (
-              <div
-                key={svc.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3"
-              >
-                <div>
-                  <p className="text-sm font-extrabold text-slate-900">{svc.nombre}</p>
-                  <p className="text-xs text-slate-500">
-                    Estado: {svc.activo === 1 ? 'Activo' : 'Inactivo'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-base font-extrabold text-emerald-800">
-                    {formatMxn(svc.precio_base)}
-                  </span>
-                  {currentUser.role === 'podologa' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleServiceActive(svc)}
-                      className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            {services.map((svc) => {
+              const isEditingThis = isAdmin && editingSvcId === svc.id;
+              return (
+                <div
+                  key={svc.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3"
+                >
+                  {isEditingThis ? (
+                    <form
+                      onSubmit={(e) => void handleSaveServiceEdit(e, svc.id)}
+                      className="flex w-full flex-wrap items-center gap-2"
                     >
-                      {svc.activo === 1 ? 'Desactivar' : 'Activar'}
-                    </button>
+                      <input
+                        type="text"
+                        required
+                        value={editSvcName}
+                        onChange={(e) => setEditSvcName(e.target.value)}
+                        className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold"
+                      />
+                      <input
+                        type="number"
+                        required
+                        min="0"
+                        step="0.01"
+                        value={editSvcPrice}
+                        onChange={(e) => setEditSvcPrice(e.target.value)}
+                        className="min-h-[40px] w-32 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingSvc}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>Guardar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSvcId(null)}
+                        className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700"
+                      >
+                        Cancelar
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="text-sm font-extrabold text-slate-900">{svc.nombre}</p>
+                        <p className="text-xs text-slate-500">
+                          Estado: {svc.activo === 1 ? 'Activo' : 'Inactivo'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-base font-extrabold text-emerald-800">
+                          {formatMxn(svc.precio_base)}
+                        </span>
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSvcId(svc.id);
+                                setEditSvcName(svc.nombre);
+                                setEditSvcPrice(String(svc.precio_base));
+                              }}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              <span>Editar precio</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleServiceActive(svc)}
+                              className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              {svc.activo === 1 ? 'Desactivar' : 'Activar'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

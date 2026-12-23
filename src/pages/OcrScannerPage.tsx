@@ -317,7 +317,7 @@ export function OcrScannerPage({
       {/* Header */}
       <header>
         <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Fase 6 • Digitalización Inteligente
+          Digitalización Inteligente
         </p>
         <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
           Escáner OCR y archivo digital

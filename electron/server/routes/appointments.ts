@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, normalizeSpanish } from '../db';
 import type { AppointmentStatus, AppointmentWithPatient } from '../types';
@@ -418,6 +419,18 @@ router.post('/', (req, res) => {
     .run({ patient_id, fecha_hora, origen, estado, motivo, notas });
 
   const appointment = getAppointmentById(Number(info.lastInsertRowid));
+  logActivity({
+    user: req.user,
+    module: 'appointments',
+    action: 'create',
+    entityType: 'appointment',
+    entityId: appointment?.id ?? null,
+    summary: `Agendó cita (${fecha_hora}, ${origen}) para ${
+      appointment?.patient_apellidos
+        ? `${appointment.patient_apellidos}, ${appointment.patient_nombres ?? ''}`
+        : motivo || 'Paciente sin expediente'
+    }`,
+  });
   res.status(201).json({ appointment });
 });
 
@@ -482,7 +495,17 @@ router.put('/:id', (req, res) => {
      WHERE id = @id`
   ).run({ id, patient_id, fecha_hora, origen, estado, motivo, notas });
 
-  res.json({ appointment: getAppointmentById(id) });
+  const updatedAppt = getAppointmentById(id);
+  logActivity({
+    user: req.user,
+    module: 'appointments',
+    action: 'update',
+    entityType: 'appointment',
+    entityId: id,
+    summary: `Actualizó cita #${id} (${fecha_hora}, estado: ${estado})`,
+  });
+
+  res.json({ appointment: updatedAppt });
 });
 
 /**
@@ -523,7 +546,21 @@ router.patch('/:id/status', (req, res) => {
     id
   );
 
-  res.json({ appointment: getAppointmentById(id) });
+  const updatedAppt = getAppointmentById(id);
+  logActivity({
+    user: req.user,
+    module: 'appointments',
+    action: 'status_change',
+    entityType: 'appointment',
+    entityId: id,
+    summary: `Marcó cita #${id} como "${estado}" (${
+      updatedAppt?.patient_apellidos
+        ? `${updatedAppt.patient_apellidos}, ${updatedAppt.patient_nombres ?? ''}`
+        : 'Sin expediente'
+    })`,
+  });
+
+  res.json({ appointment: updatedAppt });
 });
 
 /**
@@ -556,6 +593,15 @@ router.delete('/:id', (req, res) => {
     db.prepare('DELETE FROM appointments WHERE id = ?').run(id);
   });
   deleteTx();
+
+  logActivity({
+    user: req.user,
+    module: 'appointments',
+    action: 'delete',
+    entityType: 'appointment',
+    entityId: id,
+    summary: `Eliminó cita #${id} de la agenda`,
+  });
 
   res.json({ ok: true });
 });

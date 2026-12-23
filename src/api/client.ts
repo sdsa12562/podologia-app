@@ -1,11 +1,15 @@
 import type {
   AbsencesReportResponse,
+  ActivityLogsResponse,
+  AppSettings,
   Appointment,
   AppointmentPayload,
   AppointmentsListResponse,
   AppointmentStatus,
+  BackupFileInfo,
   CashRegisterReport,
   ConsentPayload,
+  CreatePodogramaReportPayload,
   CreateTicketPayload,
   DebtPayment,
   DocumentSearchResult,
@@ -22,10 +26,15 @@ import type {
   PatientFilter,
   PatientPayload,
   PatientsListResponse,
+  PhotoComparison,
   PhotoMoment,
+  PodogramaDraft,
+  PodogramaReport,
   RecurrentDueResponse,
   ServiceCatalogItem,
+  SettingsResponse,
   SimplePaymentMethod,
+  StorageStats,
   Ticket,
   UploadDocumentPayload,
   User,
@@ -280,6 +289,34 @@ export const apiClient = {
 
   async deleteVisitPhoto(photoId: number): Promise<void> {
     await request(`/api/visits/photos/${photoId}`, { method: 'DELETE' });
+  },
+
+  async savePhotoComparison(
+    visitId: number,
+    payload: {
+      before_photo_id?: number | null;
+      after_photo_id?: number | null;
+      titulo: string;
+      nota?: string;
+      dataUrl: string;
+    }
+  ): Promise<PhotoComparison> {
+    const data = await request<{ comparison: PhotoComparison }>(
+      `/api/visits/${visitId}/comparisons`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.comparison;
+  },
+
+  async fetchComparisonBlob(comparisonId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/visits/comparisons/${comparisonId}/file`);
+  },
+
+  async deletePhotoComparison(comparisonId: number): Promise<void> {
+    await request(`/api/visits/comparisons/${comparisonId}`, { method: 'DELETE' });
   },
 
   // --- Phase 2: Informed Consent PDF & Documents ---
@@ -580,6 +617,108 @@ export const apiClient = {
     const qs = sp.toString();
     return request<{ results: DocumentSearchResult[]; total: number; elapsedMs: number }>(
       `/api/documents/search${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  // --- Mapa Podal Drafts (Auto-Save per Patient) & Reports ---
+  async getPodogramaDraft(patientId: number): Promise<PodogramaDraft | null> {
+    const data = await request<{ draft: PodogramaDraft | null }>(
+      `/api/podograma/draft/${patientId}`
+    );
+    return data.draft;
+  },
+
+  async savePodogramaDraft(
+    patientId: number,
+    payload: Omit<CreatePodogramaReportPayload, 'patient_id' | 'generate_pdf'>
+  ): Promise<PodogramaDraft> {
+    const data = await request<{ draft: PodogramaDraft }>(`/api/podograma/draft/${patientId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.draft;
+  },
+
+  async listPodogramaReports(patientId?: number): Promise<PodogramaReport[]> {
+    const qs = patientId ? `?patient_id=${patientId}` : '';
+    const data = await request<{ reports: PodogramaReport[] }>(`/api/podograma/reports${qs}`);
+    return data.reports;
+  },
+
+  async createPodogramaReport(payload: CreatePodogramaReportPayload): Promise<PodogramaReport> {
+    const data = await request<{ report: PodogramaReport }>('/api/podograma/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.report;
+  },
+
+  async fetchPodogramaReportPdfBlob(reportId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/podograma/reports/${reportId}/pdf`);
+  },
+
+  async deletePodogramaReport(reportId: number): Promise<void> {
+    await request(`/api/podograma/reports/${reportId}`, { method: 'DELETE' });
+  },
+
+  // --- Admin-only Activity Logs ---
+  async listActivityLogs(params: {
+    module?: string;
+    username?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+    limit?: number;
+  } = {}): Promise<ActivityLogsResponse> {
+    const sp = new URLSearchParams();
+    if (params.module && params.module !== 'all') sp.set('module', params.module);
+    if (params.username && params.username !== 'all') sp.set('username', params.username);
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    if (params.q && params.q.trim()) sp.set('q', params.q.trim());
+    if (params.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request<ActivityLogsResponse>(`/api/logs${qs ? `?${qs}` : ''}`);
+  },
+
+  // --- Settings, Backups & Restore ---
+  async getSettings(): Promise<SettingsResponse> {
+    return request<SettingsResponse>('/api/settings');
+  },
+
+  async updateSettings(payload: Partial<AppSettings>): Promise<SettingsResponse> {
+    return request<SettingsResponse>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async createBackupNow(
+    targetDir?: string
+  ): Promise<{ backup: BackupFileInfo; storage: StorageStats; backups: BackupFileInfo[] }> {
+    return request<{ backup: BackupFileInfo; storage: StorageStats; backups: BackupFileInfo[] }>(
+      '/api/settings/backup',
+      {
+        method: 'POST',
+        body: JSON.stringify(targetDir ? { targetDir } : {}),
+      }
+    );
+  },
+
+  async fetchBackupZipBlob(filename: string): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/settings/backups/${encodeURIComponent(filename)}/download`);
+  },
+
+  async restoreBackup(payload: {
+    filename?: string;
+    zipPath?: string;
+  }): Promise<{ ok: boolean; safetyBackupFilename: string } & SettingsResponse> {
+    return request<{ ok: boolean; safetyBackupFilename: string } & SettingsResponse>(
+      '/api/settings/restore',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
     );
   },
 };

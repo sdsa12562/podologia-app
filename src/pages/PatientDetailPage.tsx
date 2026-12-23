@@ -7,12 +7,16 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  CreditCard,
+  Download,
   Edit3,
   Eye,
   FileCheck2,
   FileText,
+  Footprints,
   Phone,
   Plus,
+  Receipt,
   RefreshCw,
   ScanLine,
   Star,
@@ -30,11 +34,16 @@ import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
+import { TicketPdfModal } from './BillingPage';
 import type {
   AppointmentPayload,
+  DebtPayment,
   Patient,
   PatientDocument,
   PatientPayload,
+  PhotoComparison,
+  PodogramaReport,
+  Ticket,
   User as AuthUser,
   Visit,
   VisitPayload,
@@ -52,11 +61,29 @@ interface PatientDetailPageProps {
     nombres: string;
     telefono?: string | null;
   }) => void;
+  onOpenMapaPodal?: (patient: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono?: string | null;
+  }) => void;
+  onOpenConsent?: (patient: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono?: string | null;
+  }) => void;
+  onOpenBilling?: (patient: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono?: string | null;
+  }) => void;
   onBack: () => void;
   onDeleted: () => void;
 }
 
-type DetailTab = 'visits' | 'documents' | 'profile';
+type DetailTab = 'visits' | 'podograma' | 'billing' | 'documents' | 'profile';
 
 function formatMxn(amount: number): string {
   return new Intl.NumberFormat('es-MX', {
@@ -105,11 +132,20 @@ export function PatientDetailPage({
   initialAppointmentId,
   onConsumedInitialAppointment,
   onScanDocument,
+  onOpenMapaPodal,
+  onOpenConsent,
+  onOpenBilling,
   onBack,
   onDeleted,
 }: PatientDetailPageProps) {
   const [patient, setPatient] = useState<Patient | null>(null);
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [podogramaReports, setPodogramaReports] = useState<PodogramaReport[]>([]);
+  const [expandedPodogramaIds, setExpandedPodogramaIds] = useState<Set<number>>(new Set());
+  const [downloadingPodogramaId, setDownloadingPodogramaId] = useState<number | null>(null);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
+  const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -131,6 +167,7 @@ export function PatientDetailPage({
 
   const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [viewingDocument, setViewingDocument] = useState<PatientDocument | null>(null);
+  const [downloadingDocId, setDownloadingDocId] = useState<number | null>(null);
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<PatientDocument | null>(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
 
@@ -143,14 +180,22 @@ export function PatientDetailPage({
     setLoading(true);
     setError(null);
     try {
-      const [patientData, visitsData, docsData] = await Promise.all([
+      const [patientData, visitsData, docsData, podoData, ticketsData, debtData] = await Promise.all([
         apiClient.getPatient(patientId),
         apiClient.listVisits(patientId),
         apiClient.listDocuments(patientId),
+        apiClient.listPodogramaReports(patientId),
+        apiClient.listTickets({ patient_id: patientId }),
+        apiClient.listDebtPayments({ patient_id: patientId }),
       ]);
       setPatient(patientData);
       setVisits(visitsData);
       setDocuments(docsData);
+      setPodogramaReports(podoData);
+      setTickets(ticketsData);
+      setDebtPayments(debtData);
+      // Start Mapa Podal items minimized/collapsed by default so dates are scannable
+      setExpandedPodogramaIds(new Set());
       // Expand the most recent visit by default for quick clinical review
       if (visitsData.length > 0) {
         setExpandedVisitIds(new Set([visitsData[0].id]));
@@ -224,13 +269,16 @@ export function PatientDetailPage({
       setVisits((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
       setEditingVisit(null);
       setVisitModalOpen(false);
+      const refreshedPatient = await apiClient.getPatient(patient.id);
+      setPatient(refreshedPatient);
     } else {
-      const { visit, consultas_completadas } = await apiClient.createVisit(patient.id, {
+      const { visit } = await apiClient.createVisit(patient.id, {
         ...payload,
         appointment_id: linkedAppointmentId,
       });
       setVisits((prev) => [visit, ...prev]);
-      setPatient((prev) => (prev ? { ...prev, consultas_completadas } : prev));
+      const refreshedPatient = await apiClient.getPatient(patient.id);
+      setPatient(refreshedPatient);
       setExpandedVisitIds((prev) => new Set(prev).add(visit.id));
       setActiveTab('visits');
       setVisitModalOpen(false);
@@ -252,9 +300,12 @@ export function PatientDetailPage({
     setDeletingVisit(true);
     setError(null);
     try {
-      const { consultas_completadas } = await apiClient.deleteVisit(confirmDeleteVisit.id);
+      await apiClient.deleteVisit(confirmDeleteVisit.id);
       setVisits((prev) => prev.filter((v) => v.id !== confirmDeleteVisit.id));
-      setPatient((prev) => (prev ? { ...prev, consultas_completadas } : prev));
+      if (patient) {
+        const refreshedPatient = await apiClient.getPatient(patient.id);
+        setPatient(refreshedPatient);
+      }
       setConfirmDeleteVisit(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar la consulta clínica.');
@@ -268,6 +319,65 @@ export function PatientDetailPage({
     setVisits((prev) =>
       prev.map((v) => (v.id === visitId ? { ...v, photos: nextPhotos } : v))
     );
+  }
+
+  function handleVisitComparisonsChanged(visitId: number, nextComparisons: PhotoComparison[]) {
+    setVisits((prev) =>
+      prev.map((v) => (v.id === visitId ? { ...v, comparisons: nextComparisons } : v))
+    );
+  }
+
+  async function handleDownloadDocument(doc: PatientDocument) {
+    setDownloadingDocId(doc.id);
+    setError(null);
+    try {
+      const blob = await apiClient.fetchDocumentBlob(doc.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeName = doc.titulo.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '').trim() || `documento-${doc.id}`;
+      a.download = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo descargar el documento PDF.');
+    } finally {
+      setDownloadingDocId(null);
+    }
+  }
+
+  function togglePodogramaExpanded(reportId: number) {
+    setExpandedPodogramaIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(reportId)) {
+        next.delete(reportId);
+      } else {
+        next.add(reportId);
+      }
+      return next;
+    });
+  }
+
+  async function handleDownloadPodogramaPdf(report: PodogramaReport) {
+    setDownloadingPodogramaId(report.id);
+    setError(null);
+    try {
+      const blob = await apiClient.fetchPodogramaReportPdfBlob(report.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Mapa-Podal-${report.fecha}-${report.folio}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo descargar el PDF del Mapa Podal.');
+    } finally {
+      setDownloadingPodogramaId(null);
+    }
   }
 
   function handleConsentCreated(doc: PatientDocument) {
@@ -331,67 +441,118 @@ export function PatientDetailPage({
       {/* Pinned High-Contrast Medical Safety Banner */}
       <MedicalAlertBanner patient={patient} onEditAlerts={() => setEditSection('alerts')} />
 
-      {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-        >
-          <ArrowLeft className="h-5 w-5" />
-          <span>Volver a expedientes</span>
-        </button>
-
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Top Action Bar — Eliminar placed cleanly above Editar on the right */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
-            onClick={() => {
-              setEditingVisit(null);
-              setVisitModalOpen(true);
-            }}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+            onClick={onBack}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
           >
-            <Plus className="h-4 w-4" />
-            <span>Nueva consulta</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setScheduleModalOpen(true)}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
-          >
-            <CalendarPlus className="h-4 w-4" />
-            <span>Agendar cita</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setConsentModalOpen(true)}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2.5 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
-          >
-            <FileCheck2 className="h-4 w-4" />
-            <span>Consentimiento PDF</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setEditSection('personal')}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-          >
-            <Edit3 className="h-4 w-4" />
-            <span>Editar</span>
+            <ArrowLeft className="h-5 w-5" />
+            <span>Volver a expedientes</span>
           </button>
 
           {currentUser.role === 'podologa' && (
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-red-200 bg-white px-4 py-2.5 text-sm font-bold text-red-700 transition hover:bg-red-50"
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-red-200 bg-white px-4 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50"
             >
               <Trash2 className="h-4 w-4" />
               <span>Eliminar</span>
             </button>
           )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVisit(null);
+                setVisitModalOpen(true);
+              }}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Nueva consulta</span>
+            </button>
+
+            {onOpenMapaPodal && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenMapaPodal({
+                    id: patient.id,
+                    apellidos: patient.apellidos,
+                    nombres: patient.nombres,
+                    telefono: patient.telefono,
+                  })
+                }
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-4 py-2 text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
+              >
+                <Footprints className="h-4 w-4" />
+                <span>Mapa Podal</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setScheduleModalOpen(true)}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+            >
+              <CalendarPlus className="h-4 w-4" />
+              <span>Agendar cita</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenConsent) {
+                  onOpenConsent({
+                    id: patient.id,
+                    apellidos: patient.apellidos,
+                    nombres: patient.nombres,
+                    telefono: patient.telefono,
+                  });
+                } else {
+                  setConsentModalOpen(true);
+                }
+              }}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+            >
+              <FileCheck2 className="h-4 w-4" />
+              <span>Carta de consentimiento</span>
+            </button>
+
+            {onOpenBilling && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenBilling({
+                    id: patient.id,
+                    apellidos: patient.apellidos,
+                    nombres: patient.nombres,
+                    telefono: patient.telefono,
+                  })
+                }
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-950 transition hover:bg-amber-100"
+              >
+                <CreditCard className="h-4 w-4" />
+                <span>Cobrar</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setEditSection('personal')}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
+          >
+            <Edit3 className="h-4 w-4" />
+            <span>Editar</span>
+          </button>
         </div>
       </div>
 
@@ -434,9 +595,28 @@ export function PatientDetailPage({
           </div>
 
           <div className="flex flex-wrap gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold ${
+                patient.estado_expediente === 'activo'
+                  ? 'border border-emerald-300 bg-emerald-100 text-emerald-900'
+                  : 'border border-slate-300 bg-slate-200 text-slate-700'
+              }`}
+              title={
+                patient.estado_expediente === 'activo'
+                  ? 'Tuvo consulta dentro de los últimos 3 meses'
+                  : 'Sin consultas en los últimos 3 meses'
+              }
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  patient.estado_expediente === 'activo' ? 'bg-emerald-600' : 'bg-slate-500'
+                }`}
+              />
+              {patient.estado_expediente === 'activo' ? 'Expediente Activo' : 'Expediente Inactivo'}
+            </span>
             {patient.es_vip === 1 && (
-              <span className="inline-flex items-center gap-1.5 rounded-xl bg-teal-100 px-3.5 py-2 text-sm font-bold text-teal-900">
-                <Star className="h-4 w-4" />
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-3.5 py-2 text-sm font-extrabold text-amber-950 shadow-sm">
+                <Star className="h-4 w-4 fill-amber-700 text-amber-800" />
                 Paciente VIP
                 {patient.precio_congelado_vip !== null
                   ? ` (${formatMxn(patient.precio_congelado_vip)})`
@@ -459,9 +639,9 @@ export function PatientDetailPage({
             <p className="mt-1 text-2xl font-extrabold text-slate-900">
               {patient.consultas_completadas}
             </p>
-            {patient.consultas_completadas >= 3 && patient.es_vip === 0 && (
-              <p className="mt-0.5 text-xs font-bold text-teal-700">Elegible para VIP</p>
-            )}
+            <p className="mt-0.5 text-xs font-medium text-slate-500">
+              {patient.visits_current_year ?? 0} en {new Date().getFullYear()}
+            </p>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
@@ -479,15 +659,42 @@ export function PatientDetailPage({
             )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
-            <p className="text-xs font-semibold text-slate-500">Estado VIP</p>
-            <p className="mt-1 text-lg font-extrabold text-slate-900">
-              {patient.es_vip === 1 ? 'Activo' : 'Estándar'}
+          <div
+            className={`rounded-2xl border p-3.5 ${
+              patient.es_vip === 1
+                ? 'border-amber-400 bg-gradient-to-br from-amber-100 via-yellow-50 to-amber-100 shadow-sm'
+                : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <p
+              className={`flex items-center gap-1 text-xs font-semibold ${
+                patient.es_vip === 1 ? 'text-amber-900' : 'text-slate-500'
+              }`}
+            >
+              {patient.es_vip === 1 && (
+                <Star className="h-3.5 w-3.5 fill-amber-600 text-amber-700" />
+              )}
+              Estado VIP
             </p>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {patient.es_vip === 1 && patient.precio_congelado_vip !== null
-                ? `Precio: ${formatMxn(patient.precio_congelado_vip)}`
-                : 'Tarifa regular'}
+            <p
+              className={`mt-1 text-lg font-extrabold ${
+                patient.es_vip === 1 ? 'text-amber-950' : 'text-slate-900'
+              }`}
+            >
+              {patient.es_vip === 1 ? 'VIP' : 'Estándar'}
+            </p>
+            <p
+              className={`mt-0.5 text-xs ${
+                patient.es_vip === 1 ? 'font-semibold text-amber-900' : 'text-slate-500'
+              }`}
+            >
+              {patient.es_vip === 1
+                ? patient.precio_congelado_vip !== null
+                  ? `Precio: ${formatMxn(patient.precio_congelado_vip)}`
+                  : patient.is_auto_vip === 1
+                    ? `${patient.visits_current_year ?? 3} consultas en ${new Date().getFullYear()}`
+                    : 'Paciente distinguido'
+                : `${patient.visits_current_year ?? 0}/3 consultas en ${new Date().getFullYear()}`}
             </p>
           </div>
 
@@ -529,6 +736,32 @@ export function PatientDetailPage({
         >
           <ClipboardList className="h-4 w-4" />
           <span>Consultas clínicas ({visits.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('podograma')}
+          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            activeTab === 'podograma'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Footprints className="h-4 w-4" />
+          <span>Mapa Podal ({podogramaReports.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('billing')}
+          className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            activeTab === 'billing'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <CreditCard className="h-4 w-4" />
+          <span>Cobros ({tickets.length})</span>
         </button>
 
         <button
@@ -741,8 +974,12 @@ export function PatientDetailPage({
                       <VisitPhotosPanel
                         visitId={visit.id}
                         photos={visit.photos}
+                        comparisons={visit.comparisons ?? []}
                         onPhotosChanged={(nextPhotos) =>
                           handleVisitPhotosChanged(visit.id, nextPhotos)
+                        }
+                        onComparisonsChanged={(nextComparisons) =>
+                          handleVisitComparisonsChanged(visit.id, nextComparisons)
                         }
                       />
                     </div>
@@ -750,6 +987,263 @@ export function PatientDetailPage({
                 </article>
               );
             })
+          )}
+        </section>
+      )}
+
+      {/* TAB 1B: Saved Mapa Podal Evaluations with Dates */}
+      {activeTab === 'podograma' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div>
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Historial de Mapa Podal guardado
+              </h3>
+              <p className="text-xs text-slate-500">
+                Consulta las fechas y hallazgos guardados para este expediente o descarga su PDF en
+                cualquier momento.
+              </p>
+            </div>
+            {onOpenMapaPodal && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenMapaPodal({
+                    id: patient.id,
+                    apellidos: patient.apellidos,
+                    nombres: patient.nombres,
+                    telefono: patient.telefono,
+                  })
+                }
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+              >
+                <Footprints className="h-4 w-4" />
+                <span>Abrir Mapa Podal</span>
+              </button>
+            )}
+          </div>
+
+          {podogramaReports.length === 0 ? (
+            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-50 text-cyan-700">
+                <Footprints className="h-7 w-7" />
+              </div>
+              <h4 className="mt-4 text-base font-extrabold text-slate-900">
+                Aún no hay Mapas Podales guardados con fecha
+              </h4>
+              <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+                Abre el módulo de Mapa Podal y presiona “Guardar en expediente” para registrar una
+                evaluación con fecha aquí.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {podogramaReports.map((rep) => {
+                const isExpanded = expandedPodogramaIds.has(rep.id);
+                return (
+                  <article
+                    key={rep.id}
+                    className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+                      <button
+                        type="button"
+                        onClick={() => togglePodogramaExpanded(rep.id)}
+                        className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                      >
+                        <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-cyan-100 text-cyan-800">
+                          <Footprints className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-base font-extrabold text-slate-900">
+                              {formatDateEs(rep.fecha)}
+                            </span>
+                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700">
+                              {rep.folio}
+                            </span>
+                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                              {rep.podograma.markers.length} hallazgo(s)
+                            </span>
+                            <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
+                              Dolor: {rep.dolor_nivel}/10
+                            </span>
+                          </div>
+                          {rep.motivo_consulta && (
+                            <p className="mt-0.5 truncate text-sm font-medium text-slate-600">
+                              {rep.motivo_consulta}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={downloadingPodogramaId === rep.id}
+                          onClick={() => void handleDownloadPodogramaPdf(rep)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                        >
+                          <Download className="h-4 w-4" />
+                          <span>
+                            {downloadingPodogramaId === rep.id ? 'Generando...' : 'Guardar PDF'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePodogramaExpanded(rep.id)}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                          aria-label={isExpanded ? 'Contraer mapa podal' : 'Expandir mapa podal'}
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="h-5 w-5" />
+                          ) : (
+                            <ChevronDown className="h-5 w-5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="space-y-4 border-t border-slate-100 px-6 py-5">
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {rep.motivo_consulta && (
+                            <InfoField label="Motivo de consulta" value={rep.motivo_consulta} />
+                          )}
+                          {rep.observaciones && (
+                            <InfoField label="Observaciones clínicas" value={rep.observaciones} />
+                          )}
+                          {rep.recomendaciones && (
+                            <InfoField label="Recomendaciones" value={rep.recomendaciones} />
+                          )}
+                        </div>
+                        <PodogramaEditor value={rep.podograma} readOnly />
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 1C: Cobros y comprobantes del expediente */}
+      {activeTab === 'billing' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div>
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Historial de cobros y comprobantes
+              </h3>
+              <p className="text-xs text-slate-500">
+                Todos los cobros, servicios pagados, abonos y comprobantes PDF ligados a este
+                expediente.
+              </p>
+            </div>
+            {onOpenBilling && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenBilling({
+                    id: patient.id,
+                    apellidos: patient.apellidos,
+                    nombres: patient.nombres,
+                    telefono: patient.telefono,
+                  })
+                }
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+              >
+                <CreditCard className="h-4 w-4" />
+                <span>Nuevo cobro</span>
+              </button>
+            )}
+          </div>
+
+          {tickets.length === 0 ? (
+            <div className="rounded-3xl border-2 border-dashed border-slate-200 bg-white p-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
+                <Receipt className="h-7 w-7" />
+              </div>
+              <h4 className="mt-4 text-base font-extrabold text-slate-900">
+                Sin cobros registrados en este expediente
+              </h4>
+              <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+                Cada cobro emitido para este paciente aparecerá aquí automáticamente con su folio,
+                detalle y comprobante PDF descargable.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {tickets.map((tk) => (
+                <article
+                  key={tk.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900">
+                          {formatDateEs(tk.fecha)}
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700">
+                          {tk.folio}
+                        </span>
+                        <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-xs font-extrabold text-emerald-900">
+                          Pagado: {formatMxn(tk.monto_pagado)}
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold uppercase text-slate-600">
+                          {tk.metodo_pago}
+                        </span>
+                        {tk.saldo_generado > 0 && (
+                          <span className="rounded-lg bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800">
+                            Saldo generado: {formatMxn(tk.saldo_generado)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        {tk.items.map((it) => `${it.cantidad}× ${it.descripcion}`).join(' • ')}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setViewingTicket(tk)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      <Eye className="h-4 w-4" />
+                      <span>Ver / Descargar PDF</span>
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {debtPayments.length > 0 && (
+            <div className="space-y-2.5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h4 className="text-sm font-extrabold uppercase tracking-wider text-slate-500">
+                Abonos a saldo ({debtPayments.length})
+              </h4>
+              {debtPayments.map((dp) => (
+                <div
+                  key={dp.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-4 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="font-bold text-slate-900">{formatDateEs(dp.fecha)}</span>
+                    <span className="text-slate-500">
+                      {' '}
+                      • {dp.metodo_pago}
+                      {dp.nota ? ` • ${dp.nota}` : ''}
+                    </span>
+                  </div>
+                  <span className="font-extrabold text-emerald-700">
+                    +{formatMxn(dp.monto)}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
       )}
@@ -786,11 +1280,22 @@ export function PatientDetailPage({
               )}
               <button
                 type="button"
-                onClick={() => setConsentModalOpen(true)}
+                onClick={() => {
+                  if (onOpenConsent) {
+                    onOpenConsent({
+                      id: patient.id,
+                      apellidos: patient.apellidos,
+                      nombres: patient.nombres,
+                      telefono: patient.telefono,
+                    });
+                  } else {
+                    setConsentModalOpen(true);
+                  }
+                }}
                 className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
               >
                 <FileCheck2 className="h-4 w-4" />
-                <span>Nuevo consentimiento firmado</span>
+                <span>Nueva carta firmada</span>
               </button>
             </div>
           </div>
@@ -844,6 +1349,16 @@ export function PatientDetailPage({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={downloadingDocId === doc.id}
+                      onClick={() => void handleDownloadDocument(doc)}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>{downloadingDocId === doc.id ? 'Descargando...' : 'Descargar PDF'}</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setViewingDocument(doc)}
@@ -940,22 +1455,30 @@ export function PatientDetailPage({
         <PatientForm
           initialPatient={patient}
           initialSection={editSection}
+          currentUserRole={currentUser.role}
           onSubmit={handleUpdatePatient}
           onCancel={() => setEditSection(null)}
         />
       )}
 
-      {/* New / Edit Clinical Visit Modal */}
+      {/* New / Edit Clinical Visit Modal (integrates Carta de Consentimiento before diagnosis) */}
       {visitModalOpen && (
         <VisitFormModal
           patient={patient}
           initialVisit={editingVisit}
+          existingConsents={documents}
+          onConsentSigned={(newDoc) => setDocuments((prev) => [newDoc, ...prev])}
           onSubmit={handleSaveVisit}
           onCancel={() => {
             setVisitModalOpen(false);
             setEditingVisit(null);
           }}
         />
+      )}
+
+      {/* Ticket PDF Preview Modal from Expediente */}
+      {viewingTicket && (
+        <TicketPdfModal ticket={viewingTicket} onClose={() => setViewingTicket(null)} />
       )}
 
       {/* Quick Schedule Appointment Modal */}

@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS patients (
   tiene_diabetes INTEGER DEFAULT 0,
   diabetes_detalle TEXT,
   tiene_hipertension INTEGER DEFAULT 0,
+  hipertension_detalle TEXT,
+  tiene_leucemia INTEGER DEFAULT 0,
+  leucemia_detalle TEXT,
   alergias_medicamentos TEXT,
   operaciones TEXT,
   fracturas TEXT,
@@ -181,7 +184,7 @@ CREATE TABLE IF NOT EXISTS inventory_items (
   precio_venta REAL DEFAULT 0,
   costo_unitario REAL DEFAULT 0,
   stock_actual INTEGER DEFAULT 0,
-  stock_minimo INTEGER DEFAULT 5,
+  stock_minimo INTEGER DEFAULT 999,
   fecha_caducidad TEXT,
   activo INTEGER DEFAULT 1
 );
@@ -251,6 +254,72 @@ CREATE TABLE IF NOT EXISTS expenses (
   monto REAL NOT NULL,
   metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia')) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS activity_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
+  username TEXT,
+  user_name TEXT,
+  user_role TEXT,
+  module TEXT NOT NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT,
+  entity_id INTEGER,
+  summary TEXT NOT NULL,
+  details_json TEXT,
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at
+  ON activity_logs (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_activity_logs_module
+  ON activity_logs (module);
+
+CREATE TABLE IF NOT EXISTS podograma_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  folio TEXT UNIQUE NOT NULL,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  fecha TEXT NOT NULL,
+  motivo_consulta TEXT,
+  dolor_nivel INTEGER DEFAULT 0,
+  podograma_json TEXT NOT NULL,
+  observaciones TEXT,
+  recomendaciones TEXT,
+  pdf_path TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS podograma_drafts (
+  patient_id INTEGER PRIMARY KEY REFERENCES patients(id) ON DELETE CASCADE,
+  fecha TEXT NOT NULL,
+  motivo_consulta TEXT,
+  dolor_nivel INTEGER DEFAULT 0,
+  podograma_json TEXT NOT NULL DEFAULT '{"markers":[],"observaciones":""}',
+  observaciones TEXT,
+  recomendaciones TEXT,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS photo_comparisons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  before_photo_id INTEGER REFERENCES visit_photos(id) ON DELETE SET NULL,
+  after_photo_id INTEGER REFERENCES visit_photos(id) ON DELETE SET NULL,
+  titulo TEXT NOT NULL,
+  nota TEXT,
+  file_path TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 export function getDataDir(): string {
@@ -300,13 +369,35 @@ export function initDb(dataDir: string): Database.Database {
   );
 
   db.exec(SCHEMA_SQL);
+  ensureSchemaMigrations(db);
   seedDefaultUsers(db);
   seedDefaultServices(db);
+  seedDefaultSettings(db);
 
   dbInstance = db;
   currentDataDir = dataDir;
   console.log(`[db] SQLite initialized in WAL mode at ${dbPath}`);
   return db;
+}
+
+function ensureSchemaMigrations(db: Database.Database): void {
+  const cols = db.prepare('PRAGMA table_info(patients)').all() as { name: string }[];
+  const colNames = new Set(cols.map((c) => c.name));
+
+  if (!colNames.has('hipertension_detalle')) {
+    db.exec('ALTER TABLE patients ADD COLUMN hipertension_detalle TEXT');
+  }
+  if (!colNames.has('tiene_leucemia')) {
+    db.exec('ALTER TABLE patients ADD COLUMN tiene_leucemia INTEGER DEFAULT 0');
+  }
+  if (!colNames.has('leucemia_detalle')) {
+    db.exec('ALTER TABLE patients ADD COLUMN leucemia_detalle TEXT');
+  }
+
+  // Ensure the titular podologa account displays Dinorah Salas Blancarte
+  db.prepare(
+    "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
+  ).run();
 }
 
 function seedDefaultUsers(db: Database.Database): void {
@@ -325,7 +416,7 @@ function seedDefaultUsers(db: Database.Database): void {
       username: 'podologa',
       password_hash: hashPassword('podologia123'),
       role: 'podologa',
-      nombre_completo: 'Podóloga Titular',
+      nombre_completo: 'Dinorah Salas Blancarte',
     });
     insert.run({
       username: 'asistente',
@@ -369,6 +460,43 @@ function seedDefaultServices(db: Database.Database): void {
   });
   seedTx();
   console.log('[db] Seeded default clinical services catalog');
+}
+
+function seedDefaultSettings(db: Database.Database): void {
+  const insert = db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)');
+  const defaults: [string, string][] = [
+    ['theme', 'light'],
+    ['font_size', 'normal'],
+    ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
+    ['auto_backup_enabled', '1'],
+    ['auto_backup_retention', '7'],
+    ['last_auto_backup_date', ''],
+  ];
+  const tx = db.transaction(() => {
+    for (const [k, v] of defaults) {
+      insert.run(k, v);
+    }
+  });
+  tx();
+}
+
+export function getSetting(key: string, fallback = ''): string {
+  try {
+    const db = getDb();
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row ? row.value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function setSetting(key: string, value: string): void {
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run(key, value);
 }
 
 export function closeDb(): void {

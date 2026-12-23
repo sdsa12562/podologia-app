@@ -1,6 +1,7 @@
 import {
   AlertOctagon,
   AlertTriangle,
+  CheckCircle2,
   HeartPulse,
   Save,
   UserCheck,
@@ -8,11 +9,12 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import type { Patient, PatientPayload } from '../types';
+import type { Patient, PatientPayload, UserRole } from '../types';
 
 interface PatientFormProps {
   initialPatient?: Patient | null;
   initialSection?: 'personal' | 'alerts' | 'family' | 'tracking';
+  currentUserRole?: UserRole;
   onSubmit: (payload: PatientPayload) => Promise<void>;
   onCancel: () => void;
 }
@@ -52,6 +54,9 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
     tiene_diabetes: patient?.tiene_diabetes === 1,
     diabetes_detalle: patient?.diabetes_detalle ?? '',
     tiene_hipertension: patient?.tiene_hipertension === 1,
+    hipertension_detalle: patient?.hipertension_detalle ?? '',
+    tiene_leucemia: patient?.tiene_leucemia === 1,
+    leucemia_detalle: patient?.leucemia_detalle ?? '',
     alergias_medicamentos: patient?.alergias_medicamentos ?? '',
     operaciones: patient?.operaciones ?? '',
     fracturas: patient?.fracturas ?? '',
@@ -81,15 +86,94 @@ const DIABETES_CHIPS = [
   'Hiperdiabético / Alto riesgo',
   'Con neuropatía periférica',
 ];
+const HYPERTENSION_CHIPS = [
+  'Controlada con medicamento',
+  'Descontrolada / Presión alta',
+  'Toma anticoagulantes',
+];
+const LEUKEMIA_CHIPS = [
+  'En tratamiento activo',
+  'En remisión',
+  'Plaquetas bajas / riesgo de sangrado',
+];
 const KINSHIP_CHIPS = ['Hijo(a)', 'Esposo(a)', 'Madre', 'Padre', 'Hermano(a)', 'Cuidador(a)'];
 const FREQUENCY_CHIPS = ['15', '30', '45', '60'];
+
+// Input sanitizers: disallow unwanted special characters on fields that don't need them
+function sanitizePersonName(val: string): string {
+  return val.replace(/[^a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]/g, '');
+}
+
+function sanitizePhone(val: string): string {
+  return val.replace(/[^0-9\s\-()+]/g, '');
+}
+
+function sanitizeDigitsOnly(val: string): string {
+  return val.replace(/[^0-9]/g, '');
+}
+
+function sanitizeDecimal(val: string): string {
+  const cleaned = val.replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  return parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`;
+}
+
+function sanitizeShoeSize(val: string): string {
+  return val.replace(/[^0-9a-zA-Z.\s/]/g, '');
+}
+
+function sanitizeLettersBasic(val: string): string {
+  return val.replace(/[^a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s()]/g, '');
+}
+
+function sanitizeAddress(val: string): string {
+  return val.replace(/[^0-9a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s,.#-]/g, '');
+}
+
+function sanitizeClinicalText(val: string): string {
+  return val.replace(/[^0-9a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s,./()\-]/g, '');
+}
+
+function getMissingPersonalFields(form: PatientPayload): string[] {
+  const missing: string[] = [];
+  if (!form.apellidos.trim()) missing.push('Apellidos');
+  if (!form.nombres.trim()) missing.push('Nombre(s)');
+  if (!form.telefono.trim()) missing.push('Teléfono / WhatsApp');
+  if (!form.fecha_registro.trim()) missing.push('Fecha de registro');
+  if (!form.edad.trim()) missing.push('Edad');
+  if (!form.sexo.trim()) missing.push('Sexo');
+  if (!form.domicilio.trim()) missing.push('Domicilio');
+  if (!form.peso_kg.trim()) missing.push('Peso (kg)');
+  if (!form.estatura_cm.trim()) missing.push('Estatura (cm)');
+  if (!form.numero_calzado.trim()) missing.push('Número de calzado');
+  if (!form.ocupacion.trim()) missing.push('Ocupación');
+  if (!form.estado_civil.trim()) missing.push('Estado civil');
+  // Religión is intentionally optional
+  return missing;
+}
+
+function getMissingAlertFields(form: PatientPayload): string[] {
+  const missing: string[] = [];
+  if (form.tiene_diabetes && !form.diabetes_detalle.trim()) missing.push('Detalle de diabetes');
+  if (form.tiene_hipertension && !form.hipertension_detalle.trim())
+    missing.push('Detalle de hipertensión');
+  if (form.tiene_leucemia && !form.leucemia_detalle.trim()) missing.push('Detalle de leucemia');
+  if (!form.alergias_medicamentos.trim()) missing.push('Alergias a medicamentos o materiales');
+  if (!form.operaciones.trim()) missing.push('Operaciones previas');
+  if (!form.fracturas.trim()) missing.push('Fracturas previas');
+  if (!form.otros_padecimientos.trim()) missing.push('Otros padecimientos relevantes');
+  // Nota destacada de alerta clínica (featured note) is intentionally optional
+  return missing;
+}
 
 export function PatientForm({
   initialPatient,
   initialSection = 'personal',
+  currentUserRole = 'podologa',
   onSubmit,
   onCancel,
 }: PatientFormProps) {
+  const isAdmin = currentUserRole === 'podologa';
   const [form, setForm] = useState<PatientPayload>(() => buildInitialPayload(initialPatient));
   const [activeSection, setActiveSection] = useState<FormSection>(initialSection);
   const [submitting, setSubmitting] = useState(false);
@@ -100,6 +184,11 @@ export function PatientForm({
   function updateField<K extends keyof PatientPayload>(key: K, value: PatientPayload[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
+
+  const missingPersonal = getMissingPersonalFields(form);
+  const missingAlerts = getMissingAlertFields(form);
+  const personalComplete = missingPersonal.length === 0;
+  const alertsComplete = missingAlerts.length === 0;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -116,6 +205,24 @@ export function PatientForm({
       return;
     }
 
+    // For new patients, Sections 1 and 2 must be completed (except Religión and Nota destacada)
+    if (!isEditing) {
+      if (missingPersonal.length > 0) {
+        setActiveSection('personal');
+        setError(
+          `Completa la sección 1 (Datos personales) antes de crear el expediente. Falta: ${missingPersonal.join(', ')}.`
+        );
+        return;
+      }
+      if (missingAlerts.length > 0) {
+        setActiveSection('alerts');
+        setError(
+          `Completa la sección 2 (Alertas médicas) antes de crear el expediente (usa "Ninguna/Ninguno" si no aplica). Falta: ${missingAlerts.join(', ')}.`
+        );
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       await onSubmit(form);
@@ -128,16 +235,30 @@ export function PatientForm({
     }
   }
 
-  const sections: { id: FormSection; label: string; badge?: boolean }[] = [
-    { id: 'personal', label: '1. Datos personales' },
+  const sections: {
+    id: FormSection;
+    label: string;
+    badge?: boolean;
+    requiredComplete?: boolean;
+  }[] = [
+    {
+      id: 'personal',
+      label: '1. Datos personales',
+      requiredComplete: !isEditing ? personalComplete : undefined,
+    },
     {
       id: 'alerts',
       label: '2. Alertas médicas',
       badge:
         form.tiene_diabetes ||
         form.tiene_hipertension ||
+        form.tiene_leucemia ||
         form.fuera_de_competencia ||
-        Boolean(form.alergias_medicamentos.trim()),
+        Boolean(
+          form.alergias_medicamentos.trim() &&
+            form.alergias_medicamentos.trim().toLowerCase() !== 'ninguna'
+        ),
+      requiredComplete: !isEditing ? alertsComplete : undefined,
     },
     { id: 'family', label: '3. Familiar responsable' },
     { id: 'tracking', label: '4. Seguimiento y VIP' },
@@ -158,7 +279,9 @@ export function PatientForm({
               {isEditing ? 'Editar expediente del paciente' : 'Registrar nuevo paciente'}
             </h2>
             <p className="text-sm text-slate-500">
-              Los campos marcados con * son obligatorios.
+              {isEditing
+                ? 'Actualiza los datos del expediente.'
+                : 'Completa las secciones 1 y 2 (obligatorias, excepto Religión y Nota destacada).'}
             </p>
           </div>
           <button
@@ -185,6 +308,24 @@ export function PatientForm({
               }`}
             >
               <span>{sec.label}</span>
+              {sec.requiredComplete === true && (
+                <CheckCircle2
+                  className={`h-4 w-4 ${
+                    activeSection === sec.id ? 'text-emerald-200' : 'text-emerald-600'
+                  }`}
+                />
+              )}
+              {sec.requiredComplete === false && (
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                    activeSection === sec.id
+                      ? 'bg-white/20 text-white'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  Requerido
+                </span>
+              )}
               {sec.badge && (
                 <span
                   className={`h-2.5 w-2.5 rounded-full ${
@@ -197,7 +338,7 @@ export function PatientForm({
         </div>
 
         {/* Form Body */}
-        <form id="patient-intake-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6">
+        <form id="patient-intake-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6">
           {error && (
             <div
               role="alert"
@@ -221,7 +362,7 @@ export function PatientForm({
                     required
                     autoFocus
                     value={form.apellidos}
-                    onChange={(e) => updateField('apellidos', e.target.value)}
+                    onChange={(e) => updateField('apellidos', sanitizePersonName(e.target.value))}
                     placeholder="Ej. García López"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -235,7 +376,7 @@ export function PatientForm({
                     type="text"
                     required
                     value={form.nombres}
-                    onChange={(e) => updateField('nombres', e.target.value)}
+                    onChange={(e) => updateField('nombres', sanitizePersonName(e.target.value))}
                     placeholder="Ej. María Guadalupe"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -245,12 +386,12 @@ export function PatientForm({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Teléfono / WhatsApp
+                    Teléfono / WhatsApp {!isEditing && '*'}
                   </label>
                   <input
                     type="tel"
                     value={form.telefono}
-                    onChange={(e) => updateField('telefono', e.target.value)}
+                    onChange={(e) => updateField('telefono', sanitizePhone(e.target.value))}
                     placeholder="Ej. 55 1234 5678"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -258,7 +399,7 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Fecha de registro
+                    Fecha de registro {!isEditing && '*'}
                   </label>
                   <input
                     type="date"
@@ -270,14 +411,14 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Edad (años)
+                    Edad (años) {!isEditing && '*'}
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    max={125}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={3}
                     value={form.edad}
-                    onChange={(e) => updateField('edad', e.target.value)}
+                    onChange={(e) => updateField('edad', sanitizeDigitsOnly(e.target.value))}
                     placeholder="Ej. 64"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -285,7 +426,9 @@ export function PatientForm({
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-slate-700">Sexo</label>
+                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
+                  Sexo {!isEditing && '*'}
+                </label>
                 <div className="flex flex-wrap gap-2">
                   {SEX_OPTIONS.map((option) => (
                     <button
@@ -306,12 +449,12 @@ export function PatientForm({
 
               <div>
                 <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Domicilio
+                  Domicilio {!isEditing && '*'}
                 </label>
                 <input
                   type="text"
                   value={form.domicilio}
-                  onChange={(e) => updateField('domicilio', e.target.value)}
+                  onChange={(e) => updateField('domicilio', sanitizeAddress(e.target.value))}
                   placeholder="Calle, número, colonia y referencia"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
@@ -320,15 +463,13 @@ export function PatientForm({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Peso (kg)
+                    Peso (kg) {!isEditing && '*'}
                   </label>
                   <input
-                    type="number"
-                    step="0.1"
-                    min={0}
-                    max={400}
+                    type="text"
+                    inputMode="decimal"
                     value={form.peso_kg}
-                    onChange={(e) => updateField('peso_kg', e.target.value)}
+                    onChange={(e) => updateField('peso_kg', sanitizeDecimal(e.target.value))}
                     placeholder="Ej. 72.5"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -336,15 +477,13 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Estatura (cm)
+                    Estatura (cm) {!isEditing && '*'}
                   </label>
                   <input
-                    type="number"
-                    step="0.5"
-                    min={0}
-                    max={260}
+                    type="text"
+                    inputMode="decimal"
                     value={form.estatura_cm}
-                    onChange={(e) => updateField('estatura_cm', e.target.value)}
+                    onChange={(e) => updateField('estatura_cm', sanitizeDecimal(e.target.value))}
                     placeholder="Ej. 165"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -352,12 +491,12 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Número de calzado
+                    Número de calzado {!isEditing && '*'}
                   </label>
                   <input
                     type="text"
                     value={form.numero_calzado}
-                    onChange={(e) => updateField('numero_calzado', e.target.value)}
+                    onChange={(e) => updateField('numero_calzado', sanitizeShoeSize(e.target.value))}
                     placeholder="Ej. 24.5 MX"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -367,12 +506,12 @@ export function PatientForm({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Ocupación
+                    Ocupación {!isEditing && '*'}
                   </label>
                   <input
                     type="text"
                     value={form.ocupacion}
-                    onChange={(e) => updateField('ocupacion', e.target.value)}
+                    onChange={(e) => updateField('ocupacion', sanitizeLettersBasic(e.target.value))}
                     placeholder="Ej. Maestra jubilada"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -380,14 +519,14 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Estado civil
+                    Estado civil {!isEditing && '*'}
                   </label>
                   <select
                     value={form.estado_civil}
                     onChange={(e) => updateField('estado_civil', e.target.value)}
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   >
-                    <option value="">Sin especificar</option>
+                    <option value="">Selecciona una opción</option>
                     {CIVIL_STATUS_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
@@ -398,12 +537,12 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Religión
+                    Religión <span className="text-xs font-normal text-slate-400">(opcional)</span>
                   </label>
                   <input
                     type="text"
                     value={form.religion}
-                    onChange={(e) => updateField('religion', e.target.value)}
+                    onChange={(e) => updateField('religion', sanitizeLettersBasic(e.target.value))}
                     placeholder="Opcional"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -506,8 +645,10 @@ export function PatientForm({
                       <input
                         type="text"
                         value={form.diabetes_detalle}
-                        onChange={(e) => updateField('diabetes_detalle', e.target.value)}
-                        placeholder="Detalle (ej. Hiperdiabético, usa insulina, neuropatía)"
+                        onChange={(e) =>
+                          updateField('diabetes_detalle', sanitizeClinicalText(e.target.value))
+                        }
+                        placeholder="Detalle obligatorio (ej. Tipo 2 controlada, usa insulina)"
                         className="min-h-[44px] w-full rounded-xl border border-red-300 bg-white px-3.5 text-sm text-slate-900 focus:border-red-600 focus:outline-none"
                       />
                     </div>
@@ -544,47 +685,177 @@ export function PatientForm({
                       {form.tiene_hipertension ? 'SÍ' : 'No'}
                     </button>
                   </div>
-                  <p className="mt-2 text-xs text-slate-500">
-                    Aparecerá fijada en la barra superior de seguridad del expediente.
-                  </p>
+
+                  {form.tiene_hipertension ? (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {HYPERTENSION_CHIPS.map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => updateField('hipertension_detalle', chip)}
+                            className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                              form.hipertension_detalle === chip
+                                ? 'border-rose-600 bg-rose-600 text-white'
+                                : 'border-rose-200 bg-white text-rose-900 hover:bg-rose-100'
+                            }`}
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={form.hipertension_detalle}
+                        onChange={(e) =>
+                          updateField('hipertension_detalle', sanitizeClinicalText(e.target.value))
+                        }
+                        placeholder="Detalle obligatorio (ej. Losartán 50mg, controlada, 140/90)"
+                        className="min-h-[44px] w-full rounded-xl border border-rose-300 bg-white px-3.5 text-sm text-slate-900 focus:border-rose-600 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-slate-500">
+                      Aparecerá fijada en la barra superior de seguridad del expediente.
+                    </p>
+                  )}
+                </div>
+
+                {/* Leucemia Alert Card */}
+                <div
+                  className={`rounded-2xl border-2 p-4 sm:col-span-2 ${
+                    form.tiene_leucemia
+                      ? 'border-purple-500 bg-purple-50/70'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <AlertOctagon
+                        className={`h-5 w-5 ${
+                          form.tiene_leucemia ? 'text-purple-700' : 'text-slate-400'
+                        }`}
+                      />
+                      <div>
+                        <span className="text-base font-bold text-slate-900">¿Tiene leucemia?</span>
+                        <p className="text-xs text-slate-500">
+                          Alerta crítica por riesgo de hemorragia, cicatrización lenta o inmunosupresión.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateField('tiene_leucemia', !form.tiene_leucemia)}
+                      className={`min-h-[46px] min-w-[96px] rounded-xl px-4 text-sm font-bold transition ${
+                        form.tiene_leucemia
+                          ? 'bg-purple-700 text-white'
+                          : 'border border-slate-300 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {form.tiene_leucemia ? 'SÍ' : 'No'}
+                    </button>
+                  </div>
+
+                  {form.tiene_leucemia && (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {LEUKEMIA_CHIPS.map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => updateField('leucemia_detalle', chip)}
+                            className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                              form.leucemia_detalle === chip
+                                ? 'border-purple-700 bg-purple-700 text-white'
+                                : 'border-purple-200 bg-white text-purple-900 hover:bg-purple-100'
+                            }`}
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={form.leucemia_detalle}
+                        onChange={(e) =>
+                          updateField('leucemia_detalle', sanitizeClinicalText(e.target.value))
+                        }
+                        placeholder="Detalle obligatorio (ej. En remisión, quimioterapia actual)"
+                        className="min-h-[44px] w-full rounded-xl border border-purple-300 bg-white px-3.5 text-sm text-slate-900 focus:border-purple-600 focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-slate-800">
-                  Alergias a medicamentos o materiales
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-sm font-bold text-slate-800">
+                    Alergias a medicamentos o materiales {!isEditing && '*'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updateField('alergias_medicamentos', 'Ninguna')}
+                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    Ninguna
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={form.alergias_medicamentos}
-                  onChange={(e) => updateField('alergias_medicamentos', e.target.value)}
-                  placeholder="Ej. Penicilina, lidocaína, látex (dejar vacío si no tiene)"
+                  onChange={(e) =>
+                    updateField('alergias_medicamentos', sanitizeClinicalText(e.target.value))
+                  }
+                  placeholder="Ej. Penicilina, lidocaína, látex (o toca Ninguna)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
                 />
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Operaciones previas
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Operaciones previas {!isEditing && '*'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => updateField('operaciones', 'Ninguna')}
+                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                    >
+                      Ninguna
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={form.operaciones}
-                    onChange={(e) => updateField('operaciones', e.target.value)}
+                    onChange={(e) =>
+                      updateField('operaciones', sanitizeClinicalText(e.target.value))
+                    }
                     placeholder="Ej. Cirugía de juanete pie derecho (2021)"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Fracturas previas
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Fracturas previas {!isEditing && '*'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => updateField('fracturas', 'Ninguna')}
+                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                    >
+                      Ninguna
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={form.fracturas}
-                    onChange={(e) => updateField('fracturas', e.target.value)}
+                    onChange={(e) =>
+                      updateField('fracturas', sanitizeClinicalText(e.target.value))
+                    }
                     placeholder="Ej. Tobillo izquierdo (2019)"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -592,27 +863,41 @@ export function PatientForm({
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Otros padecimientos relevantes
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-sm font-semibold text-slate-700">
+                    Otros padecimientos relevantes {!isEditing && '*'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updateField('otros_padecimientos', 'Ninguno')}
+                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    Ninguno
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={form.otros_padecimientos}
-                  onChange={(e) => updateField('otros_padecimientos', e.target.value)}
-                  placeholder="Ej. Insuficiencia venosa, artritis, anticoagulantes"
+                  onChange={(e) =>
+                    updateField('otros_padecimientos', sanitizeClinicalText(e.target.value))
+                  }
+                  placeholder="Ej. Insuficiencia venosa, artritis (o toca Ninguno)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
               </div>
 
               <div>
                 <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Nota destacada de alerta clínica
+                  Nota destacada de alerta clínica{' '}
+                  <span className="text-xs font-normal text-slate-400">(opcional)</span>
                 </label>
                 <textarea
                   rows={2}
                   value={form.alerta_clinica_nota}
-                  onChange={(e) => updateField('alerta_clinica_nota', e.target.value)}
-                  placeholder="Instrucción especial visible en la barra fija superior (ej. Extremar cuidado con bisturí, baja sensibilidad plantar)"
+                  onChange={(e) =>
+                    updateField('alerta_clinica_nota', sanitizeClinicalText(e.target.value))
+                  }
+                  placeholder="Instrucción especial visible en la barra fija superior (opcional)"
                   className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
               </div>
@@ -642,7 +927,9 @@ export function PatientForm({
                   <input
                     type="text"
                     value={form.responsable_nombre}
-                    onChange={(e) => updateField('responsable_nombre', e.target.value)}
+                    onChange={(e) =>
+                      updateField('responsable_nombre', sanitizePersonName(e.target.value))
+                    }
                     placeholder="Ej. Carlos García Ruiz"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -655,7 +942,9 @@ export function PatientForm({
                   <input
                     type="tel"
                     value={form.responsable_telefono}
-                    onChange={(e) => updateField('responsable_telefono', e.target.value)}
+                    onChange={(e) =>
+                      updateField('responsable_telefono', sanitizePhone(e.target.value))
+                    }
                     placeholder="Ej. 55 9876 5432"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
@@ -685,7 +974,9 @@ export function PatientForm({
                 <input
                   type="text"
                   value={form.responsable_parentesco}
-                  onChange={(e) => updateField('responsable_parentesco', e.target.value)}
+                  onChange={(e) =>
+                    updateField('responsable_parentesco', sanitizeLettersBasic(e.target.value))
+                  }
                   placeholder="O escribe otro parentesco"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
@@ -754,17 +1045,20 @@ export function PatientForm({
                 <div className="rounded-2xl border border-slate-200 bg-white p-4">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <p className="text-base font-bold text-slate-900">Paciente VIP</p>
+                      <p className="text-base font-bold text-slate-900">
+                        Paciente VIP {!isAdmin && <span className="text-xs font-semibold text-slate-400">(Solo admin)</span>}
+                      </p>
                       <p className="text-xs text-slate-500">
                         Mantiene precio preferencial congelado.
                       </p>
                     </div>
                     <button
                       type="button"
+                      disabled={!isAdmin}
                       onClick={() => updateField('es_vip', !form.es_vip)}
-                      className={`min-h-[46px] min-w-[96px] rounded-xl px-4 text-sm font-bold transition ${
+                      className={`min-h-[46px] min-w-[96px] rounded-xl px-4 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                         form.es_vip
-                          ? 'bg-teal-700 text-white'
+                          ? 'border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 text-amber-950 shadow-sm'
                           : 'border border-slate-300 bg-slate-50 text-slate-700'
                       }`}
                     >
@@ -781,10 +1075,11 @@ export function PatientForm({
                         type="number"
                         min={0}
                         step="0.01"
+                        disabled={!isAdmin}
                         value={form.precio_congelado_vip}
                         onChange={(e) => updateField('precio_congelado_vip', e.target.value)}
                         placeholder="Ej. 450"
-                        className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-base"
+                        className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-base disabled:bg-slate-100 disabled:text-slate-500"
                       />
                     </div>
                   )}
@@ -800,7 +1095,8 @@ export function PatientForm({
                         htmlFor="saldo-pendiente-input"
                         className="block text-sm font-bold text-slate-900"
                       >
-                        Saldo pendiente actual ($ MXN)
+                        Saldo pendiente actual ($ MXN){' '}
+                        {!isAdmin && <span className="text-xs font-semibold text-slate-400">(Solo admin)</span>}
                       </label>
                       <p className="text-xs text-slate-500">
                         Si el paciente tiene un adeudo previo, aparecerá en rojo en la barra fija.
@@ -812,9 +1108,10 @@ export function PatientForm({
                     type="number"
                     min={0}
                     step="0.01"
+                    disabled={!isAdmin}
                     value={form.saldo_pendiente}
                     onChange={(e) => updateField('saldo_pendiente', e.target.value)}
-                    className="min-h-[46px] w-44 rounded-xl border border-slate-300 bg-white px-4 text-right text-base font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="min-h-[46px] w-44 rounded-xl border border-slate-300 bg-white px-4 text-right text-base font-bold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
               </div>
@@ -833,21 +1130,32 @@ export function PatientForm({
             Cancelar
           </button>
 
-          <button
-            type="submit"
-            form="patient-intake-form"
-            disabled={submitting}
-            className="flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
-          >
-            <Save className="h-5 w-5" />
-            <span>
-              {submitting
-                ? 'Guardando...'
-                : isEditing
-                  ? 'Guardar cambios'
-                  : 'Crear expediente'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isEditing && activeSection === 'personal' && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('alerts')}
+                className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+              >
+                Ir a 2. Alertas médicas →
+              </button>
+            )}
+            <button
+              type="submit"
+              form="patient-intake-form"
+              disabled={submitting}
+              className="flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+            >
+              <Save className="h-5 w-5" />
+              <span>
+                {submitting
+                  ? 'Guardando...'
+                  : isEditing
+                    ? 'Guardar cambios'
+                    : 'Crear expediente'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

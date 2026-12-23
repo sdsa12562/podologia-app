@@ -8,7 +8,10 @@ import authRoutes from './routes/auth';
 import billingRoutes from './routes/billing';
 import documentsRoutes from './routes/documents';
 import inventoryRoutes from './routes/inventory';
+import logsRoutes from './routes/logs';
 import patientsRoutes from './routes/patients';
+import podogramaRoutes from './routes/podograma';
+import settingsRoutes from './routes/settings';
 import visitsRoutes from './routes/visits';
 
 export interface ServerOptions {
@@ -45,6 +48,9 @@ export function createExpressApp(staticDir?: string): express.Express {
   app.use('/api/appointments', appointmentsRoutes);
   app.use('/api/inventory', inventoryRoutes);
   app.use('/api/billing', billingRoutes);
+  app.use('/api/podograma', podogramaRoutes);
+  app.use('/api/logs', logsRoutes);
+  app.use('/api/settings', settingsRoutes);
   app.use('/api', visitsRoutes);
   app.use('/api', documentsRoutes);
 

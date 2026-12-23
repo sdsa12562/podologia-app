@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, normalizeSpanish } from '../db';
 import type {
@@ -10,6 +11,19 @@ import type {
 
 const router = Router();
 router.use(requireAuth);
+
+function requireAdmin(
+  req: Parameters<typeof requireAuth>[0],
+  res: Parameters<typeof requireAuth>[1]
+): boolean {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede agregar, editar o ajustar el inventario y sus precios.',
+    });
+    return false;
+  }
+  return true;
+}
 
 const VALID_ITEM_TYPES = new Set<InventoryItemType>(['producto_venta', 'insumo_clinico']);
 const VALID_ADJUST_TYPES = new Set<InventoryMovementType>(['entrada', 'salida', 'ajuste']);
@@ -69,8 +83,11 @@ router.get('/', (req, res) => {
     clauses.push('tipo = @tipo');
   }
 
+const LOW_STOCK_SQL =
+  '(stock_actual = 0 OR (stock_minimo > 0 AND stock_actual <= MAX(1, CAST(ROUND(stock_minimo * 0.05) AS INTEGER))))';
+
   if (alert === 'low_stock') {
-    clauses.push('stock_actual <= stock_minimo');
+    clauses.push(LOW_STOCK_SQL);
   } else if (alert === 'expiring') {
     clauses.push("fecha_caducidad IS NOT NULL AND fecha_caducidad <> '' AND fecha_caducidad <= @soonIso");
   }
@@ -91,7 +108,7 @@ router.get('/', (req, res) => {
        FROM inventory_items
        ${whereSql}
        ORDER BY
-         CASE WHEN stock_actual <= stock_minimo THEN 0 ELSE 1 END ASC,
+         CASE WHEN ${LOW_STOCK_SQL} THEN 0 ELSE 1 END ASC,
          normalize_es(nombre) ASC,
          id ASC`
     )
@@ -103,7 +120,7 @@ router.get('/', (req, res) => {
         COUNT(*) AS total_active,
         SUM(CASE WHEN tipo = 'producto_venta' THEN 1 ELSE 0 END) AS productos_venta,
         SUM(CASE WHEN tipo = 'insumo_clinico' THEN 1 ELSE 0 END) AS insumos_clinicos,
-        SUM(CASE WHEN stock_actual <= stock_minimo THEN 1 ELSE 0 END) AS low_stock,
+        SUM(CASE WHEN ${LOW_STOCK_SQL} THEN 1 ELSE 0 END) AS low_stock,
         SUM(CASE WHEN stock_actual = 0 THEN 1 ELSE 0 END) AS out_of_stock,
         SUM(CASE WHEN fecha_caducidad IS NOT NULL AND fecha_caducidad <> '' AND fecha_caducidad <= @soonIso AND fecha_caducidad >= @todayIso THEN 1 ELSE 0 END) AS expiring_soon,
         SUM(CASE WHEN fecha_caducidad IS NOT NULL AND fecha_caducidad <> '' AND fecha_caducidad < @todayIso THEN 1 ELSE 0 END) AS expired,
@@ -163,6 +180,7 @@ router.get('/movements', (req, res) => {
  * Creates a new product for sale or clinical supply item.
  */
 router.post('/', (req, res) => {
+  if (!requireAdmin(req, res)) return;
   const db = getDb();
   const body = (req.body ?? {}) as Record<string, unknown>;
 
@@ -196,9 +214,9 @@ router.post('/', (req, res) => {
     return;
   }
 
-  const stock_minimo = toNonNegativeInt(body.stock_minimo, 5);
+  const stock_minimo = toNonNegativeInt(body.stock_minimo, 999);
   if (stock_minimo === null) {
-    res.status(400).json({ error: 'El stock mínimo debe ser un entero mayor o igual a 0.' });
+    res.status(400).json({ error: 'El stock de referencia debe ser un entero mayor o igual a 0.' });
     return;
   }
 
@@ -243,6 +261,16 @@ router.post('/', (req, res) => {
     .prepare('SELECT * FROM inventory_items WHERE id = ?')
     .get(id) as InventoryItemRecord;
 
+  logActivity({
+    user: req.user,
+    module: 'inventory',
+    action: 'create',
+    entityType: 'inventory_item',
+    entityId: id,
+    summary: `Agregó artículo al inventario: ${item.nombre} (Stock: ${item.stock_actual}, Ref: ${item.stock_minimo}, Venta: $${item.precio_venta.toFixed(2)})`,
+    details: { tipo: item.tipo, stock_actual: item.stock_actual, stock_minimo: item.stock_minimo, precio_venta: item.precio_venta },
+  });
+
   res.status(201).json({ item });
 });
 
@@ -251,6 +279,7 @@ router.post('/', (req, res) => {
  * Updates an inventory item's metadata (and logs an adjustment if stock changed directly).
  */
 router.put('/:id', (req, res) => {
+  if (!requireAdmin(req, res)) return;
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Identificador de artículo inválido.' });
@@ -344,6 +373,17 @@ router.put('/:id', (req, res) => {
   const updated = db
     .prepare('SELECT * FROM inventory_items WHERE id = ?')
     .get(id) as InventoryItemRecord;
+
+  logActivity({
+    user: req.user,
+    module: 'inventory',
+    action: 'update',
+    entityType: 'inventory_item',
+    entityId: id,
+    summary: `Editó inventario "${updated.nombre}" (Stock: ${existing.stock_actual} -> ${updated.stock_actual}, Venta: $${existing.precio_venta.toFixed(2)} -> $${updated.precio_venta.toFixed(2)})`,
+    details: { prev_stock: existing.stock_actual, next_stock: updated.stock_actual, prev_price: existing.precio_venta, next_price: updated.precio_venta },
+  });
+
   res.json({ item: updated });
 });
 
@@ -352,6 +392,7 @@ router.put('/:id', (req, res) => {
  * Fast stock entry (+), clinical usage / exit (-), or direct count adjustment.
  */
 router.post('/:id/adjust', (req, res) => {
+  if (!requireAdmin(req, res)) return;
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Identificador de artículo inválido.' });
@@ -420,6 +461,17 @@ router.post('/:id/adjust', (req, res) => {
   const updated = db
     .prepare('SELECT * FROM inventory_items WHERE id = ?')
     .get(id) as InventoryItemRecord;
+
+  logActivity({
+    user: req.user,
+    module: 'inventory',
+    action: 'stock_adjust',
+    entityType: 'inventory_item',
+    entityId: id,
+    summary: `Movimiento de stock (${tipo_movimiento}) en "${updated.nombre}": ${signedDelta >= 0 ? '+' : ''}${signedDelta} (Stock final: ${updated.stock_actual}) — ${motivo}`,
+    details: { tipo_movimiento, delta: signedDelta, stock_resultante: updated.stock_actual, motivo },
+  });
+
   res.json({ item: updated });
 });
 
@@ -442,11 +494,23 @@ router.delete('/:id', (req, res) => {
   }
 
   const db = getDb();
+  const existing = db.prepare('SELECT nombre FROM inventory_items WHERE id = ?').get(id) as
+    | { nombre: string }
+    | undefined;
   const result = db.prepare('DELETE FROM inventory_items WHERE id = ?').run(id);
   if (result.changes === 0) {
     res.status(404).json({ error: 'No se encontró el artículo en inventario.' });
     return;
   }
+
+  logActivity({
+    user: req.user,
+    module: 'inventory',
+    action: 'delete',
+    entityType: 'inventory_item',
+    entityId: id,
+    summary: `Eliminó artículo del inventario: ${existing?.nombre ?? `#${id}`}`,
+  });
 
   res.json({ ok: true });
 });

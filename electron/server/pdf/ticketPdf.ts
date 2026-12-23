@@ -1,7 +1,21 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { getSetting } from '../db';
 import type { PatientRecord, PaymentBreakdown, TicketItemRecord } from '../types';
+
+function resolveClinicLogoPath(): string | null {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
+    path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
+    path.resolve(process.cwd(), 'dist', 'assets', 'logo.png'),
+    path.resolve(process.cwd(), 'public', 'assets', 'logo.png'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
 
 export interface TicketPdfInput {
   outputPath: string;
@@ -59,17 +73,26 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
     const leftX = doc.page.margins.left;
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-    // Header banner
+    // Header banner with logo
     doc.rect(leftX, 36, pageWidth, 54).fill('#047857');
+    const logoPath = resolveClinicLogoPath();
+    const titleX = logoPath ? leftX + 62 : leftX + 14;
+    if (logoPath) {
+      try {
+        doc.image(logoPath, leftX + 10, 41, { width: 44, height: 44 });
+      } catch {
+        // ignore
+      }
+    }
     doc
       .fillColor('#ffffff')
       .font('Helvetica-Bold')
       .fontSize(15)
-      .text(sanitizePdfText('PODOLOGÍA CLÍNICA'), leftX + 14, 46);
+      .text(sanitizePdfText('CUIDANDO TUS PIES'), titleX, 46);
     doc
       .font('Helvetica')
       .fontSize(10)
-      .text(sanitizePdfText('COMPROBANTE DE SERVICIOS Y PRODUCTOS'), leftX + 14, 66);
+      .text(sanitizePdfText('COMPROBANTE DE SERVICIOS Y PRODUCTOS'), titleX, 66);
 
     doc
       .fillColor('#ffffff')
@@ -226,14 +249,18 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
         { width: infoBoxWidth - 20 }
       );
 
-    // Footer
+    // Footer (custom footer from Settings)
+    const customFooter = getSetting(
+      'custom_footer',
+      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
+    );
     doc
       .fillColor('#94a3b8')
       .font('Helvetica')
       .fontSize(8)
       .text(
         sanitizePdfText(
-          'Gracias por su preferencia. Comprobante interno de atención podológica (no fiscal).'
+          `${customFooter} | Comprobante interno de atención podológica (no fiscal).`
         ),
         leftX,
         doc.page.height - 42,

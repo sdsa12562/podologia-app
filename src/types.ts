@@ -29,6 +29,9 @@ export interface Patient {
   tiene_diabetes: number;
   diabetes_detalle: string | null;
   tiene_hipertension: number;
+  hipertension_detalle: string | null;
+  tiene_leucemia: number;
+  leucemia_detalle: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -44,6 +47,10 @@ export interface Patient {
   recompensa_disponible: number;
   saldo_pendiente: number;
   created_at: string;
+  estado_expediente?: 'activo' | 'inactivo';
+  last_visit_date?: string | null;
+  visits_current_year?: number;
+  is_auto_vip?: number;
 }
 
 export interface PatientPayload {
@@ -66,6 +73,9 @@ export interface PatientPayload {
   tiene_diabetes: boolean;
   diabetes_detalle: string;
   tiene_hipertension: boolean;
+  hipertension_detalle: string;
+  tiene_leucemia: boolean;
+  leucemia_detalle: string;
   alergias_medicamentos: string;
   operaciones: string;
   fracturas: string;
@@ -81,6 +91,8 @@ export interface PatientPayload {
 
 export type PatientFilter =
   | 'all'
+  | 'active'
+  | 'inactive'
   | 'diabetes'
   | 'allergies'
   | 'recurrent'
@@ -90,6 +102,8 @@ export type PatientFilter =
 
 export interface PatientSummaryCounts {
   total: number;
+  active: number;
+  inactive: number;
   diabetes: number;
   allergies: number;
   recurrent: number;
@@ -112,10 +126,16 @@ export type PodogramaFindingType =
   | 'onicocriptosis'
   | 'onicomicosis'
   | 'hiperqueratosis'
+  | 'heloma'
+  | 'xerosis'
+  | 'creatoderma'
+  | 'pie_de_atleta'
+  | 'ampolla'
   | 'verruga'
   | 'ulcera'
   | 'fisura'
   | 'inflamacion'
+  | 'dolor'
   | 'otro';
 
 export interface PodogramaMarker {
@@ -146,6 +166,19 @@ export interface VisitPhoto {
   created_at: string;
 }
 
+export interface PhotoComparison {
+  id: number;
+  patient_id: number;
+  visit_id: number;
+  before_photo_id: number | null;
+  after_photo_id: number | null;
+  titulo: string;
+  nota: string | null;
+  file_path: string;
+  created_by: number | null;
+  created_at: string;
+}
+
 export interface Visit {
   id: number;
   patient_id: number;
@@ -162,6 +195,7 @@ export interface Visit {
   created_by: number | null;
   created_by_name: string | null;
   photos: VisitPhoto[];
+  comparisons?: PhotoComparison[];
 }
 
 export interface VisitPayload {
@@ -199,15 +233,24 @@ export interface PatientDocument {
 export interface ConsentPayload {
   titulo?: string;
   fecha_documento: string;
+  fecha_inicio?: string;
+  fecha_fin?: string;
+  enfermedad?: string;
+  procedimientos_seleccionados?: string[];
+  otro_procedimiento_detalle?: string;
+  masaje_detalle?: string;
   procedimiento: string;
   riesgos_explicados: string;
   autoriza_fotos: boolean;
+  autoriza_publicidad?: boolean;
   firmante_tipo: 'paciente' | 'responsable';
   firmante_nombre: string;
   firmante_parentesco?: string;
   profesional_nombre: string;
+  referencias?: string;
   notas_adicionales?: string;
   signatureDataUrl: string;
+  professionalSignatureDataUrl?: string;
 }
 
 export type AppointmentStatus = 'programada' | 'asistio' | 'no_asistio' | 'cancelo';
@@ -493,6 +536,106 @@ export interface UploadDocumentPayload {
   ocr_text: string;
 }
 
+// --- Admin Activity Logs ---
+export interface ActivityLog {
+  id: number;
+  user_id: number | null;
+  username: string | null;
+  user_name: string | null;
+  user_role: string | null;
+  module: string;
+  action: string;
+  entity_type: string | null;
+  entity_id: number | null;
+  summary: string;
+  details_json: string | null;
+  created_at: string;
+}
+
+export interface ActivityLogsResponse {
+  logs: ActivityLog[];
+  summary: {
+    total_all: number;
+    today_count: number;
+    podologa_count: number;
+    asistente_count: number;
+    filtered_count: number;
+  };
+}
+
+// --- Mapa Podal Reports ---
+export interface PodogramaReport {
+  id: number;
+  folio: string;
+  patient_id: number;
+  fecha: string;
+  motivo_consulta: string | null;
+  dolor_nivel: number;
+  podograma: PodogramaData;
+  observaciones: string | null;
+  recomendaciones: string | null;
+  pdf_path: string | null;
+  created_by: number | null;
+  created_by_name: string | null;
+  patient_apellidos: string;
+  patient_nombres: string;
+  patient_telefono: string | null;
+  created_at: string;
+}
+
+export interface CreatePodogramaReportPayload {
+  patient_id: number;
+  fecha: string;
+  motivo_consulta: string;
+  dolor_nivel: number;
+  podograma: PodogramaData;
+  observaciones: string;
+  recomendaciones: string;
+  generate_pdf?: boolean;
+}
+
+export interface PodogramaDraft {
+  patient_id: number;
+  fecha: string;
+  motivo_consulta: string;
+  dolor_nivel: number;
+  podograma: PodogramaData;
+  observaciones: string;
+  recomendaciones: string;
+  updated_at: string;
+}
+
+export interface AppSettings {
+  theme: 'light' | 'dark';
+  font_size: 'small' | 'normal' | 'large' | 'xlarge';
+  custom_footer: string;
+  auto_backup_enabled: boolean;
+  auto_backup_retention: number;
+  last_auto_backup_date: string;
+}
+
+export interface StorageStats {
+  dataDir: string;
+  dbSizeBytes: number;
+  uploadsSizeBytes: number;
+  backupsSizeBytes: number;
+  totalSizeBytes: number;
+}
+
+export interface BackupFileInfo {
+  filename: string;
+  fullPath: string;
+  sizeBytes: number;
+  createdAt: string;
+  isAuto: boolean;
+}
+
+export interface SettingsResponse {
+  settings: AppSettings;
+  storage: StorageStats;
+  backups: BackupFileInfo[];
+}
+
 declare global {
   interface Window {
     podologiaAPI?: {
@@ -502,6 +645,10 @@ declare global {
         platform: string;
         dataDir: string;
       }>;
+      openDataDir?: () => Promise<{ ok: boolean; error?: string }>;
+      selectBackupDir?: () => Promise<string | null>;
+      selectRestoreFile?: () => Promise<string | null>;
+      triggerNativeDictation?: () => Promise<{ ok: boolean; reason?: string }>;
     };
   }
 }

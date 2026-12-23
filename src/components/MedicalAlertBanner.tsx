@@ -29,6 +29,7 @@ export function hasMedicalAlerts(patient: Patient): boolean {
     patient.fuera_de_competencia === 1 ||
       patient.tiene_diabetes === 1 ||
       patient.tiene_hipertension === 1 ||
+      patient.tiene_leucemia === 1 ||
       patient.alergias_medicamentos?.trim() ||
       patient.operaciones?.trim() ||
       patient.fracturas?.trim() ||
@@ -51,6 +52,7 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
         /hiper|alto riesgo|descontrol|insulina|neuropat/i.test(patient.diabetes_detalle)
     );
   const hasHypertension = patient.tiene_hipertension === 1;
+  const hasLeukemia = patient.tiene_leucemia === 1;
   const allergies = patient.alergias_medicamentos?.trim() || '';
   const surgeries = patient.operaciones?.trim() || '';
   const fractures = patient.fracturas?.trim() || '';
@@ -59,7 +61,7 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
   const balance = Number(patient.saldo_pendiente || 0);
 
   const anyAlert = hasMedicalAlerts(patient);
-  const hasCriticalMedicalRisk = isOutOfScope || hasDiabetes || Boolean(allergies);
+  const hasCriticalMedicalRisk = isOutOfScope || hasDiabetes || hasLeukemia || Boolean(allergies);
 
   if (!anyAlert) {
     return (
@@ -170,10 +172,17 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
             </span>
           )}
 
+          {hasLeukemia && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border-2 border-purple-700 bg-purple-700 px-3 py-1.5 text-sm font-extrabold text-white">
+              <AlertOctagon className="h-4 w-4 shrink-0" />
+              LEUCEMIA{patient.leucemia_detalle ? `: ${patient.leucemia_detalle}` : ''}
+            </span>
+          )}
+
           {hasHypertension && (
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400 bg-rose-100 px-3 py-1.5 text-sm font-bold text-rose-950">
               <HeartPulse className="h-4 w-4 shrink-0 text-rose-700" />
-              Hipertensión
+              Hipertensión{patient.hipertension_detalle ? `: ${patient.hipertension_detalle}` : ''}
             </span>
           )}
 

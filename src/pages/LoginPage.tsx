@@ -2,7 +2,6 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  Footprints,
   HelpCircle,
   Lock,
   ShieldCheck,
@@ -17,7 +16,7 @@ interface LoginPageProps {
 }
 
 const FALLBACK_PROFILES: User[] = [
-  { id: 1, username: 'podologa', role: 'podologa', nombre_completo: 'Podóloga Titular' },
+  { id: 1, username: 'podologa', role: 'podologa', nombre_completo: 'Dinorah Salas Blancarte' },
   { id: 2, username: 'asistente', role: 'asistente', nombre_completo: 'Asistente de Clínica' },
 ];
 
@@ -75,14 +74,16 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-10">
         {/* Clinical Branding */}
         <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-md">
-            <Footprints className="h-9 w-9" />
-          </div>
+          <img
+            src="./assets/logo.png"
+            alt="Cuidando Tus Pies"
+            className="mx-auto mb-4 h-24 w-24 rounded-full object-cover shadow-lg ring-4 ring-emerald-100"
+          />
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-            Podología Clínica
+            Cuidando Tus Pies
           </h1>
           <p className="mt-1.5 text-sm font-medium text-slate-500">
-            Sistema local de expedientes y control clínico
+            Podología Clínica · Sistema local de expedientes
           </p>
         </div>
 

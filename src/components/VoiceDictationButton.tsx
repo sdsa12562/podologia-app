@@ -40,16 +40,17 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
-  label?: string;
 }
 
-export function VoiceDictationButton({
-  onTranscript,
-  label = 'Dictar',
-}: VoiceDictationButtonProps) {
+/**
+ * Compact icon-only microphone dictation button.
+ * In the desktop Electron Windows app, focuses the associated text input/textarea
+ * and triggers Windows' built-in Spanish Voice Typing natively via IPC so dictation
+ * works 100% reliably without external cloud API keys. Falls back to Web Speech API in browsers.
+ */
+export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps) {
   const [listening, setListening] = useState(false);
-  const [interimText, setInterimText] = useState('');
-  const [hint, setHint] = useState<string | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
@@ -60,86 +61,92 @@ export function VoiceDictationButton({
         try {
           recognitionRef.current.abort();
         } catch {
-          // Ignore cleanup error
+          // ignore
         }
         recognitionRef.current = null;
       }
     };
   }, []);
 
-  function stopListening() {
-    if (recognitionRef.current) {
+  function focusAssociatedField(): boolean {
+    const btn = btnRef.current;
+    if (!btn) return false;
+    // Walk up 2 levels to locate the sibling input or textarea inside the same field wrapper
+    const container = btn.parentElement?.parentElement ?? btn.parentElement;
+    if (!container) return false;
+    const field = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      'textarea, input[type="text"], input:not([type])'
+    );
+    if (field) {
+      field.focus();
+      const len = field.value.length;
       try {
-        recognitionRef.current.stop();
+        field.setSelectionRange(len, len);
       } catch {
-        // Ignore stop errors
+        // ignore if unsupported
       }
-      recognitionRef.current = null;
+      return true;
     }
-    setListening(false);
-    setInterimText('');
+    return false;
   }
 
-  function toggleListening() {
+  async function handleToggle() {
     if (listening) {
-      stopListening();
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      } else if (window.podologiaAPI?.triggerNativeDictation) {
+        focusAssociatedField();
+        await window.podologiaAPI.triggerNativeDictation();
+      }
+      setListening(false);
       return;
     }
 
-    setHint(null);
+    // 1. Native Windows Voice Typing via Electron Main IPC (most reliable in desktop app)
+    if (window.podologiaAPI?.triggerNativeDictation) {
+      focusAssociatedField();
+      setListening(true);
+      const res = await window.podologiaAPI.triggerNativeDictation();
+      if (res?.ok) {
+        // Clear pulsing state after a moment once Windows Voice Typing bar takes over
+        window.setTimeout(() => setListening(false), 4000);
+        return;
+      }
+      setListening(false);
+    }
+
+    // 2. Fallback: browser Web Speech API
     const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setHint(
-        'Dictado web no disponible en este entorno. Consejo: haz clic en el cuadro de texto y presiona Win + H para usar el dictado por voz de Windows.'
-      );
-      return;
-    }
-
+    if (!Ctor) return;
     try {
       const recognition = new Ctor();
       recognition.lang = 'es-MX';
       recognition.continuous = true;
-      recognition.interimResults = true;
+      recognition.interimResults = false;
 
       recognition.onresult = (event) => {
         let finalChunk = '';
-        let interimChunk = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
-          const text = result[0]?.transcript ?? '';
           if (result.isFinal) {
-            finalChunk += text;
-          } else {
-            interimChunk += text;
+            finalChunk += result[0]?.transcript ?? '';
           }
         }
-        setInterimText(interimChunk.trim());
         if (finalChunk.trim()) {
           onTranscriptRef.current(finalChunk.trim());
         }
       };
 
-      recognition.onerror = (event) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setHint(
-            'Permiso de micrófono denegado. Actívalo en Windows o presiona Win + H dentro del campo de texto.'
-          );
-        } else if (event.error === 'network') {
-          setHint(
-            'El dictado del navegador requiere conexión o servicio de voz. Puedes usar el dictado integrado de Windows presionando Win + H.'
-          );
-        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-          setHint(
-            `No se pudo iniciar el dictado (${event.error}). También puedes usar Win + H en Windows.`
-          );
-        }
+      recognition.onerror = () => {
         setListening(false);
-        setInterimText('');
       };
-
       recognition.onend = () => {
         setListening(false);
-        setInterimText('');
         recognitionRef.current = null;
       };
 
@@ -147,40 +154,24 @@ export function VoiceDictationButton({
       recognition.start();
       setListening(true);
     } catch {
-      setHint(
-        'No se pudo activar el micrófono. Consejo: usa Win + H dentro del cuadro de texto para dictado nativo en Windows.'
-      );
       setListening(false);
     }
   }
 
   return (
-    <div className="flex flex-col items-end gap-1">
-      <button
-        type="button"
-        onClick={toggleListening}
-        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-bold transition ${
-          listening
-            ? 'animate-pulse border-red-600 bg-red-600 text-white shadow-sm'
-            : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-        }`}
-        title="Dictar en español por micrófono (o usa Win + H en Windows)"
-      >
-        {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-        <span>{listening ? 'Detener dictado' : label}</span>
-      </button>
-
-      {listening && interimText && (
-        <span className="max-w-xs truncate rounded-lg bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700">
-          Escuchando: “{interimText}”
-        </span>
-      )}
-
-      {hint && (
-        <span className="max-w-sm rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900">
-          {hint}
-        </span>
-      )}
-    </div>
+    <button
+      ref={btnRef}
+      type="button"
+      onClick={() => void handleToggle()}
+      aria-label={listening ? 'Detener dictado por voz' : 'Dictar por voz'}
+      title={listening ? 'Detener dictado por voz' : 'Dictar por voz'}
+      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
+        listening
+          ? 'animate-pulse border-red-600 bg-red-600 text-white shadow-sm'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+      }`}
+    >
+      {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+    </button>
   );
 }

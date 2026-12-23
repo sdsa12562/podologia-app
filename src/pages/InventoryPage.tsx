@@ -6,6 +6,7 @@ import {
   Edit3,
   History,
   Package,
+  PackageCheck,
   PackagePlus,
   Save,
   Search,
@@ -38,6 +39,7 @@ interface InventoryPageProps {
 }
 
 export function InventoryPage({ currentUser }: InventoryPageProps) {
+  const isAdmin = currentUser.role === 'podologa';
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [movements, setMovements] = useState<InventoryMovement[]>([]);
   const [today, setToday] = useState('');
@@ -70,7 +72,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
   const [precioVenta, setPrecioVenta] = useState('0');
   const [costoUnitario, setCostoUnitario] = useState('0');
   const [stockActual, setStockActual] = useState('0');
-  const [stockMinimo, setStockMinimo] = useState('5');
+  const [stockMinimo, setStockMinimo] = useState('999');
   const [fechaCaducidad, setFechaCaducidad] = useState('');
   const [savingItem, setSavingItem] = useState(false);
 
@@ -124,7 +126,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
     setPrecioVenta('0');
     setCostoUnitario('0');
     setStockActual('0');
-    setStockMinimo('5');
+    setStockMinimo('999');
     setFechaCaducidad('');
     setFormOpen(true);
   }
@@ -223,7 +225,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Fase 4 • Inventario Clínico y Ventas
+            Inventario Clínico y Ventas
           </p>
           <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Inventario
@@ -233,15 +235,24 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
-        >
-          <PackagePlus className="h-5 w-5" />
-          <span>Nuevo artículo</span>
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+          >
+            <PackagePlus className="h-5 w-5" />
+            <span>Nuevo artículo</span>
+          </button>
+        )}
       </header>
+
+      {!isAdmin && (
+        <div className="rounded-2xl border border-slate-200 bg-slate-100/80 px-4 py-3 text-xs font-semibold text-slate-700">
+          Modo solo consulta (Asistente): puedes consultar existencias, precios y alertas de stock.
+          Solo la podóloga (administradora) puede agregar, editar o ajustar inventario y precios.
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -426,20 +437,28 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
                 Agrega cremas, antimicóticos, plantillas o insumos clínicos para llevar control de
                 existencias y ventas.
               </p>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="mt-5 inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-bold text-white hover:bg-emerald-800"
-              >
-                <PackagePlus className="h-4 w-4" />
-                <span>Agregar primer artículo</span>
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="mt-5 inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-bold text-white hover:bg-emerald-800"
+                >
+                  <PackagePlus className="h-4 w-4" />
+                  <span>Agregar primer artículo</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
               {items.map((item) => {
-                const isLow = item.stock_actual <= item.stock_minimo;
+                const lowThreshold =
+                  item.stock_minimo > 0 ? Math.max(1, Math.round(item.stock_minimo * 0.05)) : 0;
+                const isLow = item.stock_actual === 0 || (item.stock_minimo > 0 && item.stock_actual <= lowThreshold);
                 const isOut = item.stock_actual === 0;
+                const pct =
+                  item.stock_minimo > 0
+                    ? Math.round((item.stock_actual / item.stock_minimo) * 100)
+                    : 100;
                 const isExpired =
                   Boolean(item.fecha_caducidad) && Boolean(today) && item.fecha_caducidad! < today;
                 const isExpiringSoon =
@@ -497,7 +516,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
                             </span>
                           ) : isLow ? (
                             <span className="rounded-lg bg-red-100 px-2 py-0.5 text-[11px] font-extrabold text-red-800">
-                              STOCK BAJO (≤ {item.stock_minimo})
+                              STOCK BAJO ({pct}% • ≤ {lowThreshold})
                             </span>
                           ) : null}
                           {isExpired && (
@@ -533,54 +552,61 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
                       </div>
                     </div>
 
-                    {/* Stock Pill & Actions */}
+                    {/* Green Existencia Badge & Actions */}
                     <div className="flex flex-wrap items-center gap-2">
                       <div
-                        className={`min-w-[82px] rounded-2xl px-3.5 py-2 text-center ${
-                          isLow ? 'bg-red-50 text-red-800' : 'bg-slate-100 text-slate-900'
+                        className={`min-w-[96px] rounded-2xl border px-3.5 py-2 text-center ${
+                          isLow
+                            ? 'border-red-300 bg-red-50 text-red-800'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-900'
                         }`}
                       >
-                        <p className="text-[10px] font-bold uppercase">Existencia</p>
+                        <p className="flex items-center justify-center gap-1 text-[10px] font-extrabold uppercase text-emerald-700">
+                          <PackageCheck className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Existencia</span>
+                        </p>
                         <p className="text-lg font-extrabold">{item.stock_actual}</p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => openAdjustModal(item, 'entrada')}
-                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-                      >
-                        <ArrowUpCircle className="h-4 w-4" />
-                        <span>Entrada</span>
-                      </button>
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal(item, 'entrada')}
+                            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                          >
+                            <ArrowUpCircle className="h-4 w-4" />
+                            <span>Entrada</span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openAdjustModal(item, 'salida')}
-                        disabled={item.stock_actual === 0}
-                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                      >
-                        <ArrowDownCircle className="h-4 w-4" />
-                        <span>Salida</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal(item, 'salida')}
+                            disabled={item.stock_actual === 0}
+                            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <ArrowDownCircle className="h-4 w-4" />
+                            <span>Salida</span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(item)}
-                        className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-50"
-                        title="Editar"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-50"
+                            title="Editar"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
 
-                      {currentUser.role === 'podologa' && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(item)}
-                          className="inline-flex min-h-[40px] items-center rounded-xl border border-red-200 bg-white px-2.5 text-red-700 hover:bg-red-50"
-                          title="Eliminar"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(item)}
+                            className="inline-flex min-h-[40px] items-center rounded-xl border border-red-200 bg-white px-2.5 text-red-700 hover:bg-red-50"
+                            title="Eliminar"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </article>
@@ -759,7 +785,7 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
 
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                    Stock mínimo
+                    Stock referencia (Base)
                   </label>
                   <input
                     type="number"
@@ -769,6 +795,9 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
                     onChange={(e) => setStockMinimo(e.target.value)}
                     className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
+                  <p className="mt-1 text-[10px] font-semibold text-slate-500">
+                    Stock bajo al 5% (≤ {Math.max(1, Math.round(Number(stockMinimo || 0) * 0.05))})
+                  </p>
                 </div>
 
                 <div>

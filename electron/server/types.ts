@@ -38,6 +38,9 @@ export interface PatientRecord {
   tiene_diabetes: number;
   diabetes_detalle: string | null;
   tiene_hipertension: number;
+  hipertension_detalle: string | null;
+  tiene_leucemia: number;
+  leucemia_detalle: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -53,6 +56,11 @@ export interface PatientRecord {
   recompensa_disponible: number;
   saldo_pendiente: number;
   created_at: string;
+  // Computed dynamically on read
+  estado_expediente?: 'activo' | 'inactivo';
+  last_visit_date?: string | null;
+  visits_current_year?: number;
+  is_auto_vip?: number;
 }
 
 export interface AuthenticatedRequestUser {
@@ -69,10 +77,16 @@ export type PodogramaFindingType =
   | 'onicocriptosis'
   | 'onicomicosis'
   | 'hiperqueratosis'
+  | 'heloma'
+  | 'xerosis'
+  | 'creatoderma'
+  | 'pie_de_atleta'
+  | 'ampolla'
   | 'verruga'
   | 'ulcera'
   | 'fisura'
   | 'inflamacion'
+  | 'dolor'
   | 'otro';
 
 export interface PodogramaMarker {
@@ -103,6 +117,19 @@ export interface VisitPhotoRecord {
   created_at: string;
 }
 
+export interface PhotoComparisonRecord {
+  id: number;
+  patient_id: number;
+  visit_id: number;
+  before_photo_id: number | null;
+  after_photo_id: number | null;
+  titulo: string;
+  nota: string | null;
+  file_path: string;
+  created_by: number | null;
+  created_at: string;
+}
+
 export interface VisitRecord {
   id: number;
   patient_id: number;
@@ -124,6 +151,7 @@ export interface VisitWithDetails extends VisitRecord {
   procedimientos: string[];
   podograma: PodogramaData;
   photos: VisitPhotoRecord[];
+  comparisons: PhotoComparisonRecord[];
 }
 
 export type DocumentType =
@@ -283,4 +311,44 @@ export interface DocumentSearchResult extends DocumentRecord {
   patient_nombres: string;
   patient_telefono: string | null;
   snippet: string | null;
+}
+
+// --- Admin Activity Logs ---
+export interface ActivityLogRecord {
+  id: number;
+  user_id: number | null;
+  username: string | null;
+  user_name: string | null;
+  user_role: string | null;
+  module: string;
+  action: string;
+  entity_type: string | null;
+  entity_id: number | null;
+  summary: string;
+  details_json: string | null;
+  created_at: string;
+}
+
+// --- Mapa Podal Reports ---
+export interface PodogramaReportRecord {
+  id: number;
+  folio: string;
+  patient_id: number;
+  fecha: string;
+  motivo_consulta: string | null;
+  dolor_nivel: number;
+  podograma_json: string;
+  observaciones: string | null;
+  recomendaciones: string | null;
+  pdf_path: string | null;
+  created_by: number | null;
+  created_at: string;
+}
+
+export interface PodogramaReportWithDetails extends PodogramaReportRecord {
+  patient_apellidos: string;
+  patient_nombres: string;
+  patient_telefono: string | null;
+  created_by_name: string | null;
+  podograma: PodogramaData;
 }
