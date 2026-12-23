@@ -12,6 +12,7 @@ import { MapaPodalPage } from './pages/MapaPodalPage';
 import { OcrScannerPage } from './pages/OcrScannerPage';
 import { PatientDetailPage } from './pages/PatientDetailPage';
 import { PatientsPage } from './pages/PatientsPage';
+import { ReportsPage } from './pages/ReportsPage';
 import type { AppSettings, User } from './types';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -255,6 +256,8 @@ export function App() {
               onClearPresetPatient={() => setOcrPresetPatient(null)}
               onOpenPatient={handleOpenPatient}
             />
+          ) : activeNav === 'reports' ? (
+            <ReportsPage onOpenPatient={handleOpenPatient} />
           ) : activeNav === 'logs' ? (
             <AuditLogsPage currentUser={user} />
           ) : selectedPatientId !== null ? (

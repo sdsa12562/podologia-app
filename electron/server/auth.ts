@@ -64,13 +64,14 @@ function base64UrlDecode(input: string): string {
 /**
  * Creates a compact HMAC-SHA256 signed session token for local and LAN clients.
  */
-export function issueSessionToken(user: AuthenticatedRequestUser): string {
+export function issueSessionToken(user: AuthenticatedRequestUser, rememberMe = false): string {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payloadObj: TokenPayload = {
     sub: user.id,
     username: user.username,
     role: user.role,
-    exp: Date.now() + SESSION_DURATION_MS,
+    // exp === 0 means indefinite ("Mantener sesión iniciada") until explicit logout
+    exp: rememberMe ? 0 : Date.now() + SESSION_DURATION_MS,
     jti: crypto.randomBytes(12).toString('hex'),
   };
   const payload = base64UrlEncode(JSON.stringify(payloadObj));
@@ -106,7 +107,10 @@ export function verifySessionToken(token: string): TokenPayload | null {
 
   try {
     const decoded = JSON.parse(base64UrlDecode(payload)) as TokenPayload;
-    if (!decoded.sub || !decoded.exp || decoded.exp < Date.now()) {
+    if (!decoded.sub || typeof decoded.exp !== 'number') {
+      return null;
+    }
+    if (decoded.exp !== 0 && decoded.exp < Date.now()) {
       return null;
     }
     if (revokedTokens.has(decoded.jti)) {

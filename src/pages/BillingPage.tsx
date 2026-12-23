@@ -7,6 +7,7 @@ import {
   Download,
   Edit3,
   Eye,
+  MessageCircle,
   Minus,
   Plus,
   Printer,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   CashRegisterReport,
   DebtPayment,
@@ -81,6 +83,20 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+function sanitizeMoneyInput(raw: string): string {
+  const normalized = raw.replace(',', '.').replace(/[^\d.]/g, '');
+  const parts = normalized.split('.');
+  if (parts.length <= 1) return normalized;
+  return `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}`;
+}
+
+function parseMoneyInput(raw: string): number {
+  const cleaned = raw.trim().replace(',', '.');
+  if (!cleaned) return 0;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
 interface CartLine {
   key: string;
   item_tipo: TicketItemType;
@@ -93,10 +109,11 @@ interface CartLine {
 
 interface TicketPdfModalProps {
   ticket: Ticket;
+  patientPhone?: string | null;
   onClose: () => void;
 }
 
-export function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
+export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModalProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -143,6 +160,14 @@ export function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
     iframeRef.current?.contentWindow?.print();
   }
 
+  function handleWhatsAppTicket() {
+    handleDownload();
+    const msg = `Hola ${ticket.patient_nombres}, te compartimos tu comprobante de atención (${ticket.folio}) del ${ticket.fecha} en Cuidando Tus Pies por ${formatMxn(
+      ticket.total
+    )}. Adjunto encontrarás el PDF del ticket.`;
+    openWhatsAppChat(patientPhone, msg);
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
@@ -177,6 +202,15 @@ export function TicketPdfModal({ ticket, onClose }: TicketPdfModalProps) {
                 >
                   <Download className="h-4 w-4" />
                   <span>Descargar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleWhatsAppTicket}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3.5 text-xs font-extrabold text-white shadow-sm hover:brightness-95"
+                  title="Descarga el ticket PDF y abre WhatsApp con el mensaje listo para enviarlo"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span>Enviar por WhatsApp</span>
                 </button>
               </>
             )}
@@ -245,7 +279,7 @@ export function BillingPage({
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [useLoyaltyReward, setUseLoyaltyReward] = useState(false);
-  const [descuentoInput, setDescuentoInput] = useState('0');
+  const [descuentoInput, setDescuentoInput] = useState('');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
   const [montoPagadoInput, setMontoPagadoInput] = useState('');
   const [mixEfectivo, setMixEfectivo] = useState('0');
@@ -278,15 +312,18 @@ export function BillingPage({
   const [abonoNota, setAbonoNota] = useState('');
   const [savingAbono, setSavingAbono] = useState(false);
 
-  // Service catalog admin & inline POS procedure price edit
+  // Service catalog admin & inline POS procedure price edit (regular + VIP mode)
   const [newSvcName, setNewSvcName] = useState('');
   const [newSvcPrice, setNewSvcPrice] = useState('');
+  const [newSvcVipPrice, setNewSvcVipPrice] = useState('');
   const [savingSvc, setSavingSvc] = useState(false);
   const [editingSvcId, setEditingSvcId] = useState<number | null>(null);
   const [editSvcName, setEditSvcName] = useState('');
   const [editSvcPrice, setEditSvcPrice] = useState('');
+  const [editSvcVipPrice, setEditSvcVipPrice] = useState('');
   const [posEditingSvcId, setPosEditingSvcId] = useState<number | null>(null);
   const [posEditPrice, setPosEditPrice] = useState('');
+  const [vipPriceMode, setVipPriceMode] = useState(false);
 
   const loadCatalogs = useCallback(async () => {
     try {
@@ -390,23 +427,73 @@ export function BillingPage({
 
   // Cart totals
   const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
-  const descuento = round2(Math.min(subtotal, Math.max(0, Number(descuentoInput) || 0)));
+  const rawDescuento = round2(parseMoneyInput(descuentoInput));
+  const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
   const montoRecibido =
     montoPagadoInput.trim() === ''
       ? total
-      : round2(Math.max(0, Number(montoPagadoInput) || 0));
+      : round2(parseMoneyInput(montoPagadoInput));
   const montoPagado = round2(Math.min(total, montoRecibido));
   const cambio = round2(Math.max(0, montoRecibido - total));
   const saldoGenerado = round2(Math.max(0, total - montoPagado));
 
+  // Keep mixed payment breakdown aligned when total/discount changes and user hasn't split yet
+  useEffect(() => {
+    if (metodoPago !== 'mixto') return;
+    if (montoPagado <= 0) {
+      setMixEfectivo('0');
+      setMixTarjeta('0');
+      setMixTransferencia('0');
+      return;
+    }
+    const tj = parseMoneyInput(mixTarjeta);
+    const tr = parseMoneyInput(mixTransferencia);
+    if (tj === 0 && tr === 0) {
+      setMixEfectivo(montoPagado.toFixed(2));
+    }
+  }, [metodoPago, montoPagado, mixTarjeta, mixTransferencia]);
+
+  function getEffectiveServicePrice(svc: ServiceCatalogItem, pat: Patient | null): number {
+    if (pat?.es_vip === 1) {
+      if (svc.precio_vip !== null && svc.precio_vip !== undefined && svc.precio_vip >= 0) {
+        return svc.precio_vip;
+      }
+      if (pat.precio_congelado_vip !== null && pat.precio_congelado_vip >= 0) {
+        return pat.precio_congelado_vip;
+      }
+    }
+    return svc.precio_base;
+  }
+
+  // When selecting/changing a patient, automatically update any treatments already in cart to VIP/regular prices (NOT products)
+  useEffect(() => {
+    if (services.length === 0) return;
+    setCart((prev) =>
+      prev.map((line) => {
+        if (line.item_tipo !== 'servicio' || !line.reference_id) return line;
+        const svc = services.find((s) => s.id === line.reference_id);
+        if (!svc) return line;
+        const nextPrice = getEffectiveServicePrice(svc, selectedPatient);
+        const isVipApplied =
+          selectedPatient?.es_vip === 1 &&
+          (svc.precio_vip !== null || selectedPatient.precio_congelado_vip !== null);
+        return {
+          ...line,
+          descripcion: isVipApplied ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
+          precio_unitario: nextPrice,
+        };
+      })
+    );
+  }, [selectedPatient, services]);
+
   function addServiceToCart(svc: ServiceCatalogItem) {
-    // Apply VIP frozen price if patient is VIP and has a configured frozen price
-    const useVipPrice =
+    const isVipApplied =
       selectedPatient?.es_vip === 1 &&
-      selectedPatient.precio_congelado_vip !== null &&
-      selectedPatient.precio_congelado_vip >= 0;
-    const unitPrice = useVipPrice ? selectedPatient!.precio_congelado_vip! : svc.precio_base;
+      ((svc.precio_vip !== null && svc.precio_vip !== undefined) ||
+        (selectedPatient.precio_congelado_vip !== null &&
+          selectedPatient.precio_congelado_vip >= 0));
+    const unitPrice = getEffectiveServicePrice(svc, selectedPatient);
     const key = `svc-${svc.id}`;
 
     setCart((prev) => {
@@ -420,7 +507,7 @@ export function BillingPage({
           key,
           item_tipo: 'servicio',
           reference_id: svc.id,
-          descripcion: useVipPrice ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
+          descripcion: isVipApplied ? `${svc.nombre} (Tarifa VIP)` : svc.nombre,
           cantidad: 1,
           precio_unitario: unitPrice,
         },
@@ -466,7 +553,25 @@ export function BillingPage({
   }
 
   async function handleSavePosServicePrice(svc: ServiceCatalogItem) {
-    const parsed = Number(posEditPrice);
+    const trimmed = posEditPrice.trim();
+    if (vipPriceMode && trimmed === '') {
+      // Allow clearing special VIP price back to default
+      setError(null);
+      setSavingSvc(true);
+      try {
+        await apiClient.updateService(svc.id, { precio_vip: null });
+        setPosEditingSvcId(null);
+        setNotice(`Precio VIP de "${svc.nombre}" restablecido al precio regular.`);
+        await loadCatalogs();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No se pudo actualizar el precio VIP.');
+      } finally {
+        setSavingSvc(false);
+      }
+      return;
+    }
+
+    const parsed = Number(trimmed);
     if (!Number.isFinite(parsed) || parsed < 0) {
       setError('Ingresa un precio válido mayor o igual a 0.');
       return;
@@ -474,21 +579,16 @@ export function BillingPage({
     setError(null);
     setSavingSvc(true);
     try {
-      const updated = await apiClient.updateService(svc.id, { precio_base: round2(parsed) });
+      const updated = await apiClient.updateService(
+        svc.id,
+        vipPriceMode ? { precio_vip: round2(parsed) } : { precio_base: round2(parsed) }
+      );
       setPosEditingSvcId(null);
-      setNotice(`Precio de "${updated.nombre}" actualizado a ${formatMxn(updated.precio_base)}.`);
-      // Also update matching non-VIP item already in cart if present
-      const hasVipPrice =
-        selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null;
-      if (!hasVipPrice) {
-        setCart((prev) =>
-          prev.map((line) =>
-            line.item_tipo === 'servicio' && line.reference_id === svc.id
-              ? { ...line, precio_unitario: updated.precio_base }
-              : line
-          )
-        );
-      }
+      setNotice(
+        vipPriceMode
+          ? `Precio VIP de "${updated.nombre}" actualizado a ${formatMxn(updated.precio_vip ?? updated.precio_base)}.`
+          : `Precio regular de "${updated.nombre}" actualizado a ${formatMxn(updated.precio_base)}.`
+      );
       await loadCatalogs();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo actualizar el precio.');
@@ -506,7 +606,7 @@ export function BillingPage({
         setDescuentoInput(String(bestServicePrice));
       }
     } else {
-      setDescuentoInput('0');
+      setDescuentoInput('');
     }
   }
 
@@ -516,12 +616,31 @@ export function BillingPage({
     setNotice(null);
 
     if (!selectedPatient) {
-      setError('Selecciona un paciente antes de cobrar.');
+      setError('Selecciona un paciente en el paso 1 antes de registrar el cobro.');
       return;
     }
     if (cart.length === 0) {
-      setError('Agrega al menos un servicio o producto al cobro.');
+      setError(
+        vipPriceMode
+          ? 'Sal del modo "Editando precios VIP" y toca un servicio o producto para agregarlo al cobro.'
+          : 'Agrega al menos un servicio o producto antes de registrar el cobro.'
+      );
       return;
+    }
+
+    const mixEf = metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixEfectivo)) : 0;
+    const mixTj = metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixTarjeta)) : 0;
+    const mixTr =
+      metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixTransferencia)) : 0;
+
+    if (metodoPago === 'mixto' && montoPagado > 0) {
+      const sumMix = round2(mixEf + mixTj + mixTr);
+      if (Math.abs(sumMix - montoPagado) > 0.05) {
+        setError(
+          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir con el monto pagado (${formatMxn(montoPagado)}). Usa "Cuadrar exacto" o ajusta los montos.`
+        );
+        return;
+      }
     }
 
     setSubmittingTicket(true);
@@ -543,9 +662,9 @@ export function BillingPage({
         desglose_pago:
           metodoPago === 'mixto'
             ? {
-                efectivo: round2(Number(mixEfectivo) || 0),
-                tarjeta: round2(Number(mixTarjeta) || 0),
-                transferencia: round2(Number(mixTransferencia) || 0),
+                efectivo: mixEf,
+                tarjeta: mixTj,
+                transferencia: mixTr,
               }
             : undefined,
       });
@@ -553,7 +672,7 @@ export function BillingPage({
       setSelectedPatient(patient);
       setCart([]);
       setUseLoyaltyReward(false);
-      setDescuentoInput('0');
+      setDescuentoInput('');
       setMontoPagadoInput('');
       setMixEfectivo('0');
       setMixTarjeta('0');
@@ -633,9 +752,11 @@ export function BillingPage({
       await apiClient.createService({
         nombre: newSvcName.trim(),
         precio_base: Number(newSvcPrice),
+        precio_vip: newSvcVipPrice.trim() !== '' ? Number(newSvcVipPrice) : null,
       });
       setNewSvcName('');
       setNewSvcPrice('');
+      setNewSvcVipPrice('');
       await loadCatalogs();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo crear el servicio.');
@@ -662,9 +783,10 @@ export function BillingPage({
       await apiClient.updateService(svcId, {
         nombre: editSvcName.trim(),
         precio_base: Number(editSvcPrice),
+        precio_vip: editSvcVipPrice.trim() !== '' ? Number(editSvcVipPrice) : null,
       });
       setEditingSvcId(null);
-      setNotice('Precio del servicio actualizado correctamente.');
+      setNotice('Precios del servicio actualizados correctamente.');
       await loadCatalogs();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo actualizar el precio del servicio.');
@@ -764,7 +886,7 @@ export function BillingPage({
                       onClick={() => {
                         setSelectedPatient(null);
                         setUseLoyaltyReward(false);
-                        setDescuentoInput('0');
+                        setDescuentoInput('');
                         onClearPresetPatient?.();
                       }}
                       className="min-h-[36px] rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
@@ -832,41 +954,101 @@ export function BillingPage({
               )}
             </section>
 
-            {/* Clinical Services Picker (with Admin inline price editing right on procedures) */}
-            <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+            {/* Clinical Services Picker (with Admin inline regular & VIP price editing + golden VIP buttons) */}
+            <section
+              className={`rounded-3xl border p-5 shadow-sm transition ${
+                vipPriceMode || selectedPatient?.es_vip === 1
+                  ? 'border-amber-400 bg-gradient-to-br from-amber-50/50 via-white to-yellow-50/40'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
-                  <Stethoscope className="h-4 w-4 text-emerald-700" />
-                  <span>2. Servicios clínicos</span>
+                <h3 className="flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-600">
+                  <Stethoscope
+                    className={`h-4 w-4 ${
+                      vipPriceMode || selectedPatient?.es_vip === 1
+                        ? 'text-amber-600'
+                        : 'text-emerald-700'
+                    }`}
+                  />
+                  <span>
+                    2. Servicios clínicos
+                    {selectedPatient?.es_vip === 1 && !vipPriceMode ? ' (Tarifas VIP activas)' : ''}
+                  </span>
                 </h3>
-                {isAdmin && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVipPriceMode((prev) => !prev);
+                        setPosEditingSvcId(null);
+                      }}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-extrabold transition ${
+                        vipPriceMode
+                          ? 'border-amber-600 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-amber-950 shadow-sm'
+                          : 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      }`}
+                      title="Configurar precios especiales VIP para tratamientos (solo Administradora)"
+                    >
+                      <Star className="h-3.5 w-3.5 fill-amber-600 text-amber-800" />
+                      <span>{vipPriceMode ? 'Editando precios VIP' : 'VIP'}</span>
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('services')}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Agregar / administrar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {vipPriceMode && isAdmin && (
+                <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-amber-400 bg-amber-100/80 px-3.5 py-2.5 text-xs font-bold text-amber-950">
+                  <span>
+                    Modo Precios VIP: toca el lápiz en cualquier tratamiento para definir su precio
+                    especial VIP (no afecta productos).
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('services')}
-                    className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                    onClick={() => {
+                      setVipPriceMode(false);
+                      setPosEditingSvcId(null);
+                    }}
+                    className="shrink-0 rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-950"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Agregar / administrar</span>
+                    Listo
                   </button>
-                )}
-              </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {activeServices.map((svc) => {
                   const isEditingPrice = isAdmin && posEditingSvcId === svc.id;
-                  const displayPrice =
-                    selectedPatient?.es_vip === 1 && selectedPatient.precio_congelado_vip !== null
-                      ? selectedPatient.precio_congelado_vip
-                      : svc.precio_base;
+                  const isVipHighlight = vipPriceMode || selectedPatient?.es_vip === 1;
+                  const displayPrice = vipPriceMode
+                    ? svc.precio_vip !== null && svc.precio_vip !== undefined
+                      ? svc.precio_vip
+                      : svc.precio_base
+                    : getEffectiveServicePrice(svc, selectedPatient);
 
                   if (isEditingPrice) {
                     return (
                       <div
                         key={svc.id}
-                        className="flex min-h-[54px] items-center gap-1.5 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 px-3 py-2"
+                        className={`flex min-h-[54px] items-center gap-1.5 rounded-2xl border-2 px-3 py-2 ${
+                          vipPriceMode
+                            ? 'border-amber-500 bg-amber-50'
+                            : 'border-emerald-500 bg-emerald-50/70'
+                        }`}
                       >
                         <span className="min-w-0 flex-1 truncate text-xs font-bold text-slate-900">
-                          {svc.nombre}
+                          {vipPriceMode ? `VIP: ${svc.nombre}` : svc.nombre}
                         </span>
                         <input
                           type="number"
@@ -883,14 +1065,18 @@ export function BillingPage({
                               setPosEditingSvcId(null);
                             }
                           }}
-                          className="h-9 w-24 rounded-lg border border-emerald-400 bg-white px-2 text-right text-xs font-extrabold text-slate-900 focus:outline-none"
+                          className="h-9 w-24 rounded-lg border border-amber-400 bg-white px-2 text-right text-xs font-extrabold text-slate-900 focus:outline-none"
                         />
                         <button
                           type="button"
                           disabled={savingSvc}
                           onClick={() => void handleSavePosServicePrice(svc)}
                           title="Guardar nuevo precio"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white disabled:opacity-50 ${
+                            vipPriceMode
+                              ? 'bg-amber-600 hover:bg-amber-700'
+                              : 'bg-emerald-700 hover:bg-emerald-800'
+                          }`}
                         >
                           <Save className="h-4 w-4" />
                         </button>
@@ -909,15 +1095,52 @@ export function BillingPage({
                   return (
                     <div
                       key={svc.id}
-                      className="flex min-h-[54px] items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 pr-2 transition hover:border-emerald-400 hover:bg-emerald-50"
+                      className={`flex min-h-[54px] items-center gap-1.5 rounded-2xl border pr-2 transition ${
+                        isVipHighlight
+                          ? 'border-amber-400 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 shadow-sm hover:border-amber-500 hover:from-amber-200 hover:to-yellow-100'
+                          : 'border-slate-200 bg-slate-50 hover:border-emerald-400 hover:bg-emerald-50'
+                      }`}
                     >
                       <button
                         type="button"
-                        onClick={() => addServiceToCart(svc)}
+                        onClick={() => {
+                          if (vipPriceMode && isAdmin) {
+                            setPosEditingSvcId(svc.id);
+                            setPosEditPrice(
+                              svc.precio_vip !== null && svc.precio_vip !== undefined
+                                ? String(svc.precio_vip)
+                                : String(svc.precio_base)
+                            );
+                          } else {
+                            addServiceToCart(svc);
+                          }
+                        }}
                         className="flex min-h-[52px] min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left"
                       >
-                        <span className="text-xs font-bold text-slate-900">{svc.nombre}</span>
-                        <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-emerald-800 shadow-sm">
+                        <div className="min-w-0">
+                          <span
+                            className={`block truncate text-xs font-bold ${
+                              isVipHighlight ? 'text-amber-950' : 'text-slate-900'
+                            }`}
+                          >
+                            {svc.nombre}
+                          </span>
+                          {isVipHighlight &&
+                            svc.precio_vip !== null &&
+                            svc.precio_vip !== undefined &&
+                            svc.precio_vip !== svc.precio_base && (
+                              <span className="text-[10px] font-semibold text-amber-800 line-through">
+                                Regular: {formatMxn(svc.precio_base)}
+                              </span>
+                            )}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-lg px-2 py-1 text-xs font-extrabold shadow-sm ${
+                            isVipHighlight
+                              ? 'border border-amber-400 bg-gradient-to-r from-amber-300 to-yellow-300 text-amber-950'
+                              : 'bg-white text-emerald-800'
+                          }`}
+                        >
                           {formatMxn(displayPrice)}
                         </span>
                       </button>
@@ -926,10 +1149,24 @@ export function BillingPage({
                           type="button"
                           onClick={() => {
                             setPosEditingSvcId(svc.id);
-                            setPosEditPrice(String(svc.precio_base));
+                            setPosEditPrice(
+                              vipPriceMode
+                                ? svc.precio_vip !== null && svc.precio_vip !== undefined
+                                  ? String(svc.precio_vip)
+                                  : String(svc.precio_base)
+                                : String(svc.precio_base)
+                            );
                           }}
-                          title={`Editar precio de ${svc.nombre}`}
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-100"
+                          title={
+                            vipPriceMode
+                              ? `Editar precio VIP de ${svc.nombre}`
+                              : `Editar precio regular de ${svc.nombre}`
+                          }
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border bg-white ${
+                            isVipHighlight
+                              ? 'border-amber-400 text-amber-800 hover:bg-amber-100'
+                              : 'border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                          }`}
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -1056,27 +1293,50 @@ export function BillingPage({
                   <label className="mb-1 block text-xs font-bold text-slate-500">
                     Descuento (MXN) {!isAdmin && '(Solo admin)'}
                   </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={subtotal}
-                    step="0.01"
-                    disabled={!isAdmin}
-                    value={descuentoInput}
-                    onChange={(e) => setDescuentoInput(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      disabled={!isAdmin}
+                      value={descuentoInput}
+                      onChange={(e) => setDescuentoInput(sanitizeMoneyInput(e.target.value))}
+                      placeholder="0.00"
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 pr-8 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                    {isAdmin && descuentoInput.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDescuentoInput('');
+                          setUseLoyaltyReward(false);
+                        }}
+                        title="Quitar descuento"
+                        className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {rawDescuento > 0 && subtotal === 0 && (
+                    <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                      Se aplicará al agregar servicios o productos.
+                    </p>
+                  )}
+                  {rawDescuento > subtotal && subtotal > 0 && (
+                    <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                      Tope al subtotal ({formatMxn(subtotal)})
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-500">
                     Monto recibido (MXN)
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={montoPagadoInput}
-                    onChange={(e) => setMontoPagadoInput(e.target.value)}
+                    onChange={(e) => setMontoPagadoInput(sanitizeMoneyInput(e.target.value))}
                     placeholder={total.toFixed(2)}
                     className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
@@ -1172,24 +1432,45 @@ export function BillingPage({
                   </div>
                   {(() => {
                     const assigned = round2(
-                      (Number(mixEfectivo) || 0) +
-                        (Number(mixTarjeta) || 0) +
-                        (Number(mixTransferencia) || 0)
+                      parseMoneyInput(mixEfectivo) +
+                        parseMoneyInput(mixTarjeta) +
+                        parseMoneyInput(mixTransferencia)
                     );
                     const diff = round2(montoPagado - assigned);
                     return (
-                      <p
-                        className={`text-[11px] font-bold ${
-                          Math.abs(diff) <= 0.05 ? 'text-emerald-700' : 'text-amber-800'
-                        }`}
-                      >
-                        Asignado: {formatMxn(assigned)} de {formatMxn(montoPagado)}
-                        {Math.abs(diff) > 0.05
-                          ? diff > 0
-                            ? ` (faltan ${formatMxn(diff)})`
-                            : ` (excede por ${formatMxn(Math.abs(diff))})`
-                          : ' • Cuadra exacto'}
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p
+                          className={`text-[11px] font-bold ${
+                            Math.abs(diff) <= 0.05 ? 'text-emerald-700' : 'text-amber-800'
+                          }`}
+                        >
+                          Asignado: {formatMxn(assigned)} de {formatMxn(montoPagado)}
+                          {Math.abs(diff) > 0.05
+                            ? diff > 0
+                              ? ` (faltan ${formatMxn(diff)})`
+                              : ` (excede por ${formatMxn(Math.abs(diff))})`
+                            : ' • Cuadra exacto'}
+                        </p>
+                        {Math.abs(diff) > 0.05 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tj = parseMoneyInput(mixTarjeta);
+                              const tr = parseMoneyInput(mixTransferencia);
+                              if (tj + tr <= montoPagado) {
+                                setMixEfectivo(round2(montoPagado - tj - tr).toFixed(2));
+                              } else {
+                                setMixEfectivo(montoPagado.toFixed(2));
+                                setMixTarjeta('0');
+                                setMixTransferencia('0');
+                              }
+                            }}
+                            className="rounded-lg bg-amber-600 px-2 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                          >
+                            Cuadrar exacto
+                          </button>
+                        )}
+                      </div>
                     );
                   })()}
                 </div>
@@ -1234,10 +1515,26 @@ export function BillingPage({
                 </div>
               )}
 
+              {(!selectedPatient || cart.length === 0) && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                  {!selectedPatient && cart.length === 0
+                    ? 'Paso pendiente: selecciona un paciente (paso 1) y toca al menos un servicio o producto.'
+                    : !selectedPatient
+                      ? 'Paso pendiente: selecciona un paciente en el paso 1 para emitir el cobro.'
+                      : vipPriceMode
+                        ? 'Tienes activo el modo "Editando precios VIP". Toca "Listo" para agregar servicios al cobro.'
+                        : 'Paso pendiente: toca al menos un servicio o producto de la izquierda.'}
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submittingTicket || !selectedPatient || cart.length === 0}
-                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
+                disabled={submittingTicket}
+                className={`flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-extrabold text-white shadow-sm transition disabled:opacity-50 ${
+                  !selectedPatient || cart.length === 0
+                    ? 'bg-emerald-700/70 hover:bg-emerald-700'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
               >
                 <CheckCircle2 className="h-5 w-5" />
                 <span>{submittingTicket ? 'Emitiendo comprobante...' : 'Registrar cobro y generar PDF'}</span>
@@ -1664,8 +1961,17 @@ export function BillingPage({
                 step="0.01"
                 value={newSvcPrice}
                 onChange={(e) => setNewSvcPrice(e.target.value)}
-                placeholder="Precio MXN"
+                placeholder="Precio regular"
                 className="min-h-[44px] w-36 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={newSvcVipPrice}
+                onChange={(e) => setNewSvcVipPrice(e.target.value)}
+                placeholder="Precio VIP"
+                className="min-h-[44px] w-32 rounded-xl border border-amber-400 bg-amber-50/40 px-3 text-sm font-bold"
               />
               <button
                 type="submit"
@@ -1704,7 +2010,17 @@ export function BillingPage({
                         step="0.01"
                         value={editSvcPrice}
                         onChange={(e) => setEditSvcPrice(e.target.value)}
-                        className="min-h-[40px] w-32 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
+                        placeholder="Regular"
+                        className="min-h-[40px] w-28 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={editSvcVipPrice}
+                        onChange={(e) => setEditSvcVipPrice(e.target.value)}
+                        placeholder="VIP"
+                        className="min-h-[40px] w-28 rounded-xl border border-amber-400 bg-amber-50 px-3 text-sm font-bold"
                       />
                       <button
                         type="submit"
@@ -1730,10 +2046,16 @@ export function BillingPage({
                           Estado: {svc.activo === 1 ? 'Activo' : 'Inactivo'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <span className="text-base font-extrabold text-emerald-800">
                           {formatMxn(svc.precio_base)}
                         </span>
+                        {svc.precio_vip !== null && svc.precio_vip !== undefined && (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-gradient-to-r from-amber-200 to-yellow-200 px-2.5 py-1 text-xs font-extrabold text-amber-950">
+                            <Star className="h-3 w-3 fill-amber-700 text-amber-800" />
+                            VIP: {formatMxn(svc.precio_vip)}
+                          </span>
+                        )}
                         {isAdmin && (
                           <>
                             <button
@@ -1742,11 +2064,16 @@ export function BillingPage({
                                 setEditingSvcId(svc.id);
                                 setEditSvcName(svc.nombre);
                                 setEditSvcPrice(String(svc.precio_base));
+                                setEditSvcVipPrice(
+                                  svc.precio_vip !== null && svc.precio_vip !== undefined
+                                    ? String(svc.precio_vip)
+                                    : ''
+                                );
                               }}
                               className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
-                              <span>Editar precio</span>
+                              <span>Editar precios</span>
                             </button>
                             <button
                               type="button"
@@ -1846,7 +2173,13 @@ export function BillingPage({
 
       {/* Printable Ticket PDF Preview Modal */}
       {viewingTicket && (
-        <TicketPdfModal ticket={viewingTicket} onClose={() => setViewingTicket(null)} />
+        <TicketPdfModal
+          ticket={viewingTicket}
+          patientPhone={
+            selectedPatient?.id === viewingTicket.patient_id ? selectedPatient.telefono : undefined
+          }
+          onClose={() => setViewingTicket(null)}
+        />
       )}
     </div>
   );

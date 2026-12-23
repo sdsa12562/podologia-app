@@ -6,6 +6,7 @@ import zlib from 'zlib';
 import { startEmbeddedServer } from '../app';
 import { resetAuthCache } from '../auth';
 import { closeDb, initDb } from '../db';
+import { closeMobileBridgeServer } from '../routes/mobileBridge';
 
 function getLocalDateOffsetIso(offsetDays: number): string {
   const dt = new Date();
@@ -250,6 +251,7 @@ async function runPhases456Verification(): Promise<void> {
         hipertension_detalle: 'Controlada con Losartán 50mg',
         tiene_leucemia: true,
         leucemia_detalle: 'En remisión, vigilar sangrado',
+        antecedentes_familiares: 'Madre con diabetes tipo 2',
         es_vip: true,
         precio_congelado_vip: 400,
       }),
@@ -261,12 +263,14 @@ async function runPhases456Verification(): Promise<void> {
         hipertension_detalle: string;
         tiene_leucemia: number;
         leucemia_detalle: string;
+        antecedentes_familiares: string;
       };
     };
     assert.strictEqual(patient.tiene_hipertension, 1);
     assert.strictEqual(patient.hipertension_detalle, 'Controlada con Losartán 50mg');
     assert.strictEqual(patient.tiene_leucemia, 1);
     assert.strictEqual(patient.leucemia_detalle, 'En remisión, vigilar sangrado');
+    assert.strictEqual(patient.antecedentes_familiares, 'Madre con diabetes tipo 2');
 
     // Asistente cannot tamper with service/product price or apply manual discount (403)
     const asisTamperPrice = await fetch(`${baseUrl}/api/billing/tickets`, {
@@ -1052,8 +1056,238 @@ async function runPhases456Verification(): Promise<void> {
     assert.strictEqual(postRestorePatRes.status, 200);
     console.log(`[verify-p456] PASS: Settings, ZIP backup (${backup.filename}), and Admin-only Restore verified.`);
 
+    // =========================================================================
+    // REMEMBER-ME INDEFINITE TOKEN, HOJA DE RECOMENDACIONES PDF, QR BRIDGE & REPORTS
+    // =========================================================================
+    // 1. Remember-me indefinite session token
+    const remLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'podologa', password: 'podologia123', rememberMe: true }),
+    });
+    assert.strictEqual(remLoginRes.status, 200);
+    const remLogin = (await remLoginRes.json()) as { token: string; user: { nombre_completo: string } };
+    assert.strictEqual(remLogin.user.nombre_completo, 'Dinorah Salas Blancarte');
+    const remMeRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${remLogin.token}` },
+    });
+    assert.strictEqual(remMeRes.status, 200);
+
+    // 2. Hoja de Recomendaciones / Referencia PDF for visit
+    const visitSummaryPdfRes = await fetch(`${baseUrl}/api/visits/${lastVisitId}/summary-pdf`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(visitSummaryPdfRes.status, 200);
+    assert.strictEqual(visitSummaryPdfRes.headers.get('content-type'), 'application/pdf');
+    const summaryPdfBuf = Buffer.from(await visitSummaryPdfRes.arrayBuffer());
+    assert.strictEqual(summaryPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    // 3. Local Wi-Fi QR Phone Upload Bridge (create QR session, beam photo, poll & receive, close)
+    const qrCreateRes = await fetch(`${baseUrl}/api/mobile-bridge/sessions`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        target: 'ocr',
+        patientName: 'García López, María José',
+      }),
+    });
+    assert.strictEqual(qrCreateRes.status, 201);
+    const qrInfo = (await qrCreateRes.json()) as {
+      sessionId: string;
+      uploadUrl: string;
+      qrDataUrl: string;
+      port: number;
+    };
+    assert.ok(qrInfo.qrDataUrl.startsWith('data:image/png;base64,'), 'Must generate real QR PNG');
+
+    // Simulate phone posting photo to the local Wi-Fi bridge endpoint on loopback port
+    const phonePostRes = await fetch(`http://127.0.0.1:${qrInfo.port}/upload/${qrInfo.sessionId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'folder_old.png', dataUrl: pngDataUrl }),
+    });
+    assert.strictEqual(phonePostRes.status, 201);
+
+    const qrPollRes = await fetch(`${baseUrl}/api/mobile-bridge/sessions/${qrInfo.sessionId}`, {
+      headers: asisHeaders,
+    });
+    assert.strictEqual(qrPollRes.status, 200);
+    const qrPoll = (await qrPollRes.json()) as { uploadedCount: number; ocrFiles: { name: string }[] };
+    assert.strictEqual(qrPoll.uploadedCount, 1);
+    assert.strictEqual(qrPoll.ocrFiles[0].name, 'folder_old.png');
+
+    await fetch(`${baseUrl}/api/mobile-bridge/sessions/${qrInfo.sessionId}`, {
+      method: 'DELETE',
+      headers: asisHeaders,
+    });
+
+    // 4. Clinic Reports / Dashboard overview (1 month, 6 months & all-time) + raw .db download + VIP service price
+    const setVipPriceRes = await fetch(`${baseUrl}/api/billing/services/${services[0].id}`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ precio_vip: 350 }),
+    });
+    assert.strictEqual(setVipPriceRes.status, 200);
+    const { service: updatedVipSvc } = (await setVipPriceRes.json()) as {
+      service: { precio_vip: number | null };
+    };
+    assert.strictEqual(updatedVipSvc.precio_vip, 350);
+
+    const rawDbRes = await fetch(`${baseUrl}/api/settings/database/download`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(rawDbRes.status, 200);
+    const rawDbBuf = Buffer.from(await rawDbRes.arrayBuffer());
+    assert.ok(rawDbBuf.subarray(0, 15).toString('utf8').startsWith('SQLite format 3'));
+
+    const reports1Res = await fetch(`${baseUrl}/api/reports/overview?months=1`, {
+      headers: podHeaders,
+    });
+    assert.strictEqual(reports1Res.status, 200);
+    const reports1 = (await reports1Res.json()) as { monthly_new_patients: unknown[] };
+    assert.strictEqual(reports1.monthly_new_patients.length, 1);
+
+    // Verify manual discount + 100% discount + auto-VIP billing by asistente + compact all-time reports
+    const adminDiscountTkRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        fecha: today,
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: 'Quiropodia completa (Tarifa VIP)',
+            cantidad: 1,
+            precio_unitario: 350,
+          },
+        ],
+        descuento: 100,
+        uso_recompensa_lealtad: false,
+        monto_pagado: 250,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(adminDiscountTkRes.status, 201);
+    const adminDiscountTk = (await adminDiscountTkRes.json()) as {
+      ticket: { id: number; descuento: number; total: number; monto_pagado: number };
+      patient: { es_vip: number };
+    };
+    assert.strictEqual(adminDiscountTk.ticket.descuento, 100);
+    assert.strictEqual(adminDiscountTk.ticket.total, 250);
+    assert.strictEqual(adminDiscountTk.patient.es_vip, 1);
+
+    const adminDiscountPdfRes = await fetch(
+      `${baseUrl}/api/billing/tickets/${adminDiscountTk.ticket.id}/pdf`,
+      { headers: { Authorization: `Bearer ${podToken}` } }
+    );
+    assert.strictEqual(adminDiscountPdfRes.status, 200);
+    const adminDiscountPdfBuf = Buffer.from(await adminDiscountPdfRes.arrayBuffer());
+    assert.strictEqual(adminDiscountPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    // 100% discount with mixto payment (total = 0)
+    const zeroMixTkRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        fecha: today,
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: 'Quiropodia completa (Tarifa VIP)',
+            cantidad: 1,
+            precio_unitario: 350,
+          },
+        ],
+        descuento: 350,
+        uso_recompensa_lealtad: false,
+        monto_pagado: 0,
+        metodo_pago: 'mixto',
+        desglose_pago: { efectivo: 0, tarjeta: 0, transferencia: 0 },
+      }),
+    });
+    assert.strictEqual(zeroMixTkRes.status, 201);
+
+    // Asistente billing an auto-VIP patient (raw es_vip=0 in DB, 3+ visits this year) using precio_vip
+    const asisAutoVipRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        patient_id: capPat.id,
+        fecha: today,
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: 'Quiropodia completa (Tarifa VIP)',
+            cantidad: 1,
+            precio_unitario: 350,
+          },
+        ],
+        descuento: 0,
+        uso_recompensa_lealtad: false,
+        monto_pagado: 350,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(
+      asisAutoVipRes.status,
+      201,
+      'Asistente must be able to bill auto-VIP patient at VIP catalog price'
+    );
+    const asisAutoVipData = (await asisAutoVipRes.json()) as { patient: { es_vip: number } };
+    assert.strictEqual(asisAutoVipData.patient.es_vip, 1);
+
+    // Historical patient from 2018: all-time report must include 2018-05 without 36 empty filler months
+    const oldHistPatRes = await fetch(`${baseUrl}/api/patients`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        apellidos: 'histórico',
+        nombres: 'paciente',
+        fecha_registro: '2018-05-05',
+      }),
+    });
+    assert.strictEqual(oldHistPatRes.status, 201);
+
+    const reportsAllRes = await fetch(`${baseUrl}/api/reports/overview?months=all`, {
+      headers: podHeaders,
+    });
+    assert.strictEqual(reportsAllRes.status, 200);
+    const reportsAll = (await reportsAllRes.json()) as {
+      monthly_new_patients: { month: string; count: number }[];
+    };
+    assert.ok(
+      reportsAll.monthly_new_patients.some((b) => b.month === '2018-05' && b.count >= 1),
+      'All-time reports must preserve historical registration months'
+    );
+    assert.ok(
+      reportsAll.monthly_new_patients.length <= 12,
+      'All-time reports must stay compact without dozens of empty filler months'
+    );
+
+    const reportsRes = await fetch(`${baseUrl}/api/reports/overview?months=6`, {
+      headers: podHeaders,
+    });
+    assert.strictEqual(reportsRes.status, 200);
+    const reports = (await reportsRes.json()) as {
+      kpis: { total_patients: number; active_patients: number; inactive_patients: number };
+      monthly_new_patients: { month: string; count: number }[];
+      top_treatments: { name: string; count: number }[];
+      inactive_patients: { id: number }[];
+    };
+    assert.strictEqual(reports.monthly_new_patients.length, 6);
+    assert.ok(reports.kpis.total_patients >= 2);
+    assert.ok(reports.top_treatments.length >= 1);
+    assert.ok(reports.inactive_patients.length >= 1);
+    console.log('[verify-p456] PASS: Remember-me login, Hoja de Recomendaciones PDF, Wi-Fi QR Bridge & Clinic Reports verified.');
+
     console.log('[verify-p456] ALL PHASES 4, 5 & 6 CHECKS PASSED SUCCESSFULLY.');
   } finally {
+    closeMobileBridgeServer();
     if (serverHandle) {
       await new Promise<void>((resolve) => serverHandle!.server.close(() => resolve()));
     }

@@ -84,6 +84,7 @@ export function SettingsModal({
   const [savingPref, setSavingPref] = useState(false);
 
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [downloadingDb, setDownloadingDb] = useState(false);
   const [downloadingFilename, setDownloadingFilename] = useState<string | null>(null);
   const [pendingRestore, setPendingRestore] = useState<{
     label: string;
@@ -230,6 +231,37 @@ export function SettingsModal({
       });
     } finally {
       setCreatingBackup(false);
+    }
+  }
+
+  async function handleDownloadRawDatabase() {
+    setDownloadingDb(true);
+    setFeedback(null);
+    try {
+      const blob = await apiClient.fetchRawDatabaseBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+        now.getDate()
+      ).padStart(2, '0')}`;
+      a.download = `podologia-${stamp}.db`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setFeedback({
+        type: 'success',
+        text: `Base de datos descargada correctamente como podologia-${stamp}.db.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo descargar la base de datos.',
+      });
+    } finally {
+      setDownloadingDb(false);
     }
   }
 
@@ -600,6 +632,18 @@ export function SettingsModal({
                 <span>Respaldo rápido en carpeta local</span>
               </button>
 
+              <button
+                type="button"
+                disabled={downloadingDb}
+                onClick={() => void handleDownloadRawDatabase()}
+                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition hover:bg-slate-100 disabled:opacity-60"
+              >
+                <Download className="h-4 w-4" />
+                <span>
+                  {downloadingDb ? 'Descargando .db...' : 'Descargar base de datos (.db)'}
+                </span>
+              </button>
+
               {isAdmin && (
                 <button
                   type="button"
@@ -620,10 +664,13 @@ export function SettingsModal({
                   Respaldo automático diario local
                 </p>
                 <p className="text-xs text-slate-500">
-                  Guarda automáticamente una copia al abrir el sistema cada día y conserva los
-                  últimos respaldos en <span className="font-mono">backups/</span>.
+                  Se ejecuta automáticamente <strong>todos los días</strong> y conserva los últimos
+                  respaldos en <span className="font-mono">backups/</span>.
                   {settings.last_auto_backup_date
-                    ? ` Último automático: ${settings.last_auto_backup_date}.`
+                    ? ` Último: ${settings.last_auto_backup_date}.`
+                    : ''}
+                  {settings.auto_backup_enabled && settings.next_auto_backup_date
+                    ? ` Próximo automático: ${settings.next_auto_backup_date} (mañana / diario).`
                     : ''}
                 </p>
               </div>

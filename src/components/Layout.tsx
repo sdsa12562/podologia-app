@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   Calendar,
   CreditCard,
   FileSignature,
@@ -23,6 +24,7 @@ export type ActiveNavSection =
   | 'inventory'
   | 'billing'
   | 'ocr'
+  | 'reports'
   | 'logs';
 
 interface LayoutProps {
@@ -47,6 +49,7 @@ const NAV_ITEMS: {
   { key: 'inventory', label: 'Inventario', icon: Package },
   { key: 'billing', label: 'Cobros', icon: CreditCard },
   { key: 'ocr', label: 'Escáner OCR', icon: ScanLine },
+  { key: 'reports', label: 'Reportes', icon: BarChart3 },
   { key: 'agenda', label: 'Agenda e inasistencias', icon: Calendar },
   { key: 'logs', label: 'Bitácora (Logs)', icon: ScrollText, adminOnly: true },
 ];
@@ -161,8 +164,8 @@ export function Layout({
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <div className="flex-1">{children}</div>
+      <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
+        <div className="min-w-0 flex-1">{children}</div>
         {customFooter && customFooter.trim() !== '' && (
           <footer className="border-t border-slate-200 bg-white/80 px-6 py-3 text-center text-xs font-medium text-slate-500">
             {customFooter}

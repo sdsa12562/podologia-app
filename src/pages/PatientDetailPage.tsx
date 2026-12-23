@@ -14,6 +14,7 @@ import {
   FileCheck2,
   FileText,
   Footprints,
+  MessageCircle,
   Phone,
   Plus,
   Receipt,
@@ -34,6 +35,7 @@ import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
+import { openWhatsAppChat } from '../utils/whatsapp';
 import { TicketPdfModal } from './BillingPage';
 import type {
   AppointmentPayload,
@@ -143,6 +145,7 @@ export function PatientDetailPage({
   const [podogramaReports, setPodogramaReports] = useState<PodogramaReport[]>([]);
   const [expandedPodogramaIds, setExpandedPodogramaIds] = useState<Set<number>>(new Set());
   const [downloadingPodogramaId, setDownloadingPodogramaId] = useState<number | null>(null);
+  const [downloadingVisitPdfId, setDownloadingVisitPdfId] = useState<number | null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
@@ -380,6 +383,48 @@ export function PatientDetailPage({
     }
   }
 
+  async function handleDownloadVisitSummaryPdf(visit: Visit, alsoOpenWhatsApp = false) {
+    if (!patient) return;
+    setDownloadingVisitPdfId(visit.id);
+    setError(null);
+    try {
+      const blob = await apiClient.fetchVisitSummaryPdfBlob(visit.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Recomendaciones-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      if (alsoOpenWhatsApp) {
+        const procLine =
+          visit.procedimientos.length > 0
+            ? `Procedimientos realizados: ${visit.procedimientos.join(', ')}. `
+            : '';
+        const recLine = visit.recomendaciones?.trim()
+          ? `Recomendaciones: ${visit.recomendaciones.trim()}. `
+          : '';
+        const refLine = visit.referencia_medica?.trim()
+          ? `Referencia médica: ${visit.referencia_medica.trim()}. `
+          : '';
+        const msg = `Hola ${patient.nombres}, te compartimos tu Hoja de Recomendaciones de tu consulta del ${formatDateEs(
+          visit.fecha
+        )} en Cuidando Tus Pies. ${procLine}${recLine}${refLine}Adjunto encontrarás el PDF completo.`;
+        openWhatsAppChat(patient.telefono, msg);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar la Hoja de Recomendaciones PDF.'
+      );
+    } finally {
+      setDownloadingVisitPdfId(null);
+    }
+  }
+
   function handleConsentCreated(doc: PatientDocument) {
     setDocuments((prev) => [doc, ...prev]);
     setConsentModalOpen(false);
@@ -441,7 +486,7 @@ export function PatientDetailPage({
       {/* Pinned High-Contrast Medical Safety Banner */}
       <MedicalAlertBanner patient={patient} onEditAlerts={() => setEditSection('alerts')} />
 
-      {/* Top Action Bar — Eliminar placed cleanly above Editar on the right */}
+      {/* Top Action Bar — Volver on left, Editar & Eliminar aligned side-by-side on top right at all window sizes */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
@@ -453,106 +498,106 @@ export function PatientDetailPage({
             <span>Volver a expedientes</span>
           </button>
 
-          {currentUser.role === 'podologa' && (
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setConfirmDelete(true)}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-red-200 bg-white px-4 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50"
+              onClick={() => setEditSection('personal')}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
             >
-              <Trash2 className="h-4 w-4" />
-              <span>Eliminar</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingVisit(null);
-                setVisitModalOpen(true);
-              }}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Nueva consulta</span>
+              <Edit3 className="h-4 w-4" />
+              <span>Editar</span>
             </button>
 
-            {onOpenMapaPodal && (
+            {currentUser.role === 'podologa' && (
               <button
                 type="button"
-                onClick={() =>
-                  onOpenMapaPodal({
-                    id: patient.id,
-                    apellidos: patient.apellidos,
-                    nombres: patient.nombres,
-                    telefono: patient.telefono,
-                  })
-                }
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-4 py-2 text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-red-200 bg-white px-4 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50"
               >
-                <Footprints className="h-4 w-4" />
-                <span>Mapa Podal</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setScheduleModalOpen(true)}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
-            >
-              <CalendarPlus className="h-4 w-4" />
-              <span>Agendar cita</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenConsent) {
-                  onOpenConsent({
-                    id: patient.id,
-                    apellidos: patient.apellidos,
-                    nombres: patient.nombres,
-                    telefono: patient.telefono,
-                  });
-                } else {
-                  setConsentModalOpen(true);
-                }
-              }}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
-            >
-              <FileCheck2 className="h-4 w-4" />
-              <span>Carta de consentimiento</span>
-            </button>
-
-            {onOpenBilling && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenBilling({
-                    id: patient.id,
-                    apellidos: patient.apellidos,
-                    nombres: patient.nombres,
-                    telefono: patient.telefono,
-                  })
-                }
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-950 transition hover:bg-amber-100"
-              >
-                <CreditCard className="h-4 w-4" />
-                <span>Cobrar</span>
+                <Trash2 className="h-4 w-4" />
+                <span>Eliminar</span>
               </button>
             )}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setEditingVisit(null);
+              setVisitModalOpen(true);
+            }}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Nueva consulta</span>
+          </button>
+
+          {onOpenMapaPodal && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenMapaPodal({
+                  id: patient.id,
+                  apellidos: patient.apellidos,
+                  nombres: patient.nombres,
+                  telefono: patient.telefono,
+                })
+              }
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-cyan-300 bg-cyan-50 px-4 py-2 text-sm font-bold text-cyan-900 transition hover:bg-cyan-100"
+            >
+              <Footprints className="h-4 w-4" />
+              <span>Mapa Podal</span>
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => setEditSection('personal')}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
+            onClick={() => setScheduleModalOpen(true)}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
           >
-            <Edit3 className="h-4 w-4" />
-            <span>Editar</span>
+            <CalendarPlus className="h-4 w-4" />
+            <span>Agendar cita</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenConsent) {
+                onOpenConsent({
+                  id: patient.id,
+                  apellidos: patient.apellidos,
+                  nombres: patient.nombres,
+                  telefono: patient.telefono,
+                });
+              } else {
+                setConsentModalOpen(true);
+              }
+            }}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 transition hover:bg-teal-100"
+          >
+            <FileCheck2 className="h-4 w-4" />
+            <span>Carta de consentimiento</span>
+          </button>
+
+          {onOpenBilling && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenBilling({
+                  id: patient.id,
+                  apellidos: patient.apellidos,
+                  nombres: patient.nombres,
+                  telefono: patient.telefono,
+                })
+              }
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-950 transition hover:bg-amber-100"
+            >
+              <CreditCard className="h-4 w-4" />
+              <span>Cobrar</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -869,7 +914,35 @@ export function PatientDetailPage({
                       </div>
                     </button>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={downloadingVisitPdfId === visit.id}
+                        onClick={() => void handleDownloadVisitSummaryPdf(visit, false)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                        title="Descargar Hoja de Recomendaciones / Referencia en PDF"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>
+                          {downloadingVisitPdfId === visit.id
+                            ? 'Generando...'
+                            : visit.referencia_medica
+                              ? 'Hoja y Referencia PDF'
+                              : 'Recomendaciones PDF'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={downloadingVisitPdfId === visit.id}
+                        onClick={() => void handleDownloadVisitSummaryPdf(visit, true)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3 text-xs font-extrabold text-white shadow-sm hover:brightness-95 disabled:opacity-60"
+                        title="Descarga el PDF de recomendaciones y abre WhatsApp con el mensaje listo"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>WhatsApp</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {
@@ -1429,6 +1502,31 @@ export function PatientDetailPage({
           <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                <AlertCircle className="h-5 w-5 text-emerald-700" />
+                <span>Antecedentes médicos y familiares</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditSection('alerts')}
+                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+              >
+                Editar
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <InfoField label="Alergias a medicamentos o materiales" value={patient.alergias_medicamentos} />
+              <InfoField label="Cirugías / Operaciones previas" value={patient.operaciones} />
+              <InfoField label="Fracturas previas" value={patient.fracturas} />
+              <InfoField label="Otros padecimientos relevantes" value={patient.otros_padecimientos} />
+              <InfoField label="Antecedentes familiares" value={patient.antecedentes_familiares} />
+              <InfoField label="Nota destacada de alerta clínica" value={patient.alerta_clinica_nota} />
+            </div>
+          </section>
+
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
                 <Users className="h-5 w-5 text-emerald-700" />
                 <span>Familiar o persona responsable</span>
               </h3>
@@ -1478,7 +1576,11 @@ export function PatientDetailPage({
 
       {/* Ticket PDF Preview Modal from Expediente */}
       {viewingTicket && (
-        <TicketPdfModal ticket={viewingTicket} onClose={() => setViewingTicket(null)} />
+        <TicketPdfModal
+          ticket={viewingTicket}
+          patientPhone={patient.telefono}
+          onClose={() => setViewingTicket(null)}
+        />
       )}
 
       {/* Quick Schedule Appointment Modal */}

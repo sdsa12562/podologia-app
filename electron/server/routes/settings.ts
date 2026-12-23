@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
@@ -10,7 +11,7 @@ import {
   listLocalBackups,
   restoreFromBackupZip,
 } from '../backup';
-import { getSetting, setSetting } from '../db';
+import { getDb, getSetting, setSetting } from '../db';
 
 const router = Router();
 router.use(requireAuth);
@@ -18,7 +19,19 @@ router.use(requireAuth);
 const VALID_THEMES = new Set(['light', 'dark']);
 const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
 
+function getLocalDateIso(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
 function readAllSettings() {
+  const autoEnabled = getSetting('auto_backup_enabled', '1') === '1';
+  const lastAutoDate = getSetting('last_auto_backup_date', '');
+  const todayIso = getLocalDateIso(0);
+  const tomorrowIso = getLocalDateIso(1);
   return {
     theme: getSetting('theme', 'light') as 'light' | 'dark',
     font_size: getSetting('font_size', 'normal') as 'small' | 'normal' | 'large' | 'xlarge',
@@ -26,9 +39,10 @@ function readAllSettings() {
       'custom_footer',
       'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
     ),
-    auto_backup_enabled: getSetting('auto_backup_enabled', '1') === '1',
+    auto_backup_enabled: autoEnabled,
     auto_backup_retention: Math.max(1, Number(getSetting('auto_backup_retention', '7')) || 7),
-    last_auto_backup_date: getSetting('last_auto_backup_date', ''),
+    last_auto_backup_date: lastAutoDate,
+    next_auto_backup_date: autoEnabled ? (lastAutoDate === todayIso ? tomorrowIso : todayIso) : '',
   };
 }
 
@@ -141,6 +155,35 @@ router.post('/backup', async (req, res, next) => {
       backups: listLocalBackups(),
     });
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/settings/database/download
+ * Streams a clean, consistent online SQLite snapshot of podologia.db directly for manual download.
+ */
+router.get('/database/download', async (_req, res, next) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-dbdl-'));
+  const todayStamp = getLocalDateIso(0).replace(/-/g, '');
+  const filename = `podologia-${todayStamp}.db`;
+  const tmpFile = path.join(tmpDir, filename);
+
+  try {
+    const db = getDb();
+    await db.backup(tmpFile);
+    res.setHeader('Content-Type', 'application/x-sqlite3');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    const stream = fs.createReadStream(tmpFile);
+    stream.on('close', () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    stream.on('error', () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    stream.pipe(res);
+  } catch (err) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     next(err);
   }
 });

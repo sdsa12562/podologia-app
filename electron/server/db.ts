@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS patients (
   operaciones TEXT,
   fracturas TEXT,
   otros_padecimientos TEXT,
+  antecedentes_familiares TEXT,
   fuera_de_competencia INTEGER DEFAULT 0,
   alerta_clinica_nota TEXT,
   es_recurrente INTEGER DEFAULT 0,
@@ -204,6 +205,7 @@ CREATE TABLE IF NOT EXISTS services_catalog (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL,
   precio_base REAL NOT NULL,
+  precio_vip REAL,
   activo INTEGER DEFAULT 1
 );
 
@@ -392,6 +394,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!colNames.has('leucemia_detalle')) {
     db.exec('ALTER TABLE patients ADD COLUMN leucemia_detalle TEXT');
+  }
+  if (!colNames.has('antecedentes_familiares')) {
+    db.exec('ALTER TABLE patients ADD COLUMN antecedentes_familiares TEXT');
+  }
+
+  const svcCols = db.prepare('PRAGMA table_info(services_catalog)').all() as { name: string }[];
+  const svcColNames = new Set(svcCols.map((c) => c.name));
+  if (!svcColNames.has('precio_vip')) {
+    db.exec('ALTER TABLE services_catalog ADD COLUMN precio_vip REAL');
   }
 
   // Ensure the titular podologa account displays Dinorah Salas Blancarte

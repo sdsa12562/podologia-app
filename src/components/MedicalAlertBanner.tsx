@@ -8,6 +8,7 @@ import {
   Pill,
   Scissors,
   ShieldAlert,
+  Users,
 } from 'lucide-react';
 import type { Patient } from '../types';
 
@@ -24,17 +25,27 @@ function formatMxn(amount: number): string {
   }).format(amount);
 }
 
+export function hasRealAlertText(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const cleaned = value.trim().toLowerCase().replace(/[.\s]+$/g, '');
+  if (!cleaned) return false;
+  return !['ninguna', 'ninguno', 'ningun', 'ningún', 'no', 'n/a', 'na', 'sin', 'nada', '-'].includes(
+    cleaned
+  );
+}
+
 export function hasMedicalAlerts(patient: Patient): boolean {
   return Boolean(
     patient.fuera_de_competencia === 1 ||
       patient.tiene_diabetes === 1 ||
       patient.tiene_hipertension === 1 ||
       patient.tiene_leucemia === 1 ||
-      patient.alergias_medicamentos?.trim() ||
-      patient.operaciones?.trim() ||
-      patient.fracturas?.trim() ||
-      patient.otros_padecimientos?.trim() ||
-      patient.alerta_clinica_nota?.trim() ||
+      hasRealAlertText(patient.alergias_medicamentos) ||
+      hasRealAlertText(patient.operaciones) ||
+      hasRealAlertText(patient.fracturas) ||
+      hasRealAlertText(patient.otros_padecimientos) ||
+      hasRealAlertText(patient.antecedentes_familiares) ||
+      hasRealAlertText(patient.alerta_clinica_nota) ||
       patient.saldo_pendiente > 0
   );
 }
@@ -53,11 +64,20 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
     );
   const hasHypertension = patient.tiene_hipertension === 1;
   const hasLeukemia = patient.tiene_leucemia === 1;
-  const allergies = patient.alergias_medicamentos?.trim() || '';
-  const surgeries = patient.operaciones?.trim() || '';
-  const fractures = patient.fracturas?.trim() || '';
-  const otherConditions = patient.otros_padecimientos?.trim() || '';
-  const clinicalNote = patient.alerta_clinica_nota?.trim() || '';
+  const allergies = hasRealAlertText(patient.alergias_medicamentos)
+    ? patient.alergias_medicamentos!.trim()
+    : '';
+  const surgeries = hasRealAlertText(patient.operaciones) ? patient.operaciones!.trim() : '';
+  const fractures = hasRealAlertText(patient.fracturas) ? patient.fracturas!.trim() : '';
+  const otherConditions = hasRealAlertText(patient.otros_padecimientos)
+    ? patient.otros_padecimientos!.trim()
+    : '';
+  const familyHistory = hasRealAlertText(patient.antecedentes_familiares)
+    ? patient.antecedentes_familiares!.trim()
+    : '';
+  const clinicalNote = hasRealAlertText(patient.alerta_clinica_nota)
+    ? patient.alerta_clinica_nota!.trim()
+    : '';
   const balance = Number(patient.saldo_pendiente || 0);
 
   const anyAlert = hasMedicalAlerts(patient);
@@ -196,7 +216,7 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
           {surgeries && (
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3 py-1.5 text-sm font-semibold text-amber-950">
               <Scissors className="h-4 w-4 shrink-0 text-amber-800" />
-              Operaciones: {surgeries}
+              Cirugías: {surgeries}
             </span>
           )}
 
@@ -209,7 +229,14 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
 
           {otherConditions && (
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900">
-              Otros padecimientos: {otherConditions}
+              Otros: {otherConditions}
+            </span>
+          )}
+
+          {familyHistory && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-950">
+              <Users className="h-4 w-4 shrink-0 text-indigo-700" />
+              Antecedentes familiares: {familyHistory}
             </span>
           )}
         </div>

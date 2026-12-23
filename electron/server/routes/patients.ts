@@ -82,6 +82,15 @@ function enrichPatientStatus(
   };
 }
 
+function hasRealAlertValue(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const cleaned = value.trim().toLowerCase().replace(/[.\s]+$/g, '');
+  if (!cleaned) return false;
+  return !['ninguna', 'ninguno', 'ningun', 'ningún', 'no', 'n/a', 'na', 'sin', 'nada', '-'].includes(
+    cleaned
+  );
+}
+
 function toNullableText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -140,6 +149,7 @@ interface ParsedPatientInput {
   operaciones: string | null;
   fracturas: string | null;
   otros_padecimientos: string | null;
+  antecedentes_familiares: string | null;
   fuera_de_competencia: number;
   alerta_clinica_nota: string | null;
   es_recurrente: number;
@@ -237,6 +247,7 @@ function parseAndValidatePatient(
       operaciones: toNullableText(body.operaciones),
       fracturas: toNullableText(body.fracturas),
       otros_padecimientos: toNullableText(body.otros_padecimientos),
+      antecedentes_familiares: toNullableText(body.antecedentes_familiares),
       fuera_de_competencia: toBooleanInt(body.fuera_de_competencia),
       alerta_clinica_nota: toNullableText(body.alerta_clinica_nota),
       es_recurrente: toBooleanInt(body.es_recurrente),
@@ -323,7 +334,7 @@ router.get('/', (req, res) => {
       case 'diabetes':
         return p.tiene_diabetes === 1;
       case 'allergies':
-        return Boolean(p.alergias_medicamentos && p.alergias_medicamentos.trim());
+        return hasRealAlertValue(p.alergias_medicamentos);
       case 'recurrent':
         return p.es_recurrente === 1;
       case 'vip':
@@ -357,7 +368,7 @@ router.get('/', (req, res) => {
     active: enrichedAll.filter((p) => p.estado_expediente === 'activo').length,
     inactive: enrichedAll.filter((p) => p.estado_expediente === 'inactivo').length,
     diabetes: enrichedAll.filter((p) => p.tiene_diabetes === 1).length,
-    allergies: enrichedAll.filter((p) => Boolean(p.alergias_medicamentos?.trim())).length,
+    allergies: enrichedAll.filter((p) => hasRealAlertValue(p.alergias_medicamentos)).length,
     recurrent: enrichedAll.filter((p) => p.es_recurrente === 1).length,
     vip: enrichedAll.filter((p) => p.es_vip === 1).length,
     debt: enrichedAll.filter((p) => p.saldo_pendiente > 0).length,
@@ -429,7 +440,7 @@ router.post('/', (req, res) => {
         responsable_nombre, responsable_telefono, responsable_parentesco,
         tiene_diabetes, diabetes_detalle, tiene_hipertension, hipertension_detalle,
         tiene_leucemia, leucemia_detalle,
-        alergias_medicamentos, operaciones, fracturas, otros_padecimientos,
+        alergias_medicamentos, operaciones, fracturas, otros_padecimientos, antecedentes_familiares,
         fuera_de_competencia, alerta_clinica_nota,
         es_recurrente, frecuencia_dias, es_vip, precio_congelado_vip,
         saldo_pendiente
@@ -440,7 +451,7 @@ router.post('/', (req, res) => {
         @responsable_nombre, @responsable_telefono, @responsable_parentesco,
         @tiene_diabetes, @diabetes_detalle, @tiene_hipertension, @hipertension_detalle,
         @tiene_leucemia, @leucemia_detalle,
-        @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos,
+        @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos, @antecedentes_familiares,
         @fuera_de_competencia, @alerta_clinica_nota,
         @es_recurrente, @frecuencia_dias, @es_vip, @precio_congelado_vip,
         @saldo_pendiente
@@ -532,6 +543,7 @@ router.put('/:id', (req, res) => {
       operaciones = @operaciones,
       fracturas = @fracturas,
       otros_padecimientos = @otros_padecimientos,
+      antecedentes_familiares = @antecedentes_familiares,
       fuera_de_competencia = @fuera_de_competencia,
       alerta_clinica_nota = @alerta_clinica_nota,
       es_recurrente = @es_recurrente,

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { hasRealAlertText } from '../components/MedicalAlertBanner';
 import { PatientForm } from '../components/PatientForm';
 import type {
   Patient,
@@ -307,7 +308,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient }: PatientsPagePro
           {patients.map((patient) => {
             const hasDiabetes = patient.tiene_diabetes === 1;
             const hasHypertension = patient.tiene_hipertension === 1;
-            const hasAllergies = Boolean(patient.alergias_medicamentos?.trim());
+            const hasAllergies = hasRealAlertText(patient.alergias_medicamentos);
             const isOutOfScope = patient.fuera_de_competencia === 1;
             const hasDebt = patient.saldo_pendiente > 0;
             const isVip = patient.es_vip === 1;

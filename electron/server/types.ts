@@ -45,6 +45,7 @@ export interface PatientRecord {
   operaciones: string | null;
   fracturas: string | null;
   otros_padecimientos: string | null;
+  antecedentes_familiares: string | null;
   fuera_de_competencia: number;
   alerta_clinica_nota: string | null;
   es_recurrente: number;
@@ -238,6 +239,7 @@ export interface ServiceCatalogRecord {
   id: number;
   nombre: string;
   precio_base: number;
+  precio_vip: number | null;
   activo: number;
 }
 

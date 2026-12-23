@@ -4,6 +4,7 @@ import path from 'path';
 import { startEmbeddedServer, type StartedServer } from './server/app';
 import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, initDb } from './server/db';
+import { closeMobileBridgeServer } from './server/routes/mobileBridge';
 
 let mainWindow: BrowserWindow | null = null;
 let embeddedServer: StartedServer | null = null;
@@ -142,7 +143,17 @@ public class WinKeyHelper {
         ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
         { windowsHide: true, stdio: 'ignore' }
       );
-      child.unref();
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => resolve(), 3000);
+        child.once('close', () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        child.once('error', () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
       return { ok: true };
     } catch {
       return { ok: false, reason: 'spawn_failed' };
@@ -179,6 +190,7 @@ function shutdownResources(): void {
     embeddedServer = null;
   }
 
+  closeMobileBridgeServer();
   closeDb();
 }
 

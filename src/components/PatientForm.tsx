@@ -61,6 +61,7 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
     operaciones: patient?.operaciones ?? '',
     fracturas: patient?.fracturas ?? '',
     otros_padecimientos: patient?.otros_padecimientos ?? '',
+    antecedentes_familiares: patient?.antecedentes_familiares ?? '',
     fuera_de_competencia: patient?.fuera_de_competencia === 1,
     alerta_clinica_nota: patient?.alerta_clinica_nota ?? '',
     es_recurrente: patient?.es_recurrente === 1,
@@ -159,9 +160,10 @@ function getMissingAlertFields(form: PatientPayload): string[] {
     missing.push('Detalle de hipertensión');
   if (form.tiene_leucemia && !form.leucemia_detalle.trim()) missing.push('Detalle de leucemia');
   if (!form.alergias_medicamentos.trim()) missing.push('Alergias a medicamentos o materiales');
-  if (!form.operaciones.trim()) missing.push('Operaciones previas');
+  if (!form.operaciones.trim()) missing.push('Cirugías / Operaciones previas');
   if (!form.fracturas.trim()) missing.push('Fracturas previas');
   if (!form.otros_padecimientos.trim()) missing.push('Otros padecimientos relevantes');
+  if (!form.antecedentes_familiares.trim()) missing.push('Antecedentes familiares');
   // Nota destacada de alerta clínica (featured note) is intentionally optional
   return missing;
 }
@@ -816,7 +818,7 @@ export function PatientForm({
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label className="text-sm font-semibold text-slate-700">
-                      Operaciones previas {!isEditing && '*'}
+                      Cirugías / Operaciones previas {!isEditing && '*'}
                     </label>
                     <button
                       type="button"
@@ -882,6 +884,30 @@ export function PatientForm({
                     updateField('otros_padecimientos', sanitizeClinicalText(e.target.value))
                   }
                   placeholder="Ej. Insuficiencia venosa, artritis (o toca Ninguno)"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-sm font-semibold text-slate-700">
+                    Antecedentes familiares {!isEditing && '*'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updateField('antecedentes_familiares', 'Ninguno')}
+                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    Ninguno
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={form.antecedentes_familiares}
+                  onChange={(e) =>
+                    updateField('antecedentes_familiares', sanitizeClinicalText(e.target.value))
+                  }
+                  placeholder="Ej. Madre con diabetes tipo 2, padre con hipertensión (o toca Ninguno)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
               </div>

@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Loader2,
+  QrCode,
   Save,
   ScanLine,
   Search,
@@ -13,10 +14,12 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserPlus,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { PdfViewerModal } from '../components/ConsentModal';
+import { MobileQrUploadModal } from '../components/MobileQrUploadModal';
 import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type {
   DocumentSearchResult,
@@ -114,6 +117,15 @@ export function OcrScannerPage({
   const [savingDoc, setSavingDoc] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Fast just-in-time patient creation for paper folders (~700 folders workflow)
+  const [showQuickPatient, setShowQuickPatient] = useState(false);
+  const [quickApellidos, setQuickApellidos] = useState('');
+  const [quickNombres, setQuickNombres] = useState('');
+  const [quickTelefono, setQuickTelefono] = useState('');
+  const [creatingQuickPatient, setCreatingQuickPatient] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+
   // Global FTS5 Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchType, setSearchType] = useState<DocumentType | 'all'>('all');
@@ -150,6 +162,80 @@ export function OcrScannerPage({
       window.clearTimeout(timer);
     };
   }, [patientQuery, selectedPatient]);
+
+  async function handleQuickCreatePatient() {
+    setError(null);
+    if (!quickApellidos.trim() || !quickNombres.trim()) {
+      setError('Escribe al menos apellidos y nombre(s) para crear el expediente rápido.');
+      return;
+    }
+    setCreatingQuickPatient(true);
+    try {
+      const created = await apiClient.createPatient({
+        apellidos: quickApellidos.replace(/[^a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]/g, '').trim(),
+        nombres: quickNombres.replace(/[^a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]/g, '').trim(),
+        fecha_registro: getLocalTodayIso(),
+        telefono: quickTelefono.replace(/[^0-9\s\-()+]/g, '').trim(),
+        domicilio: '',
+        estado_civil: '',
+        religion: '',
+        sexo: '',
+        edad: '',
+        ocupacion: '',
+        peso_kg: '',
+        estatura_cm: '',
+        numero_calzado: '',
+        responsable_nombre: '',
+        responsable_telefono: '',
+        responsable_parentesco: '',
+        tiene_diabetes: false,
+        diabetes_detalle: '',
+        tiene_hipertension: false,
+        hipertension_detalle: '',
+        tiene_leucemia: false,
+        leucemia_detalle: '',
+        alergias_medicamentos: '',
+        operaciones: '',
+        fracturas: '',
+        otros_padecimientos: '',
+        antecedentes_familiares: '',
+        fuera_de_competencia: false,
+        alerta_clinica_nota: '',
+        es_recurrente: false,
+        frecuencia_dias: '30',
+        es_vip: false,
+        precio_congelado_vip: '',
+        saldo_pendiente: '0',
+      });
+      setSelectedPatient({
+        id: created.id,
+        apellidos: created.apellidos,
+        nombres: created.nombres,
+        telefono: created.telefono,
+      });
+      setQuickApellidos('');
+      setQuickNombres('');
+      setQuickTelefono('');
+      setShowQuickPatient(false);
+      setNotice(
+        `Expediente rápido #${created.id} creado para ${created.apellidos}, ${created.nombres}. Ahora sube o escanea su carpeta.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo crear el expediente rápido.');
+    } finally {
+      setCreatingQuickPatient(false);
+    }
+  }
+
+  async function loadPickedFile(file: File) {
+    setError(null);
+    setNotice(null);
+    const dataUrl = await readFileAsDataUrl(file);
+    setSelectedFile({ name: file.name, mime: file.type || 'image/jpeg', dataUrl });
+    if (!titulo.trim()) {
+      setTitulo(file.name.replace(/\.[^.]+$/, ''));
+    }
+  }
 
   const runSearch = useCallback(async () => {
     setSearchingDocs(true);
@@ -378,11 +464,23 @@ export function OcrScannerPage({
         <form onSubmit={(e) => void handleSaveDocument(e)} className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left: Patient + File Picker + Preview */}
           <div className="space-y-5 lg:col-span-6">
-            {/* Patient Picker */}
+            {/* Patient Picker + Fast Quick-Create for paper folder migration */}
             <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-              <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-500">
-                1. Expediente del paciente
-              </label>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  1. Expediente del paciente
+                </label>
+                {!selectedPatient && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickPatient((prev) => !prev)}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>{showQuickPatient ? 'Cancelar alta rápida' : '+ Paciente rápido'}</span>
+                  </button>
+                )}
+              </div>
 
               {selectedPatient ? (
                 <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3">
@@ -405,6 +503,46 @@ export function OcrScannerPage({
                   >
                     Cambiar
                   </button>
+                </div>
+              ) : showQuickPatient ? (
+                <div className="space-y-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                  <p className="text-xs font-bold text-emerald-900">
+                    Alta rápida de expediente antiguo (completa el resto cuando regrese el paciente)
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={quickApellidos}
+                      onChange={(e) => setQuickApellidos(e.target.value)}
+                      placeholder="Apellidos *"
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={quickNombres}
+                      onChange={(e) => setQuickNombres(e.target.value)}
+                      placeholder="Nombre(s) *"
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="tel"
+                      value={quickTelefono}
+                      onChange={(e) => setQuickTelefono(e.target.value)}
+                      placeholder="Teléfono / WhatsApp (opcional)"
+                      className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={creatingQuickPatient}
+                      onClick={() => void handleQuickCreatePatient()}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      <span>{creatingQuickPatient ? 'Creando...' : 'Crear y seleccionar'}</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -446,9 +584,24 @@ export function OcrScannerPage({
               )}
             </section>
 
-            {/* File Upload & Preview */}
-            <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between gap-2">
+            {/* File Upload, Drag-and-Drop & QR Phone Upload */}
+            <section
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) void loadPickedFile(dropped);
+              }}
+              className={`space-y-4 rounded-3xl border-2 bg-white p-5 shadow-sm transition ${
+                dragOver ? 'border-emerald-500 bg-emerald-50/40' : 'border-slate-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   2. Imagen escaneada o PDF
                 </span>
@@ -459,14 +612,25 @@ export function OcrScannerPage({
                   onChange={(e) => void handleFileChange(e)}
                   className="hidden"
                 />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800"
-                >
-                  <Upload className="h-4 w-4" />
-                  <span>{selectedFile ? 'Cambiar archivo' : 'Seleccionar archivo'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQrModalOpen(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                    title="Escanea un código QR desde tu celular en el mismo Wi-Fi para enviar la foto directo aquí"
+                  >
+                    <QrCode className="h-4 w-4" />
+                    <span>Foto desde el celular</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800"
+                  >
+                    <Upload className="h-4 w-4" />
+                    <span>{selectedFile ? 'Cambiar archivo' : 'Seleccionar archivo'}</span>
+                  </button>
+                </div>
               </div>
 
               {selectedFile ? (
@@ -758,6 +922,33 @@ export function OcrScannerPage({
       {viewingDoc && (
         <PdfViewerModal documentRecord={viewingDoc} onClose={() => setViewingDoc(null)} />
       )}
+
+      {/* Local Wi-Fi QR Phone Upload Bridge for OCR */}
+      <MobileQrUploadModal
+        open={qrModalOpen}
+        target="ocr"
+        patientName={
+          selectedPatient
+            ? `${selectedPatient.apellidos}, ${selectedPatient.nombres}`
+            : 'Escáner OCR'
+        }
+        onOcrFileReceived={(received) => {
+          setSelectedFile({
+            name: received.name,
+            mime: received.mime,
+            dataUrl: received.dataUrl,
+          });
+          if (!titulo.trim()) {
+            setTitulo(
+              selectedPatient
+                ? `Expediente antiguo - ${selectedPatient.apellidos}`
+                : received.name.replace(/\.[^.]+$/, '')
+            );
+          }
+          setNotice('Foto recibida desde el celular. Ahora puedes ejecutar el OCR o guardar.');
+        }}
+        onClose={() => setQrModalOpen(false)}
+      />
     </div>
   );
 }

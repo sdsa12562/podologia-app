@@ -5,7 +5,9 @@ import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
+import { generateVisitSummaryPdfBuffer } from '../pdf/visitSummaryPdf';
 import type {
+  PatientRecord,
   PhotoComparisonRecord,
   PhotoMoment,
   PodogramaData,
@@ -845,6 +847,62 @@ router.delete('/visits/comparisons/:id', (req, res) => {
   db.prepare('DELETE FROM photo_comparisons WHERE id = ?').run(id);
   safeUnlinkUpload(comp.file_path);
   res.json({ ok: true });
+});
+
+/**
+ * GET /api/visits/:visitId/summary-pdf
+ * Generates a patient-friendly Hoja de Recomendaciones / Referencia Médica PDF.
+ */
+router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
+  try {
+    const visitId = Number(req.params.visitId);
+    if (!Number.isInteger(visitId) || visitId <= 0) {
+      res.status(400).json({ error: 'Identificador de consulta inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const visitRow = db
+      .prepare(
+        `SELECT v.*, u.nombre_completo AS created_by_name
+         FROM visits v
+         LEFT JOIN users u ON u.id = v.created_by
+         WHERE v.id = ?`
+      )
+      .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+
+    if (!visitRow) {
+      res.status(404).json({ error: 'No se encontró la consulta clínica.' });
+      return;
+    }
+
+    const patient = db
+      .prepare('SELECT * FROM patients WHERE id = ?')
+      .get(visitRow.patient_id) as PatientRecord | undefined;
+    if (!patient) {
+      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+      return;
+    }
+
+    const hydrated = getVisitById(visitId);
+    const pdfBuf = await generateVisitSummaryPdfBuffer({
+      patient,
+      visit: visitRow,
+      procedimientos: hydrated?.procedimientos ?? [],
+      podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
+      profesionalNombre:
+        visitRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="Recomendaciones-${visitRow.fecha}-Exp${patient.id}.pdf"`
+    );
+    res.send(pdfBuf);
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

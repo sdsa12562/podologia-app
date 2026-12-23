@@ -24,6 +24,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [profiles, setProfiles] = useState<User[]>(FALLBACK_PROFILES);
   const [selectedUsername, setSelectedUsername] = useState<string>('podologa');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showInitialHint, setShowInitialHint] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -58,7 +59,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
 
     setLoading(true);
     try {
-      const { user } = await apiClient.login(selectedUsername, password);
+      const { user } = await apiClient.login(selectedUsername, password, rememberMe);
       onLoginSuccess(user);
     } catch (err) {
       setError(
@@ -164,6 +165,24 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
               </button>
             </div>
           </div>
+
+          {/* Stay Signed In Option (unchecked by default so app opens on Login) */}
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 transition hover:bg-slate-100">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="h-5 w-5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+            />
+            <div className="min-w-0">
+              <span className="block text-sm font-bold text-slate-800">
+                Mantener sesión iniciada
+              </span>
+              <span className="block text-[11px] text-slate-500">
+                Si no se marca, la aplicación pedirá iniciar sesión cada vez que se abra.
+              </span>
+            </div>
+          </label>
 
           {error && (
             <div

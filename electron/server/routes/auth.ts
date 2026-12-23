@@ -60,7 +60,8 @@ router.post('/login', (req, res) => {
     activo: user.activo,
   };
 
-  const token = issueSessionToken(publicUser);
+  const rememberMe = Boolean(req.body?.rememberMe);
+  const token = issueSessionToken(publicUser, rememberMe);
   logActivity({
     user: publicUser,
     module: 'auth',

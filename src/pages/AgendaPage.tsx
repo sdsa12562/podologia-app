@@ -11,6 +11,7 @@ import {
   Clock,
   Edit3,
   FolderOpen,
+  MessageCircle,
   Phone,
   RefreshCw,
   Search,
@@ -22,6 +23,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
+import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   AbsencesReportResponse,
   Appointment,
@@ -720,6 +722,26 @@ export function AgendaPage({
                               {appt.patient_id && (
                                 <button
                                   type="button"
+                                  onClick={() => {
+                                    const nombre = appt.patient_nombres || 'paciente';
+                                    const msg = `Hola ${nombre}, te recordamos tu cita en Cuidando Tus Pies (Podología Clínica) el día ${formatShortDateEs(
+                                      appt.fecha_hora
+                                    )} a las ${formatTime(
+                                      appt.fecha_hora
+                                    )}. Por favor confírmanos tu asistencia. ¡Te esperamos!`;
+                                    openWhatsAppChat(appt.patient_telefono, msg);
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[#25D366] px-3 text-xs font-extrabold text-white shadow-sm hover:brightness-95"
+                                  title="Enviar recordatorio de cita por WhatsApp"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  <span>WhatsApp</span>
+                                </button>
+                              )}
+
+                              {appt.patient_id && (
+                                <button
+                                  type="button"
                                   onClick={() => onOpenPatient(appt.patient_id!)}
                                   className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                                   title="Abrir expediente"
@@ -1037,6 +1059,19 @@ export function AgendaPage({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = `Hola ${item.nombres}, te saludamos de Cuidando Tus Pies. Ya está próximo tu control podológico recurrente (cada ${item.frecuencia_dias} días). ¿Te gustaría que te agendemos tu cita?`;
+                          openWhatsAppChat(item.telefono, msg);
+                        }}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3.5 text-xs font-extrabold text-white shadow-sm hover:brightness-95"
+                        title="Enviar recordatorio de seguimiento por WhatsApp"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>Recordar WhatsApp</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() =>

@@ -27,7 +27,7 @@ const FINDING_STYLE: Record<PodogramaFindingType, { label: string; color: string
   hiperqueratosis: { label: 'Callo / Hiperqueratosis', color: '#d97706' },
   heloma: { label: 'Heloma', color: '#f59e0b' },
   xerosis: { label: 'Xerosis', color: '#0891b2' },
-  creatoderma: { label: 'Creatoderma', color: '#92400e' },
+  creatoderma: { label: 'Kreatoderma', color: '#92400e' },
   pie_de_atleta: { label: 'Pie de Atleta', color: '#16a34a' },
   ampolla: { label: 'Ampolla', color: '#0284c7' },
   ulcera: { label: 'Úlcera / Herida', color: '#be123c' },

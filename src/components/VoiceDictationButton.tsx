@@ -38,19 +38,40 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+/**
+ * Forces React's controlled input/textarea state to stay in sync with whatever text
+ * Windows Voice Typing (TSF/UIA) wrote into the DOM element, without duplicating text.
+ */
+function syncFieldValueToReact(field: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto =
+    field instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (descriptor?.set) {
+    descriptor.set.call(field, value);
+  } else {
+    field.value = value;
+  }
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
 }
 
 /**
  * Compact icon-only microphone dictation button.
- * In the desktop Electron Windows app, focuses the associated text input/textarea
- * and triggers Windows' built-in Spanish Voice Typing natively via IPC so dictation
- * works 100% reliably without external cloud API keys. Falls back to Web Speech API in browsers.
+ * - Uses onMouseDown preventDefault so clicking Start/Stop NEVER steals focus from the
+ *   active input/textarea (which would otherwise cancel Windows Voice Typing's utterance).
+ * - Syncs the final DOM value back into React state on stop so dictated text is always saved.
  */
 export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps) {
   const [listening, setListening] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const activeFieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const latestDictatedValueRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
@@ -68,30 +89,48 @@ export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps
     };
   }, []);
 
-  function focusAssociatedField(): boolean {
+  // Track real-time DOM updates while native dictation is active so we never lose spoken text
+  useEffect(() => {
+    if (!listening || !activeFieldRef.current) return;
+    const field = activeFieldRef.current;
+
+    const handleDomUpdate = () => {
+      latestDictatedValueRef.current = field.value;
+    };
+
+    field.addEventListener('input', handleDomUpdate);
+    field.addEventListener('compositionend', handleDomUpdate);
+    return () => {
+      field.removeEventListener('input', handleDomUpdate);
+      field.removeEventListener('compositionend', handleDomUpdate);
+    };
+  }, [listening]);
+
+  function findAssociatedField(): HTMLInputElement | HTMLTextAreaElement | null {
     const btn = btnRef.current;
-    if (!btn) return false;
-    // Walk up 2 levels to locate the sibling input or textarea inside the same field wrapper
+    if (!btn) return null;
     const container = btn.parentElement?.parentElement ?? btn.parentElement;
-    if (!container) return false;
-    const field = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    if (!container) return null;
+    return container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       'textarea, input[type="text"], input:not([type])'
     );
-    if (field) {
-      field.focus();
-      const len = field.value.length;
-      try {
-        field.setSelectionRange(len, len);
-      } catch {
-        // ignore if unsupported
-      }
-      return true;
+  }
+
+  function focusFieldAtEnd(field: HTMLInputElement | HTMLTextAreaElement): void {
+    field.focus();
+    const len = field.value.length;
+    try {
+      field.setSelectionRange(len, len);
+    } catch {
+      // ignore if unsupported
     }
-    return false;
   }
 
   async function handleToggle() {
+    if (stopping) return;
+
     if (listening) {
+      // Web Speech API fallback stop
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -99,22 +138,59 @@ export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps
           // ignore
         }
         recognitionRef.current = null;
-      } else if (window.podologiaAPI?.triggerNativeDictation) {
-        focusAssociatedField();
-        await window.podologiaAPI.triggerNativeDictation();
+        setListening(false);
+        return;
       }
-      setListening(false);
+
+      // Native Windows Voice Typing stop:
+      // 1) Do NOT blur or call setSelectionRange (preserves active TSF dictation buffer!)
+      // 2) Send Win+H to stop Voice Typing and commit the final spoken words
+      // 3) Wait briefly for Windows to flush the final phrase, then sync DOM value to React
+      setStopping(true);
+      try {
+        const field = activeFieldRef.current ?? findAssociatedField();
+        if (field) {
+          latestDictatedValueRef.current = field.value;
+        }
+
+        if (window.podologiaAPI?.triggerNativeDictation) {
+          await window.podologiaAPI.triggerNativeDictation();
+        }
+
+        // Give Windows Voice Typing a brief moment to commit the final phrase into the field
+        await new Promise((r) => window.setTimeout(r, 350));
+
+        if (field) {
+          const domNow = field.value;
+          const preserved =
+            domNow.trim().length > 0
+              ? domNow
+              : latestDictatedValueRef.current && latestDictatedValueRef.current.trim().length > 0
+                ? latestDictatedValueRef.current
+                : domNow;
+          syncFieldValueToReact(field, preserved);
+        }
+      } finally {
+        latestDictatedValueRef.current = null;
+        setStopping(false);
+        setListening(false);
+      }
       return;
     }
 
-    // 1. Native Windows Voice Typing via Electron Main IPC (most reliable in desktop app)
+    // Start dictation
+    const field = findAssociatedField();
+    activeFieldRef.current = field;
+    latestDictatedValueRef.current = field ? field.value : null;
+
+    // 1. Native Windows Voice Typing via Electron Main IPC
     if (window.podologiaAPI?.triggerNativeDictation) {
-      focusAssociatedField();
+      if (field) {
+        focusFieldAtEnd(field);
+      }
       setListening(true);
       const res = await window.podologiaAPI.triggerNativeDictation();
       if (res?.ok) {
-        // Clear pulsing state after a moment once Windows Voice Typing bar takes over
-        window.setTimeout(() => setListening(false), 4000);
         return;
       }
       setListening(false);
@@ -162,10 +238,15 @@ export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps
     <button
       ref={btnRef}
       type="button"
+      onMouseDown={(e) => {
+        // Critical: prevent button press from stealing focus & cancelling active Windows Voice Typing
+        e.preventDefault();
+      }}
       onClick={() => void handleToggle()}
-      aria-label={listening ? 'Detener dictado por voz' : 'Dictar por voz'}
-      title={listening ? 'Detener dictado por voz' : 'Dictar por voz'}
-      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
+      disabled={stopping}
+      aria-label={listening ? 'Detener dictado y conservar texto' : 'Dictar por voz'}
+      title={listening ? 'Toca para detener el dictado y conservar lo dictado' : 'Dictar por voz'}
+      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition disabled:opacity-70 ${
         listening
           ? 'animate-pulse border-red-600 bg-red-600 text-white shadow-sm'
           : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'

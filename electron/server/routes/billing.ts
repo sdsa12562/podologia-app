@@ -48,6 +48,45 @@ function getLocalTodayIso(): string {
   ).padStart(2, '0')}`;
 }
 
+function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientRecord): PatientRecord {
+  const now = new Date();
+  const fmt = (dt: Date) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}`;
+  const threeMonthsAgoIso = fmt(new Date(now.getFullYear(), now.getMonth() - 3, now.getDate()));
+  const oneYearAgoIso = fmt(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()));
+  const year = now.getFullYear();
+  const yearStartIso = `${year}-01-01`;
+  const yearEndIso = `${year}-12-31`;
+
+  const stats = db
+    .prepare(
+      `SELECT
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
+    )
+    .get({ id: patient.id, yearStartIso, yearEndIso }) as {
+    last_visit_date: string | null;
+    visits_current_year: number | null;
+  };
+
+  const lastVisit = stats?.last_visit_date ?? null;
+  const visitsThisYear = Number(stats?.visits_current_year ?? 0);
+  const isActive = Boolean(lastVisit && lastVisit >= threeMonthsAgoIso);
+  const isActiveWithinYear = Boolean(lastVisit && lastVisit >= oneYearAgoIso);
+  const isAutoVip = isActiveWithinYear && visitsThisYear >= 3 ? 1 : 0;
+
+  return {
+    ...patient,
+    last_visit_date: lastVisit,
+    visits_current_year: visitsThisYear,
+    estado_expediente: isActive ? 'activo' : 'inactivo',
+    is_auto_vip: isAutoVip,
+    es_vip: patient.es_vip === 1 || isAutoVip === 1 ? 1 : 0,
+  };
+}
+
 function toNullableText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -131,6 +170,9 @@ router.post('/services', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const nombre = typeof body.nombre === 'string' ? body.nombre.trim() : '';
   const precio_base = Number(body.precio_base);
+  const hasVipPrice =
+    body.precio_vip !== undefined && body.precio_vip !== null && body.precio_vip !== '';
+  const precio_vip = hasVipPrice ? Number(body.precio_vip) : null;
   if (!nombre) {
     res.status(400).json({ error: 'El nombre del servicio es obligatorio.' });
     return;
@@ -139,11 +181,17 @@ router.post('/services', (req, res) => {
     res.status(400).json({ error: 'El precio base debe ser un número mayor o igual a 0.' });
     return;
   }
+  if (precio_vip !== null && (!Number.isFinite(precio_vip) || precio_vip < 0)) {
+    res.status(400).json({ error: 'El precio VIP debe ser un número mayor o igual a 0.' });
+    return;
+  }
 
   const db = getDb();
   const info = db
-    .prepare('INSERT INTO services_catalog (nombre, precio_base, activo) VALUES (?, ?, 1)')
-    .run(nombre, round2(precio_base));
+    .prepare(
+      'INSERT INTO services_catalog (nombre, precio_base, precio_vip, activo) VALUES (?, ?, ?, 1)'
+    )
+    .run(nombre, round2(precio_base), precio_vip !== null ? round2(precio_vip) : null);
 
   const service = db
     .prepare('SELECT * FROM services_catalog WHERE id = ?')
@@ -188,6 +236,19 @@ router.put('/services/:id', (req, res) => {
     res.status(400).json({ error: 'El precio base no es válido.' });
     return;
   }
+  let precio_vip: number | null = existing.precio_vip ?? null;
+  if (body.precio_vip !== undefined) {
+    if (body.precio_vip === null || body.precio_vip === '') {
+      precio_vip = null;
+    } else {
+      const parsedVip = Number(body.precio_vip);
+      if (!Number.isFinite(parsedVip) || parsedVip < 0) {
+        res.status(400).json({ error: 'El precio VIP no es válido.' });
+        return;
+      }
+      precio_vip = round2(parsedVip);
+    }
+  }
   const activo =
     body.activo === undefined
       ? existing.activo
@@ -195,12 +256,9 @@ router.put('/services/:id', (req, res) => {
         ? 1
         : 0;
 
-  db.prepare('UPDATE services_catalog SET nombre = ?, precio_base = ?, activo = ? WHERE id = ?').run(
-    nombre,
-    round2(precio_base),
-    activo,
-    id
-  );
+  db.prepare(
+    'UPDATE services_catalog SET nombre = ?, precio_base = ?, precio_vip = ?, activo = ? WHERE id = ?'
+  ).run(nombre, round2(precio_base), precio_vip, activo, id);
 
   const service = db
     .prepare('SELECT * FROM services_catalog WHERE id = ?')
@@ -211,7 +269,9 @@ router.put('/services/:id', (req, res) => {
     action: 'service_update',
     entityType: 'service',
     entityId: id,
-    summary: `Editó servicio "${service.nombre}" (Precio: $${existing.precio_base.toFixed(2)} -> $${service.precio_base.toFixed(2)}, Activo: ${service.activo ? 'Sí' : 'No'})`,
+    summary: `Editó servicio "${service.nombre}" (Regular: $${service.precio_base.toFixed(2)}, VIP: ${
+      service.precio_vip !== null ? `$${service.precio_vip.toFixed(2)}` : 'Sin precio especial'
+    }, Activo: ${service.activo ? 'Sí' : 'No'})`,
   });
   res.json({ service });
 });
@@ -273,13 +333,14 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
 
-    const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as
+    const rawPatient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as
       | PatientRecord
       | undefined;
-    if (!patient) {
+    if (!rawPatient) {
       res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
       return;
     }
+    const patient = enrichBillingPatient(db, rawPatient);
 
     const rawItems = Array.isArray(body.items) ? body.items : [];
     if (rawItems.length === 0) {
@@ -349,15 +410,19 @@ router.post('/tickets', async (req, res, next) => {
             return;
           }
           const svc = db
-            .prepare('SELECT precio_base FROM services_catalog WHERE id = ? AND activo = 1')
-            .get(item.reference_id) as { precio_base: number } | undefined;
+            .prepare('SELECT precio_base, precio_vip FROM services_catalog WHERE id = ? AND activo = 1')
+            .get(item.reference_id) as { precio_base: number; precio_vip: number | null } | undefined;
           if (!svc) {
             res.status(404).json({ error: 'El servicio seleccionado no está disponible en el catálogo.' });
             return;
           }
           const expectedPrice =
-            patient.es_vip === 1 && patient.precio_congelado_vip !== null
-              ? round2(patient.precio_congelado_vip)
+            patient.es_vip === 1
+              ? svc.precio_vip !== null
+                ? round2(svc.precio_vip)
+                : patient.precio_congelado_vip !== null
+                  ? round2(patient.precio_congelado_vip)
+                  : round2(svc.precio_base)
               : round2(svc.precio_base);
           if (Math.abs(item.precio_unitario - expectedPrice) > 0.01) {
             res.status(403).json({
@@ -604,9 +669,10 @@ router.post('/tickets', async (req, res, next) => {
 
     const ticketId = createTx();
 
-    const updatedPatient = db
+    const rawUpdatedPatient = db
       .prepare('SELECT * FROM patients WHERE id = ?')
       .get(patientId) as PatientRecord;
+    const updatedPatient = enrichBillingPatient(db, rawUpdatedPatient);
     const ticketRow = db
       .prepare(
         `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name

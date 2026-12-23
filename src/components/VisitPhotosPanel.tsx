@@ -1,7 +1,8 @@
-import { Camera, CheckCircle2, Columns2, Download, Maximize2, Plus, Save, Trash2, X } from 'lucide-react';
+import { Camera, CheckCircle2, Columns2, Download, Maximize2, Plus, QrCode, Save, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type { PhotoComparison, PhotoMoment, VisitPhoto } from '../types';
+import { MobileQrUploadModal } from './MobileQrUploadModal';
 
 const MOMENT_META: Record<
   PhotoMoment,
@@ -187,6 +188,7 @@ export function VisitPhotosPanel({
   const [compTitle, setCompTitle] = useState('Comparativa Antes vs. Después');
   const [compNote, setCompNote] = useState('');
   const [savingComparison, setSavingComparison] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -479,6 +481,16 @@ export function VisitPhotosPanel({
           <span>
             {uploading ? 'Subiendo...' : `Agregar foto (${MOMENT_META[selectedMoment].label})`}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQrModalOpen(true)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 text-xs font-bold text-emerald-800 shadow-sm hover:bg-emerald-50"
+          title="Escanea un código QR desde tu celular en el mismo Wi-Fi para enviar la foto directo a esta consulta"
+        >
+          <QrCode className="h-4 w-4" />
+          <span>Foto desde el celular</span>
         </button>
       </div>
 
@@ -894,6 +906,21 @@ export function VisitPhotosPanel({
           </div>
         </div>
       )}
+      {/* Local Wi-Fi QR Phone Upload Bridge */}
+      <MobileQrUploadModal
+        open={qrModalOpen}
+        target="visit"
+        visitId={visitId}
+        momento={selectedMoment}
+        onVisitPhotosReceived={(newPhotos) => {
+          onPhotosChanged([...photos, ...newPhotos]);
+          setSuccessMsg(
+            `${newPhotos.length} foto(s) recibida(s) desde el celular y guardada(s) en la consulta.`
+          );
+          window.setTimeout(() => setSuccessMsg(null), 5000);
+        }}
+        onClose={() => setQrModalOpen(false)}
+      />
     </div>
   );
 }

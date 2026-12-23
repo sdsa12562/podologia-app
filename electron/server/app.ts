@@ -9,8 +9,10 @@ import billingRoutes from './routes/billing';
 import documentsRoutes from './routes/documents';
 import inventoryRoutes from './routes/inventory';
 import logsRoutes from './routes/logs';
+import mobileBridgeRoutes from './routes/mobileBridge';
 import patientsRoutes from './routes/patients';
 import podogramaRoutes from './routes/podograma';
+import reportsRoutes from './routes/reports';
 import settingsRoutes from './routes/settings';
 import visitsRoutes from './routes/visits';
 
@@ -51,6 +53,8 @@ export function createExpressApp(staticDir?: string): express.Express {
   app.use('/api/podograma', podogramaRoutes);
   app.use('/api/logs', logsRoutes);
   app.use('/api/settings', settingsRoutes);
+  app.use('/api/mobile-bridge', mobileBridgeRoutes);
+  app.use('/api/reports', reportsRoutes);
   app.use('/api', visitsRoutes);
   app.use('/api', documentsRoutes);
 

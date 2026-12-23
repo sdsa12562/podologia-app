@@ -8,6 +8,7 @@ import type {
   AppointmentStatus,
   BackupFileInfo,
   CashRegisterReport,
+  ClinicReportsOverview,
   ConsentPayload,
   CreatePodogramaReportPayload,
   CreateTicketPayload,
@@ -21,6 +22,8 @@ import type {
   InventoryListResponse,
   InventoryMovement,
   InventoryMovementType,
+  MobileBridgeSessionInfo,
+  MobileBridgeSessionStatus,
   Patient,
   PatientDocument,
   PatientFilter,
@@ -59,17 +62,25 @@ export class ApiError extends Error {
 
 export function getStoredToken(): string | null {
   try {
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    return (
+      window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
+      window.localStorage.getItem(TOKEN_STORAGE_KEY)
+    );
   } catch {
     return null;
   }
 }
 
-export function setStoredToken(token: string | null): void {
+export function setStoredToken(token: string | null, rememberMe = false): void {
   try {
-    if (token) {
+    if (!token) {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } else if (rememberMe) {
       window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     } else {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
       window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
@@ -173,12 +184,16 @@ export const apiClient = {
     return data.users;
   },
 
-  async login(username: string, password: string): Promise<{ token: string; user: User }> {
+  async login(
+    username: string,
+    password: string,
+    rememberMe = false
+  ): Promise<{ token: string; user: User }> {
     const data = await request<{ token: string; user: User }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, rememberMe }),
     });
-    setStoredToken(data.token);
+    setStoredToken(data.token, rememberMe);
     return data;
   },
 
@@ -317,6 +332,42 @@ export const apiClient = {
 
   async deletePhotoComparison(comparisonId: number): Promise<void> {
     await request(`/api/visits/comparisons/${comparisonId}`, { method: 'DELETE' });
+  },
+
+  async fetchVisitSummaryPdfBlob(visitId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/visits/${visitId}/summary-pdf`);
+  },
+
+  // --- Local Wi-Fi QR Phone Upload Bridge ---
+  async createMobileBridgeSession(payload: {
+    target: 'visit' | 'ocr';
+    visitId?: number;
+    momento?: PhotoMoment;
+    patientName?: string;
+  }): Promise<MobileBridgeSessionInfo> {
+    return request<MobileBridgeSessionInfo>('/api/mobile-bridge/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async pollMobileBridgeSession(sessionId: string): Promise<MobileBridgeSessionStatus> {
+    return request<MobileBridgeSessionStatus>(
+      `/api/mobile-bridge/sessions/${encodeURIComponent(sessionId)}`
+    );
+  },
+
+  async closeMobileBridgeSession(sessionId: string): Promise<void> {
+    await request(`/api/mobile-bridge/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // --- Clinic Reports / Dashboard ---
+  async getClinicReportsOverview(months: number | 'all' = 6): Promise<ClinicReportsOverview> {
+    return request<ClinicReportsOverview>(
+      `/api/reports/overview?months=${encodeURIComponent(String(months))}`
+    );
   },
 
   // --- Phase 2: Informed Consent PDF & Documents ---
@@ -476,7 +527,11 @@ export const apiClient = {
     return data.services;
   },
 
-  async createService(payload: { nombre: string; precio_base: number }): Promise<ServiceCatalogItem> {
+  async createService(payload: {
+    nombre: string;
+    precio_base: number;
+    precio_vip?: number | null;
+  }): Promise<ServiceCatalogItem> {
     const data = await request<{ service: ServiceCatalogItem }>('/api/billing/services', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -486,7 +541,7 @@ export const apiClient = {
 
   async updateService(
     id: number,
-    payload: { nombre?: string; precio_base?: number; activo?: boolean }
+    payload: { nombre?: string; precio_base?: number; precio_vip?: number | null; activo?: boolean }
   ): Promise<ServiceCatalogItem> {
     const data = await request<{ service: ServiceCatalogItem }>(`/api/billing/services/${id}`, {
       method: 'PUT',
@@ -707,6 +762,10 @@ export const apiClient = {
 
   async fetchBackupZipBlob(filename: string): Promise<Blob> {
     return fetchAuthenticatedBlob(`/api/settings/backups/${encodeURIComponent(filename)}/download`);
+  },
+
+  async fetchRawDatabaseBlob(): Promise<Blob> {
+    return fetchAuthenticatedBlob('/api/settings/database/download');
   },
 
   async restoreBackup(payload: {

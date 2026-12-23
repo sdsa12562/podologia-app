@@ -36,6 +36,7 @@ export interface Patient {
   operaciones: string | null;
   fracturas: string | null;
   otros_padecimientos: string | null;
+  antecedentes_familiares: string | null;
   fuera_de_competencia: number;
   alerta_clinica_nota: string | null;
   es_recurrente: number;
@@ -80,6 +81,7 @@ export interface PatientPayload {
   operaciones: string;
   fracturas: string;
   otros_padecimientos: string;
+  antecedentes_familiares: string;
   fuera_de_competencia: boolean;
   alerta_clinica_nota: string;
   es_recurrente: boolean;
@@ -423,6 +425,7 @@ export interface ServiceCatalogItem {
   id: number;
   nombre: string;
   precio_base: number;
+  precio_vip: number | null;
   activo: number;
 }
 
@@ -612,6 +615,7 @@ export interface AppSettings {
   auto_backup_enabled: boolean;
   auto_backup_retention: number;
   last_auto_backup_date: string;
+  next_auto_backup_date?: string;
 }
 
 export interface StorageStats {
@@ -634,6 +638,67 @@ export interface SettingsResponse {
   settings: AppSettings;
   storage: StorageStats;
   backups: BackupFileInfo[];
+}
+
+export interface MobileOcrFile {
+  id: string;
+  name: string;
+  mime: string;
+  dataUrl: string;
+  receivedAt: string;
+}
+
+export interface MobileBridgeSessionInfo {
+  sessionId: string;
+  uploadUrl: string;
+  qrDataUrl: string;
+  lanIp: string;
+  port: number;
+  expiresAt: string;
+}
+
+export interface MobileBridgeSessionStatus {
+  sessionId: string;
+  target: 'visit' | 'ocr';
+  uploadedCount: number;
+  visitPhotos: VisitPhoto[];
+  ocrFiles: MobileOcrFile[];
+  expiresAt: string;
+}
+
+export interface ClinicReportsOverview {
+  months: number | 'all';
+  kpis: {
+    total_patients: number;
+    active_patients: number;
+    inactive_patients: number;
+    vip_patients: number;
+    new_patients_this_month: number;
+    visits_this_month: number;
+    visits_total: number;
+  };
+  monthly_new_patients: {
+    month: string;
+    label: string;
+    count: number;
+  }[];
+  top_treatments: {
+    name: string;
+    count: number;
+    sharePct: number;
+  }[];
+  inactive_patients: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono: string | null;
+    fecha_registro: string;
+    last_visit_date: string | null;
+    days_since_last_visit: number | null;
+    consultas_completadas: number;
+    tiene_diabetes: number;
+    es_vip: number;
+  }[];
 }
 
 declare global {
