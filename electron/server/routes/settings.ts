@@ -20,6 +20,7 @@ const VALID_THEMES = new Set(['light', 'dark']);
 const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
 const VALID_BORDER_STYLES = new Set(['rounded', 'square']);
 const VALID_ACCENT_COLORS = new Set(['emerald', 'turquoise', 'blue', 'sage']);
+const VALID_BACKUP_MODES = new Set(['smart', 'full', 'db_only']);
 
 function getLocalDateIso(offsetDays = 0): string {
   const d = new Date();
@@ -53,6 +54,16 @@ function readAllSettings() {
     confirmafy_dashboard_url: getSetting('confirmafy_dashboard_url', 'https://app.confirmafy.com'),
     confirmafy_ical_url: getSetting('confirmafy_ical_url', ''),
     idle_lock_minutes: Math.max(0, Number(getSetting('idle_lock_minutes', '15')) || 0),
+    clinic_address: getSetting(
+      'clinic_address',
+      'Independencia y Constitución local 13, Plaza Aztlán'
+    ),
+    clinic_phone: getSetting('clinic_phone', '6272797509'),
+    clinic_email: getSetting('clinic_email', 'dinorahsalasblancarte'),
+    clinic_web: getSetting('clinic_web', 'cuidandotuspies'),
+    clinic_cedula: getSetting('clinic_cedula', ''),
+    auto_backup_mode: (getSetting('auto_backup_mode', 'smart') as 'smart' | 'full' | 'db_only'),
+    backup_exclude_secrets: getSetting('backup_exclude_secrets', '1') === '1',
   };
 }
 
@@ -134,6 +145,46 @@ router.put('/', (req, res) => {
     }
     setSetting('custom_footer', body.custom_footer.trim());
     changed.push('pie_de_pagina');
+  }
+  const clinicMetaKeys: [string, string][] = [
+    ['clinic_address', 'direccion_clinica'],
+    ['clinic_phone', 'telefono_clinica'],
+    ['clinic_email', 'correo_clinica'],
+    ['clinic_web', 'web_clinica'],
+    ['clinic_cedula', 'cedula_profesional'],
+  ];
+  for (const [fieldKey, logLabel] of clinicMetaKeys) {
+    if (typeof body[fieldKey] === 'string') {
+      if (!isAdmin) {
+        res.status(403).json({
+          error: 'Solo la podóloga (administradora) puede editar los datos de la clínica.',
+        });
+        return;
+      }
+      setSetting(fieldKey, (body[fieldKey] as string).trim());
+      changed.push(logLabel);
+    }
+  }
+  if (typeof body.auto_backup_mode === 'string' && VALID_BACKUP_MODES.has(body.auto_backup_mode)) {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cambiar el modo de respaldo automático.',
+      });
+      return;
+    }
+    setSetting('auto_backup_mode', body.auto_backup_mode);
+    changed.push(`modo_respaldo=${body.auto_backup_mode}`);
+  }
+  if (body.backup_exclude_secrets !== undefined) {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cambiar la privacidad de respaldos.',
+      });
+      return;
+    }
+    const exclude = body.backup_exclude_secrets === true || body.backup_exclude_secrets === '1';
+    setSetting('backup_exclude_secrets', exclude ? '1' : '0');
+    changed.push(`excluir_tokens=${exclude ? 'si' : 'no'}`);
   }
   if (body.auto_backup_enabled !== undefined) {
     if (!isAdmin) {

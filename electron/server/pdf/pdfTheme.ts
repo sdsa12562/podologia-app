@@ -209,12 +209,16 @@ export function drawUnifiedSignatureBlock(
       width: sigWidth,
       align: 'center',
     });
+  const clinicCedula = getSetting('clinic_cedula', '').trim();
+  const defaultCaption = clinicCedula
+    ? `Podología Clínica Integral · Céd. Prof. ${clinicCedula}`
+    : 'Podología Clínica Integral · Cuidando Tus Pies';
   doc
     .fillColor(PDF_BRAND.inkMuted)
     .font('Helvetica')
     .fontSize(8)
     .text(
-      sanitizePdfText(opts.caption || 'Podología Clínica Integral · Cuidando Tus Pies'),
+      sanitizePdfText(opts.caption || defaultCaption),
       sigX,
       opts.y + 57,
       {

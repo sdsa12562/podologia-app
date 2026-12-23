@@ -558,20 +558,36 @@ export function VisitFormModal({
     }
   }
 
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  const confirmDiscardOpenRef = useRef(confirmDiscardOpen);
+  confirmDiscardOpenRef.current = confirmDiscardOpen;
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (confirmDiscardOpen) {
+        if (confirmDiscardOpenRef.current) {
           setConfirmDiscardOpen(false);
         } else {
-          requestClose();
+          requestCloseRef.current();
         }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
+
+  // Electron Window-Close Guard (beforeunload): prevents losing half-written clinical notes on top-right ×
+  useEffect(() => {
+    if (!isDirty) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   // Checkout totals (defaults montoPagadoInput to 0.00 so Dinorah explicitly enters the paid amount)
   const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));

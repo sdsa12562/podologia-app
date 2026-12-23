@@ -17,7 +17,8 @@ type PatientFilter =
   | 'recurrent'
   | 'vip'
   | 'debt'
-  | 'out_of_scope';
+  | 'out_of_scope'
+  | 'archived';
 
 function titleCaseName(raw: string): string {
   return raw
@@ -327,6 +328,10 @@ router.get('/', (req, res) => {
   const enrichedMatching = allMatchingRows.map((row) => enrichPatientStatus(row, cutoffs));
 
   const patients = enrichedMatching.filter((p) => {
+    const isArchived = (p.archivado ?? 0) === 1;
+    if (filter === 'archived') return isArchived;
+    if (isArchived) return false;
+
     switch (filter) {
       case 'active':
         return p.estado_expediente === 'activo';
@@ -350,30 +355,36 @@ router.get('/', (req, res) => {
     }
   });
 
-  // Compute global clinic summary counts using the exact same active/inactive & golden VIP logic
-  const allClinicRows = db
-    .prepare(
-      `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
-       FROM patients p`
-    )
-    .all({
-      yearStartIso: cutoffs.yearStartIso,
-      yearEndIso: cutoffs.yearEndIso,
-    }) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number })[];
+  // Compute global clinic summary counts (reusing enrichedMatching when no search/letter filter is active!)
+  const enrichedAll =
+    whereClauses.length === 0
+      ? enrichedMatching
+      : (
+          db
+            .prepare(
+              `SELECT p.*,
+                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+               FROM patients p`
+            )
+            .all({
+              yearStartIso: cutoffs.yearStartIso,
+              yearEndIso: cutoffs.yearEndIso,
+            }) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number })[]
+        ).map((r) => enrichPatientStatus(r, cutoffs));
 
-  const enrichedAll = allClinicRows.map((r) => enrichPatientStatus(r, cutoffs));
+  const nonArchivedAll = enrichedAll.filter((p) => (p.archivado ?? 0) === 0);
   const summary = {
-    total: enrichedAll.length,
-    active: enrichedAll.filter((p) => p.estado_expediente === 'activo').length,
-    inactive: enrichedAll.filter((p) => p.estado_expediente === 'inactivo').length,
-    diabetes: enrichedAll.filter((p) => p.tiene_diabetes === 1).length,
-    allergies: enrichedAll.filter((p) => hasRealAlertValue(p.alergias_medicamentos)).length,
-    recurrent: enrichedAll.filter((p) => p.es_recurrente === 1).length,
-    vip: enrichedAll.filter((p) => p.es_vip === 1).length,
-    debt: enrichedAll.filter((p) => p.saldo_pendiente > 0).length,
-    out_of_scope: enrichedAll.filter((p) => p.fuera_de_competencia === 1).length,
+    total: nonArchivedAll.length,
+    active: nonArchivedAll.filter((p) => p.estado_expediente === 'activo').length,
+    inactive: nonArchivedAll.filter((p) => p.estado_expediente === 'inactivo').length,
+    diabetes: nonArchivedAll.filter((p) => p.tiene_diabetes === 1).length,
+    allergies: nonArchivedAll.filter((p) => hasRealAlertValue(p.alergias_medicamentos)).length,
+    recurrent: nonArchivedAll.filter((p) => p.es_recurrente === 1).length,
+    vip: nonArchivedAll.filter((p) => p.es_vip === 1).length,
+    debt: nonArchivedAll.filter((p) => p.saldo_pendiente > 0).length,
+    out_of_scope: nonArchivedAll.filter((p) => p.fuera_de_competencia === 1).length,
+    archived: enrichedAll.length - nonArchivedAll.length,
   };
 
   const elapsedMs = Number((performance.now() - start).toFixed(2));
@@ -735,6 +746,70 @@ router.put('/:id', (req, res) => {
   });
 
   res.json({ patient: updated });
+});
+
+router.post('/:id/archive', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede archivar o restaurar expedientes.',
+    });
+    return;
+  }
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'El identificador del paciente no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const target = db
+    .prepare('SELECT id, apellidos, nombres, COALESCE(archivado, 0) AS archivado FROM patients WHERE id = ?')
+    .get(id) as { id: number; apellidos: string; nombres: string; archivado: number } | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  const nextArchived =
+    req.body?.archivado === undefined
+      ? target.archivado === 1
+        ? 0
+        : 1
+      : req.body.archivado === true || req.body.archivado === 1
+        ? 1
+        : 0;
+
+  db.prepare('UPDATE patients SET archivado = ? WHERE id = ?').run(nextArchived, id);
+
+  const cutoffs = getDateCutoffs();
+  const updatedRow = db
+    .prepare(
+      `SELECT p.*,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+       FROM patients p
+       WHERE p.id = @id`
+    )
+    .get({
+      id,
+      yearStartIso: cutoffs.yearStartIso,
+      yearEndIso: cutoffs.yearEndIso,
+    }) as PatientRecord & { last_visit_date: string | null; visits_current_year: number };
+
+  logActivity({
+    user: req.user,
+    module: 'patients',
+    action: nextArchived === 1 ? 'archive' : 'unarchive',
+    entityType: 'patient',
+    entityId: id,
+    summary:
+      nextArchived === 1
+        ? `Archivó expediente #${id}: ${target.apellidos}, ${target.nombres} (historial clínico conservado)`
+        : `Restauró expediente archivado #${id}: ${target.apellidos}, ${target.nombres}`,
+  });
+
+  res.json({ patient: enrichPatientStatus(updatedRow, cutoffs) });
 });
 
 router.delete('/:id', (req, res) => {

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { getSetting } from '../db';
 import type { PatientRecord } from '../types';
 import { drawCircularClinicLogo, drawUnifiedFooter, PDF_BRAND } from './pdfTheme';
 
@@ -134,11 +135,21 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
     const sideX = 24;
     const sideW = 136;
     doc.y = 228;
+    const clinicAddress = getSetting(
+      'clinic_address',
+      'Independencia y Constitución local 13, Plaza Aztlán'
+    );
+    const clinicPhone = getSetting('clinic_phone', '6272797509');
+    const clinicEmail = getSetting('clinic_email', 'dinorahsalasblancarte');
+    const clinicWeb = getSetting('clinic_web', 'cuidandotuspies');
+    const clinicCedula = getSetting('clinic_cedula', '').trim();
+
     const contactRows = [
-      { label: 'UBICACIÓN', value: 'Independencia y\nconstitución local 13\nPlaza Aztlán' },
-      { label: 'TELÉFONO', value: '6272797509' },
-      { label: 'CORREO / CONTACTO', value: 'dinorahsalasblancarte' },
-      { label: 'REDES / WEB', value: 'cuidandotuspies' },
+      { label: 'UBICACIÓN', value: clinicAddress },
+      { label: 'TELÉFONO', value: clinicPhone },
+      { label: 'CORREO / CONTACTO', value: clinicEmail },
+      { label: 'REDES / WEB', value: clinicWeb },
+      ...(clinicCedula ? [{ label: 'CÉDULA PROF.', value: clinicCedula }] : []),
     ];
 
     for (const row of contactRows) {

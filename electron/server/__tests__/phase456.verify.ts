@@ -1400,10 +1400,21 @@ async function runPhases456Verification(): Promise<void> {
     });
     assert.strictEqual(asisVoidRes.status, 403, 'Asistente must not be allowed to void tickets');
 
-    const podVoidRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
+    const podVoidBlockedRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
       method: 'POST',
       headers: podHeaders,
       body: JSON.stringify({ motivo: 'Error de captura en prueba' }),
+    });
+    assert.strictEqual(
+      podVoidBlockedRes.status,
+      409,
+      'Voiding a ticket with linked abonos must warn (409) unless force_reverse_abonos is confirmed'
+    );
+
+    const podVoidRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ motivo: 'Error de captura en prueba', force_reverse_abonos: true }),
     });
     assert.strictEqual(podVoidRes.status, 200);
     const voidedData = (await podVoidRes.json()) as {

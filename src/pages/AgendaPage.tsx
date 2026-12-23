@@ -158,7 +158,7 @@ function openExternal(url: string) {
   }
 }
 
-function buildConfirmafyGoogleCalUrl(appt: Appointment): string {
+function buildConfirmafyGoogleCalUrl(appt: Appointment, clinicAddress?: string): string {
   const datePart = appt.fecha_hora.slice(0, 10);
   const timePart = appt.fecha_hora.slice(11, 16) || '10:00';
   const [y, m, d] = datePart.split('-').map(Number);
@@ -189,12 +189,16 @@ function buildConfirmafyGoogleCalUrl(appt: Appointment): string {
     .filter(Boolean)
     .join('\n');
 
+  const locationText = clinicAddress?.trim()
+    ? `Cuidando Tus Pies - ${clinicAddress.trim()}`
+    : 'Cuidando Tus Pies - Independencia y Constitución local 13, Plaza Aztlán';
+
   const params = new URLSearchParams({
     action: 'TEMPLATE',
     text: title,
     dates: `${startStr}/${endStr}`,
     details,
-    location: 'Cuidando Tus Pies - Independencia y Constitución local 13, Plaza Aztlán',
+    location: locationText,
   });
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
@@ -248,10 +252,11 @@ export function AgendaPage({
   const [confirmDeleteAppt, setConfirmDeleteAppt] = useState<Appointment | null>(null);
   const [deletingAppt, setDeletingAppt] = useState(false);
 
-  // Confirmafy integration state
+  // Confirmafy integration & clinic metadata state
   const [confirmafyOpen, setConfirmafyOpen] = useState(false);
   const [confirmafyDashboardUrl, setConfirmafyDashboardUrl] = useState('https://app.confirmafy.com');
   const [confirmafyIcalUrl, setConfirmafyIcalUrl] = useState('');
+  const [clinicAddress, setClinicAddress] = useState('');
   const [savingConfirmafyCfg, setSavingConfirmafyCfg] = useState(false);
   const [syncingConfirmafy, setSyncingConfirmafy] = useState(false);
   const [confirmafyNotice, setConfirmafyNotice] = useState<{
@@ -269,6 +274,9 @@ export function AgendaPage({
         }
         if (res.settings.confirmafy_ical_url) {
           setConfirmafyIcalUrl(res.settings.confirmafy_ical_url);
+        }
+        if (res.settings.clinic_address) {
+          setClinicAddress(res.settings.clinic_address);
         }
       })
       .catch(() => undefined);
@@ -958,7 +966,7 @@ export function AgendaPage({
                               {appt.patient_id && (
                                 <button
                                   type="button"
-                                  onClick={() => openExternal(buildConfirmafyGoogleCalUrl(appt))}
+                                  onClick={() => openExternal(buildConfirmafyGoogleCalUrl(appt, clinicAddress))}
                                   className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-teal-300 bg-teal-50 px-3 text-xs font-bold text-teal-900 hover:bg-teal-100"
                                   title="Enviar esta cita con teléfono a Google Calendar para que Confirmafy envíe el recordatorio automático"
                                 >

@@ -264,6 +264,14 @@ export const apiClient = {
     await request(`/api/patients/${id}`, { method: 'DELETE' });
   },
 
+  async archivePatient(id: number, archivado: boolean): Promise<Patient> {
+    const data = await request<{ patient: Patient }>(`/api/patients/${id}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ archivado }),
+    });
+    return data.patient;
+  },
+
   // --- Phase 2: Clinical Visits & Photos ---
   async listVisits(patientId: number): Promise<Visit[]> {
     const data = await request<{ visits: Visit[] }>(`/api/patients/${patientId}/visits`);
@@ -706,12 +714,16 @@ export const apiClient = {
     );
   },
 
-  async voidTicket(ticketId: number, motivo: string): Promise<{ ticket: Ticket; patient: Patient }> {
+  async voidTicket(
+    ticketId: number,
+    motivo: string,
+    forceReverseAbonos = false
+  ): Promise<{ ticket: Ticket; patient: Patient }> {
     return request<{ ticket: Ticket; patient: Patient }>(
       `/api/billing/tickets/${ticketId}/void`,
       {
         method: 'POST',
-        body: JSON.stringify({ motivo }),
+        body: JSON.stringify({ motivo, force_reverse_abonos: forceReverseAbonos }),
       }
     );
   },
@@ -899,11 +911,19 @@ export const apiClient = {
   async changePassword(payload: {
     current_password: string;
     new_password: string;
-  }): Promise<{ ok: boolean; message: string }> {
-    return request<{ ok: boolean; message: string }>('/api/auth/change-password', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  }): Promise<{ ok: boolean; message: string; token?: string }> {
+    const res = await request<{ ok: boolean; message: string; token?: string }>(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.token) {
+      const remembered = Boolean(window.localStorage.getItem(TOKEN_STORAGE_KEY));
+      setStoredToken(res.token, remembered);
+    }
+    return res;
   },
 
   async listStaff(): Promise<User[]> {

@@ -176,6 +176,9 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
     { id: 'out_of_scope', label: 'Fuera de competencia', count: summary.out_of_scope, danger: true },
     { id: 'recurrent', label: 'Recurrentes', count: summary.recurrent },
     { id: 'debt', label: 'Con adeudo', count: summary.debt, danger: true },
+    ...((summary.archived ?? 0) > 0
+      ? [{ id: 'archived' as PatientFilter, label: 'Archivados', count: summary.archived ?? 0 }]
+      : []),
   ];
 
   return (
@@ -587,6 +590,11 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                     {patient.es_recurrente === 1 && (
                       <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-900">
                         Recurrente
+                      </span>
+                    )}
+                    {patient.archivado === 1 && (
+                      <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                        Archivado
                       </span>
                     )}
                   </div>

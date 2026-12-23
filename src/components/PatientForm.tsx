@@ -8,7 +8,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import type { DuplicatePatientMatch, Patient, PatientPayload, UserRole } from '../types';
 
@@ -137,7 +137,10 @@ function sanitizeClinicalText(val: string): string {
   return val.replace(/[^0-9a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s,./()\-]/g, '');
 }
 
-function getMissingPersonalFields(form: PatientPayload): string[] {
+function getMissingPersonalFields(
+  form: PatientPayload,
+  skipped: { peso: boolean; estatura: boolean; calzado: boolean }
+): string[] {
   const missing: string[] = [];
   if (!form.apellidos.trim()) missing.push('Apellidos');
   if (!form.nombres.trim()) missing.push('Nombre(s)');
@@ -146,9 +149,9 @@ function getMissingPersonalFields(form: PatientPayload): string[] {
   if (!form.edad.trim()) missing.push('Edad');
   if (!form.sexo.trim()) missing.push('Sexo');
   if (!form.domicilio.trim()) missing.push('Domicilio');
-  if (!form.peso_kg.trim()) missing.push('Peso (kg)');
-  if (!form.estatura_cm.trim()) missing.push('Estatura (cm)');
-  if (!form.numero_calzado.trim()) missing.push('Número de calzado');
+  if (!form.peso_kg.trim() && !skipped.peso) missing.push('Peso (kg)');
+  if (!form.estatura_cm.trim() && !skipped.estatura) missing.push('Estatura (cm)');
+  if (!form.numero_calzado.trim() && !skipped.calzado) missing.push('Número de calzado');
   if (!form.ocupacion.trim()) missing.push('Ocupación');
   if (!form.estado_civil.trim()) missing.push('Estado civil');
   // Religión is intentionally optional
@@ -185,6 +188,11 @@ export function PatientForm({
   const [error, setError] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<DuplicatePatientMatch[]>([]);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [skippedMeasurements, setSkippedMeasurements] = useState({
+    peso: false,
+    estatura: false,
+    calzado: false,
+  });
 
   const isEditing = Boolean(initialPatient);
   const initialSnapshot = JSON.stringify(buildInitialPayload(initialPatient));
@@ -199,20 +207,35 @@ export function PatientForm({
     }
   }
 
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  const confirmDiscardRef = useRef(confirmDiscardOpen);
+  confirmDiscardRef.current = confirmDiscardOpen;
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (confirmDiscardOpen) {
+        if (confirmDiscardRef.current) {
           setConfirmDiscardOpen(false);
         } else {
-          requestClose();
+          requestCloseRef.current();
         }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   // Live duplicate patient detection when creating a new profile
   useEffect(() => {
@@ -248,7 +271,7 @@ export function PatientForm({
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  const missingPersonal = getMissingPersonalFields(form);
+  const missingPersonal = getMissingPersonalFields(form, skippedMeasurements);
   const missingAlerts = getMissingAlertFields(form);
   const personalComplete = missingPersonal.length === 0;
   const alertsComplete = missingAlerts.length === 0;
@@ -579,43 +602,118 @@ export function PatientForm({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Peso (kg) {!isEditing && '*'}
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Peso (kg) {!isEditing && !skippedMeasurements.peso && '*'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkippedMeasurements((prev) => {
+                          const next = !prev.peso;
+                          if (next) updateField('peso_kg', '');
+                          return { ...prev, peso: next };
+                        });
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                        skippedMeasurements.peso
+                          ? 'border-amber-400 bg-amber-100 text-amber-950'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      {skippedMeasurements.peso ? 'Pendiente ✓' : 'No sabe / Pendiente'}
+                    </button>
+                  </div>
                   <input
                     type="text"
                     inputMode="decimal"
+                    disabled={skippedMeasurements.peso}
                     value={form.peso_kg}
-                    onChange={(e) => updateField('peso_kg', sanitizeDecimal(e.target.value))}
-                    placeholder="Ej. 72.5"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                    onChange={(e) => {
+                      updateField('peso_kg', sanitizeDecimal(e.target.value));
+                      if (skippedMeasurements.peso) {
+                        setSkippedMeasurements((p) => ({ ...p, peso: false }));
+                      }
+                    }}
+                    placeholder={skippedMeasurements.peso ? 'Pendiente por confirmar' : 'Ej. 72.5'}
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Estatura (cm) {!isEditing && '*'}
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Estatura (cm) {!isEditing && !skippedMeasurements.estatura && '*'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkippedMeasurements((prev) => {
+                          const next = !prev.estatura;
+                          if (next) updateField('estatura_cm', '');
+                          return { ...prev, estatura: next };
+                        });
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                        skippedMeasurements.estatura
+                          ? 'border-amber-400 bg-amber-100 text-amber-950'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      {skippedMeasurements.estatura ? 'Pendiente ✓' : 'No sabe / Pendiente'}
+                    </button>
+                  </div>
                   <input
                     type="text"
                     inputMode="decimal"
+                    disabled={skippedMeasurements.estatura}
                     value={form.estatura_cm}
-                    onChange={(e) => updateField('estatura_cm', sanitizeDecimal(e.target.value))}
-                    placeholder="Ej. 165"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                    onChange={(e) => {
+                      updateField('estatura_cm', sanitizeDecimal(e.target.value));
+                      if (skippedMeasurements.estatura) {
+                        setSkippedMeasurements((p) => ({ ...p, estatura: false }));
+                      }
+                    }}
+                    placeholder={skippedMeasurements.estatura ? 'Pendiente por confirmar' : 'Ej. 165'}
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Número de calzado {!isEditing && '*'}
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Núm. calzado {!isEditing && !skippedMeasurements.calzado && '*'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkippedMeasurements((prev) => {
+                          const next = !prev.calzado;
+                          if (next) updateField('numero_calzado', '');
+                          return { ...prev, calzado: next };
+                        });
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                        skippedMeasurements.calzado
+                          ? 'border-amber-400 bg-amber-100 text-amber-950'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      {skippedMeasurements.calzado ? 'Pendiente ✓' : 'No sabe / Pendiente'}
+                    </button>
+                  </div>
                   <input
                     type="text"
+                    disabled={skippedMeasurements.calzado}
                     value={form.numero_calzado}
-                    onChange={(e) => updateField('numero_calzado', sanitizeShoeSize(e.target.value))}
-                    placeholder="Ej. 24.5 MX"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                    onChange={(e) => {
+                      updateField('numero_calzado', sanitizeShoeSize(e.target.value));
+                      if (skippedMeasurements.calzado) {
+                        setSkippedMeasurements((p) => ({ ...p, calzado: false }));
+                      }
+                    }}
+                    placeholder={skippedMeasurements.calzado ? 'Pendiente por confirmar' : 'Ej. 24.5 MX'}
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
               </div>

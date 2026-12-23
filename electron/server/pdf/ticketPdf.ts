@@ -27,6 +27,9 @@ export interface TicketPdfInput {
   atendidoPor: string;
   contadorLealtadActual: number;
   recompensaDisponibleActual: number;
+  cancelado?: boolean;
+  canceladoMotivo?: string | null;
+  canceladoAt?: string | null;
 }
 
 function formatMxn(amount: number): string {
@@ -214,6 +217,49 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
         totalsY + 74,
         { width: infoBoxWidth - 20 }
       );
+
+    // Cancellation details banner + bold translucent diagonal watermark when voided
+    if (input.cancelado) {
+      const boxY = Math.max(totalsY + 106, doc.y + 12);
+      doc.save();
+      doc.roundedRect(leftX, boxY, pageWidth, 44, 6).fillAndStroke('#fef2f2', '#ef4444');
+      doc
+        .fillColor('#991b1b')
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .text(sanitizePdfText('COMPROBANTE CANCELADO / ANULADO (SIN VALIDEZ DE PAGO)'), leftX + 10, boxY + 8, {
+          width: pageWidth - 20,
+        });
+      doc
+        .fillColor('#7f1d1d')
+        .font('Helvetica')
+        .fontSize(8.5)
+        .text(
+          sanitizePdfText(
+            `Motivo: ${input.canceladoMotivo || 'Cancelado por la administración'}${
+              input.canceladoAt ? `   |   Fecha de cancelación: ${input.canceladoAt}` : ''
+            }`
+          ),
+          leftX + 10,
+          boxY + 23,
+          { width: pageWidth - 20 }
+        );
+      doc.restore();
+
+      // Diagonal crimson watermark across receipt body
+      doc.save();
+      doc.fillOpacity(0.16);
+      doc.rotate(-32, { origin: [doc.page.width / 2, doc.page.height / 2 - 40] });
+      doc
+        .fillColor('#dc2626')
+        .font('Helvetica-Bold')
+        .fontSize(54)
+        .text('CANCELADO / ANULADO', 0, doc.page.height / 2 - 70, {
+          width: doc.page.width,
+          align: 'center',
+        });
+      doc.restore();
+    }
 
     // Unified Clinic Footer
     drawUnifiedFooter(doc, {

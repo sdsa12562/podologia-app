@@ -380,6 +380,8 @@ html.dark body {
 }
 
 html.dark .bg-slate-50,
+html.dark .bg-slate-50\/90,
+html.dark .bg-slate-50\/80,
 html.dark .bg-slate-50\/70,
 html.dark .bg-slate-50\/60 {
   background-color: #090f1d !important;
@@ -409,9 +411,15 @@ html.dark .ring-\[\#f6f8f7\] {
 }
 
 html.dark .bg-white,
+html.dark .bg-white\/95,
 html.dark .bg-white\/80,
-html.dark .bg-white\/95 {
+html.dark .bg-white\/70 {
   background-color: #162033 !important;
+}
+
+html.dark .hover\:bg-white\/70:hover,
+html.dark .hover\:bg-white:hover {
+  background-color: #1e293b !important;
 }
 
 html.dark .bg-slate-100,

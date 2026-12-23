@@ -96,6 +96,9 @@ export function App() {
   const [billingPresetPatient, setBillingPresetPatient] = useState<PatientPreset | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadCachedSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'appearance' | 'clinic' | 'backups' | 'security' | 'system'
+  >('appearance');
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [screenLocked, setScreenLocked] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
@@ -374,7 +377,10 @@ export function App() {
         user={user}
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={(tab) => {
+          setSettingsInitialTab(tab ?? 'appearance');
+          setSettingsOpen(true);
+        }}
         onOpenQuickSearch={() => setQuickSearchOpen(true)}
         onLockScreen={() => {
           setQuickSearchOpen(false);
@@ -464,9 +470,17 @@ export function App() {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         user={user}
         settings={settings}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          // Refresh user metadata (e.g., clears default-password warning once changed)
+          apiClient
+            .getCurrentUser()
+            .then((fresh) => setUser(fresh))
+            .catch(() => undefined);
+        }}
         onSettingsUpdated={(next) => setSettings(next)}
         onUpdateStatusChange={(hasUpdate) =>
           setSidebarBadges((prev) => ({ ...prev, updateAvailable: hasUpdate }))

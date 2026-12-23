@@ -1,8 +1,31 @@
+import Database from 'better-sqlite3';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { closeDb, getDataDir, getDb, getSetting, initDb, setSetting } from './db';
+
+const SECRET_SETTING_KEYS = [
+  'github_update_token',
+  'confirmafy_ical_url',
+  'mobile_bridge_token',
+];
+
+function scrubSecretsFromStagedDb(stagedDbPath: string): void {
+  try {
+    const tmpDb = new Database(stagedDbPath);
+    const stmt = tmpDb.prepare("UPDATE app_settings SET value = '' WHERE key = ?");
+    const tx = tmpDb.transaction(() => {
+      for (const k of SECRET_SETTING_KEYS) {
+        stmt.run(k);
+      }
+    });
+    tx();
+    tmpDb.close();
+  } catch (err) {
+    console.warn('[backup] Could not strip secret tokens from staged backup DB:', err);
+  }
+}
 
 export interface BackupFileInfo {
   filename: string;
@@ -183,19 +206,30 @@ export function listLocalBackups(dataDir = getDataDir()): BackupFileInfo[] {
 }
 
 /**
- * Creates a hot, crash-consistent SQLite backup + full copy of uploads/ packaged into a .zip archive.
+ * Creates a hot, crash-consistent SQLite backup (+ optional uploads/ copy) packaged into a .zip archive.
+ * Supports lightweight dbOnly backups and optional stripping of secret tokens from exported snapshots.
  */
 export async function createBackupZip(options?: {
   targetDir?: string;
   filename?: string;
   dataDir?: string;
+  dbOnly?: boolean;
+  excludeSecrets?: boolean;
 }): Promise<BackupFileInfo> {
   const dataDir = options?.dataDir ?? getDataDir();
   const targetDir = options?.targetDir ? path.resolve(options.targetDir) : getBackupsDir(dataDir);
   fs.mkdirSync(targetDir, { recursive: true });
 
+  const dbOnly = Boolean(options?.dbOnly);
+  const excludeSecrets =
+    options?.excludeSecrets !== undefined
+      ? options.excludeSecrets
+      : getSetting('backup_exclude_secrets', '1') === '1';
+
   const { stamp } = getLocalStamp();
-  const filename = options?.filename || `podologia-respaldo-${stamp}.zip`;
+  const filename =
+    options?.filename ||
+    (dbOnly ? `podologia-db-${stamp}.zip` : `podologia-respaldo-${stamp}.zip`);
   const zipPath = path.join(targetDir, filename);
 
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-backup-stage-'));
@@ -208,14 +242,20 @@ export async function createBackupZip(options?: {
     }
 
     // Use better-sqlite3 native online backup API for 100% consistent snapshot
-    await db.backup(path.join(stageDir, 'podologia.db'));
+    const stagedDbPath = path.join(stageDir, 'podologia.db');
+    await db.backup(stagedDbPath);
+    if (excludeSecrets) {
+      scrubSecretsFromStagedDb(stagedDbPath);
+    }
 
-    const uploadsSrc = path.join(dataDir, 'uploads');
-    const uploadsDest = path.join(stageDir, 'uploads');
-    if (fs.existsSync(uploadsSrc)) {
-      copyDirRecursive(uploadsSrc, uploadsDest);
-    } else {
-      fs.mkdirSync(uploadsDest, { recursive: true });
+    if (!dbOnly) {
+      const uploadsSrc = path.join(dataDir, 'uploads');
+      const uploadsDest = path.join(stageDir, 'uploads');
+      if (fs.existsSync(uploadsSrc)) {
+        copyDirRecursive(uploadsSrc, uploadsDest);
+      } else {
+        fs.mkdirSync(uploadsDest, { recursive: true });
+      }
     }
 
     fs.writeFileSync(
@@ -225,6 +265,8 @@ export async function createBackupZip(options?: {
           app: 'Podologia Clinica - Cuidando Tus Pies',
           createdAt: new Date().toISOString(),
           sourceDataDir: dataDir,
+          mode: dbOnly ? 'db_only' : 'full',
+          secretsExcluded: excludeSecrets,
         },
         null,
         2
@@ -247,8 +289,9 @@ export async function createBackupZip(options?: {
 }
 
 /**
- * Runs once per calendar day when automatic local backups are enabled,
- * keeping only the latest N daily backups (default 7).
+ * Runs once per calendar day when automatic local backups are enabled.
+ * In 'smart' mode (default): runs lightweight .db-only backups daily and a full .zip (with photos)
+ * once a week (Sunday or if 7+ days since last full backup) so SSD space stays low even with 1+ GB of photos.
  */
 export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promise<BackupFileInfo | null> {
   try {
@@ -261,6 +304,7 @@ export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promis
 
     const retentionRaw = Number(getSetting('auto_backup_retention', '7'));
     const retention = Number.isFinite(retentionRaw) && retentionRaw >= 1 ? Math.min(90, Math.round(retentionRaw)) : 7;
+    const mode = getSetting('auto_backup_mode', 'smart');
 
     const customDir = getSetting('auto_backup_dir', '').trim();
     let targetDir = getBackupsDir(dataDir);
@@ -276,9 +320,26 @@ export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promis
       }
     }
 
-    const filename = `auto-respaldo-${date}.zip`;
-    const created = await createBackupZip({ dataDir, targetDir, filename });
+    let dbOnly = false;
+    if (mode === 'db_only') {
+      dbOnly = true;
+    } else if (mode === 'smart') {
+      const isSunday = new Date().getDay() === 0;
+      const lastFullDate = getSetting('last_auto_full_backup_date', '');
+      let daysSinceFull = 999;
+      if (lastFullDate && /^\d{4}-\d{2}-\d{2}$/.test(lastFullDate)) {
+        const [y, m, d] = lastFullDate.split('-').map(Number);
+        daysSinceFull = Math.floor((Date.now() - new Date(y, m - 1, d).getTime()) / (1000 * 60 * 60 * 24));
+      }
+      dbOnly = !isSunday && daysSinceFull < 7;
+    }
+
+    const filename = dbOnly ? `auto-respaldo-db-${date}.zip` : `auto-respaldo-${date}.zip`;
+    const created = await createBackupZip({ dataDir, targetDir, filename, dbOnly });
     setSetting('last_auto_backup_date', date);
+    if (!dbOnly) {
+      setSetting('last_auto_full_backup_date', date);
+    }
 
     // Prune older auto backups beyond retention limit inside targetDir
     try {

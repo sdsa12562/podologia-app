@@ -112,7 +112,7 @@ function generatePdf(targetPath) {
       .font('Helvetica')
       .fontSize(8)
       .fillColor('#ffffff')
-      .text('100% Privado\nSin internet requerido\nVersión 1.0.7', margin + contentW - 128, 58, {
+      .text('100% Privado\nSin internet requerido\nVersión 1.0.8', margin + contentW - 128, 58, {
         width: 116,
         align: 'right',
         lineGap: 1.5,
@@ -147,15 +147,15 @@ function generatePdf(targetPath) {
         },
         {
           lead: 'Cambiar contraseña:',
-          text: 'Entra a Configuración (abajo izquierda) > Seguridad, contraseñas y personal > Cambiar mi contraseña.',
+          text: 'Entra a Configuración > Seguridad y Usuarios > Cambiar contraseña. Si ves la alerta "Clave inicial activa", cámbiala antes de capturar pacientes.',
         },
         {
-          lead: 'Permanecer conectada:',
-          text: 'Por seguridad la app pide clave al abrir. Si deseas entrar directo, marca "Mantener sesión iniciada" en el login.',
+          lead: 'Bloqueo de pantalla (Ctrl+L):',
+          text: 'Presiona Ctrl+L (o el botón "Bloquear pantalla") si te alejas del escritorio. Difumina expedientes sin cerrar consultas ni perder cambios.',
         },
         {
-          lead: 'Firma automática:',
-          text: 'En Configuración > Firma profesional guardada, Dinorah dibuja o sube su firma 1 vez para prellenar todos los PDFs.',
+          lead: 'Firma y datos de clínica:',
+          text: 'En Configuración > Clínica y Firma, Dinorah guarda su firma, dirección y cédula 1 vez para prellenar Consentimientos, PDFs y Confirmafy.',
         },
       ],
     });
@@ -187,8 +187,8 @@ function generatePdf(targetPath) {
           text: 'En Safari toca el botón Compartir (cuadro con flecha hacia arriba) > "Agregar a pantalla de inicio" > Agregar.',
         },
         {
-          lead: 'Uso diario:',
-          text: 'Ya no necesitas volver a escanear el QR. Abre el ícono en tu iPhone, toma la foto y llega al instante a la pantalla abierta en la PC.',
+          lead: 'Uso diario y zoom:',
+          text: 'Abre el ícono en tu iPhone, toma fotos de consulta o Pedigrafía y llegan al instante. Al tocar la comparativa puedes hacer zoom y deslizar la cortina Antes/Después.',
         },
       ],
     });
@@ -208,20 +208,20 @@ function generatePdf(targetPath) {
           text: 'En Configuración > Carpeta de datos (botón "Abrir en Explorador"). Ahí viven podologia.db y la carpeta uploads/.',
         },
         {
-          lead: 'Respaldo automático diario:',
-          text: 'Ya viene activo todos los días. En Configuración puedes elegir cuántos días conservar y apuntarlo a OneDrive, Google Drive o memoria USB.',
+          lead: 'Respaldo inteligente diario:',
+          text: 'Guarda copia diaria ligera (.db) y respaldo completo semanal con fotos (.zip), excluyendo tokens privados. Apúntalo a OneDrive, Google Drive o USB.',
         },
         {
           lead: 'Respaldo manual en 1 clic:',
-          text: 'Toca "Crear respaldo ahora (Carpeta / USB)" para guardar un .zip completo con expedientes, fotos y PDFs en una memoria USB.',
-        },
-        {
-          lead: 'Descargar base de datos:',
-          text: 'Usa "Descargar base de datos (.db)" si necesitas una copia directa del archivo SQLite.',
+          text: 'Toca "Crear respaldo ahora (Carpeta / USB)" para exportar un .zip completo a una memoria USB, o "Descargar (.db)" para copiar solo SQLite.',
         },
         {
           lead: 'Cómo restaurar (Admin):',
-          text: 'En Configuración > Respaldos toca "Restaurar" en un respaldo listado o elige un .zip desde USB. Antes de reemplazar, la app crea copia de seguridad.',
+          text: 'En Configuración > Respaldos toca "Restaurar" o elige un .zip desde USB. Antes de reemplazar, la app crea copia de seguridad automática.',
+        },
+        {
+          lead: 'Importación masiva (CSV):',
+          text: 'En Expedientes > "Importar CSV" puedes cargar listas de pacientes (Excel / contactos del celular) y migrar carpetas antiguas con el Escáner OCR.',
         },
       ],
     });
@@ -238,23 +238,23 @@ function generatePdf(targetPath) {
       bullets: [
         {
           lead: 'Salto rápido (Ctrl + K):',
-          text: 'Presiona Ctrl + K (o la barra "Buscar paciente...") desde cualquier pantalla para abrir un paciente o cambiar de módulo en 1 segundo.',
+          text: 'Presiona Ctrl + K desde cualquier módulo para buscar y abrir un expediente o cambiar de pantalla en 1 segundo.',
         },
         {
-          lead: 'Más espacio en pantalla:',
-          text: 'Usa el botón « arriba del menú izquierdo para colapsarlo a barra de íconos al trabajar en Mapa Podal o Cobros.',
+          lead: 'Evaluación Pie Diabético:',
+          text: 'En pacientes con Diabetes, la consulta activa la lista clínica rápida (pulsos, monofilamento, integridad de piel, calzado y riesgo).',
         },
         {
           lead: 'Consulta en 1 solo flujo:',
-          text: 'Consentimiento > Diagnóstico ("Cargar Mapa anterior" + "Insumos") > Cobro (precios VIP automáticos) > Próxima cita > Enviar por WhatsApp.',
+          text: 'Consentimiento > Diagnóstico (Mapa anterior, Pedigrafía + fotos Antes/Después) > Cobro (tarifa VIP) > Próxima cita > WhatsApp.',
         },
         {
-          lead: 'Pacientes VIP y estatus:',
-          text: 'Activo = consulta en los últimos 3 meses. VIP dorado = 3 o más consultas en el año actual (o marcado manualmente).',
+          lead: 'Pacientes VIP y Archivo:',
+          text: 'Activo = consulta en 3 meses. VIP = 3+ consultas al año. La Administradora puede Archivar expedientes duplicados sin borrar historial.',
         },
         {
           lead: 'Actualizar versión (GitHub):',
-          text: 'En Configuración > Actualizaciones del sistema > "Buscar actualizaciones". Instala nuevas versiones (1.0.1+) sin borrar ningún expediente.',
+          text: 'En Configuración > Sistema > "Buscar actualizaciones". Descarga, instala y reinicia automáticamente sin borrar ningún expediente.',
         },
       ],
     });

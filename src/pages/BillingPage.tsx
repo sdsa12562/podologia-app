@@ -317,6 +317,7 @@ export function BillingPage({
   const [exportingCash, setExportingCash] = useState<'pdf' | 'csv' | null>(null);
   const [voidingTicket, setVoidingTicket] = useState<Ticket | null>(null);
   const [voidReason, setVoidReason] = useState('');
+  const [voidLinkedWarning, setVoidLinkedWarning] = useState<string | null>(null);
   const [submittingVoid, setSubmittingVoid] = useState(false);
   const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<Expense | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
@@ -800,7 +801,7 @@ export function BillingPage({
     }
   }
 
-  async function handleConfirmVoidTicket(event: React.FormEvent) {
+  async function handleConfirmVoidTicket(event: React.FormEvent, forceReverseAbonos = false) {
     event.preventDefault();
     if (!voidingTicket) return;
     if (voidReason.trim().length < 3) {
@@ -809,16 +810,25 @@ export function BillingPage({
     }
     setSubmittingVoid(true);
     setError(null);
+    if (!forceReverseAbonos) {
+      setVoidLinkedWarning(null);
+    }
     try {
-      await apiClient.voidTicket(voidingTicket.id, voidReason.trim());
+      await apiClient.voidTicket(voidingTicket.id, voidReason.trim(), forceReverseAbonos);
       setNotice(
-        `Comprobante ${voidingTicket.folio} anulado correctamente (stock, saldo y bitácora actualizados).`
+        `Comprobante ${voidingTicket.folio} anulado correctamente (PDF sellado como CANCELADO, stock, saldo y bitácora actualizados).`
       );
       setVoidingTicket(null);
       setVoidReason('');
+      setVoidLinkedWarning(null);
       await Promise.all([loadCashData(), loadCatalogs()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo anular el comprobante.');
+      const msg = err instanceof Error ? err.message : 'No se pudo anular el comprobante.';
+      if (!forceReverseAbonos && /abono/i.test(msg)) {
+        setVoidLinkedWarning(msg);
+      } else {
+        setError(msg);
+      }
     } finally {
       setSubmittingVoid(false);
     }
@@ -2471,7 +2481,7 @@ export function BillingPage({
               corte de caja, se devolverá el stock de productos vendidos, se ajustará el saldo y se
               registrará en la Bitácora.
             </p>
-            <form onSubmit={(e) => void handleConfirmVoidTicket(e)} className="mt-4 space-y-4">
+            <form onSubmit={(e) => void handleConfirmVoidTicket(e, false)} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
                   Motivo de cancelación (obligatorio)
@@ -2487,22 +2497,45 @@ export function BillingPage({
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-none"
                 />
               </div>
+
+              {voidLinkedWarning && (
+                <div className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950">
+                  <p className="font-bold">⚠️ Abonos vinculados detectados</p>
+                  <p className="mt-1">{voidLinkedWarning}</p>
+                  <button
+                    type="button"
+                    disabled={submittingVoid}
+                    onClick={(e) => void handleConfirmVoidTicket(e, true)}
+                    className="mt-2.5 min-h-[38px] w-full rounded-xl bg-amber-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-amber-800 disabled:opacity-50"
+                  >
+                    {submittingVoid
+                      ? 'Anulando y revirtiendo abonos...'
+                      : 'Sí, anular comprobante y revertir abonos vinculados'}
+                  </button>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2.5">
                 <button
                   type="button"
                   disabled={submittingVoid}
-                  onClick={() => setVoidingTicket(null)}
+                  onClick={() => {
+                    setVoidingTicket(null);
+                    setVoidLinkedWarning(null);
+                  }}
                   className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
                 >
                   Cerrar
                 </button>
-                <button
-                  type="submit"
-                  disabled={submittingVoid}
-                  className="min-h-[42px] rounded-xl bg-red-600 px-5 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  {submittingVoid ? 'Anulando...' : 'Sí, anular comprobante'}
-                </button>
+                {!voidLinkedWarning && (
+                  <button
+                    type="submit"
+                    disabled={submittingVoid}
+                    className="min-h-[42px] rounded-xl bg-red-600 px-5 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    {submittingVoid ? 'Anulando...' : 'Sí, anular comprobante'}
+                  </button>
+                )}
               </div>
             </form>
           </div>

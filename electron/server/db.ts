@@ -324,6 +324,40 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 `;
 
+const PERFORMANCE_INDEXES_SQL = `
+-- Secondary performance indexes for 700+ patients / multi-year clinical scale
+CREATE INDEX IF NOT EXISTS idx_patients_archivado
+  ON patients (archivado);
+CREATE INDEX IF NOT EXISTS idx_visits_patient_fecha
+  ON visits (patient_id, fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_visits_fecha
+  ON visits (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_appointments_patient_fecha
+  ON appointments (patient_id, fecha_hora DESC);
+CREATE INDEX IF NOT EXISTS idx_appointments_fecha_estado
+  ON appointments (fecha_hora, estado);
+CREATE INDEX IF NOT EXISTS idx_tickets_patient_fecha
+  ON tickets (patient_id, fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_visit_id
+  ON tickets (visit_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_fecha_estado
+  ON tickets (fecha DESC, estado);
+CREATE INDEX IF NOT EXISTS idx_ticket_items_ticket_id
+  ON ticket_items (ticket_id);
+CREATE INDEX IF NOT EXISTS idx_visit_photos_visit_id
+  ON visit_photos (visit_id);
+CREATE INDEX IF NOT EXISTS idx_documents_patient_tipo
+  ON documents (patient_id, tipo);
+CREATE INDEX IF NOT EXISTS idx_debt_payments_patient_fecha
+  ON debt_payments (patient_id, fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_debt_payments_ticket_id
+  ON debt_payments (ticket_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_fecha
+  ON expenses (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_podograma_reports_patient_fecha
+  ON podograma_reports (patient_id, fecha DESC);
+`;
+
 export function getDataDir(): string {
   if (!currentDataDir) {
     throw new Error('Database has not been initialized yet. Call initDb(dataDir) first.');
@@ -370,11 +404,21 @@ export function initDb(dataDir: string): Database.Database {
     normalizeSpanish(input)
   );
 
-  db.exec(SCHEMA_SQL);
-  ensureSchemaMigrations(db);
-  seedDefaultUsers(db);
-  seedDefaultServices(db);
-  seedDefaultSettings(db);
+  try {
+    db.exec(SCHEMA_SQL);
+    ensureSchemaMigrations(db);
+    db.exec(PERFORMANCE_INDEXES_SQL);
+    seedDefaultUsers(db);
+    seedDefaultServices(db);
+    seedDefaultSettings(db);
+  } catch (err) {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 
   dbInstance = db;
   currentDataDir = dataDir;
@@ -397,6 +441,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!colNames.has('antecedentes_familiares')) {
     db.exec('ALTER TABLE patients ADD COLUMN antecedentes_familiares TEXT');
+  }
+  if (!colNames.has('archivado')) {
+    db.exec('ALTER TABLE patients ADD COLUMN archivado INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
   }
 
   const svcCols = db.prepare('PRAGMA table_info(services_catalog)').all() as { name: string }[];
@@ -519,6 +572,13 @@ function seedDefaultSettings(db: Database.Database): void {
     ['confirmafy_dashboard_url', 'https://app.confirmafy.com'],
     ['confirmafy_ical_url', ''],
     ['idle_lock_minutes', '15'],
+    ['clinic_address', 'Independencia y Constitución local 13, Plaza Aztlán'],
+    ['clinic_phone', '6272797509'],
+    ['clinic_email', 'dinorahsalasblancarte'],
+    ['clinic_web', 'cuidandotuspies'],
+    ['clinic_cedula', ''],
+    ['auto_backup_mode', 'smart'],
+    ['backup_exclude_secrets', '1'],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {

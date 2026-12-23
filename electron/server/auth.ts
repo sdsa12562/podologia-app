@@ -20,6 +20,7 @@ interface TokenPayload {
   role: 'podologa' | 'asistente';
   exp: number;
   jti: string;
+  tv?: number;
 }
 
 const SESSION_DURATION_MS = 1000 * 60 * 60 * 16; // 16-hour clinical workday session
@@ -64,15 +65,20 @@ function base64UrlDecode(input: string): string {
 /**
  * Creates a compact HMAC-SHA256 signed session token for local and LAN clients.
  */
-export function issueSessionToken(user: AuthenticatedRequestUser, rememberMe = false): string {
+export function issueSessionToken(
+  user: AuthenticatedRequestUser,
+  rememberMe = false,
+  tokenVersion = 1
+): string {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payloadObj: TokenPayload = {
     sub: user.id,
     username: user.username,
     role: user.role,
-    // exp === 0 means indefinite ("Mantener sesión iniciada") until explicit logout
+    // exp === 0 means indefinite ("Mantener sesión iniciada") until explicit logout or password change
     exp: rememberMe ? 0 : Date.now() + SESSION_DURATION_MS,
     jti: crypto.randomBytes(12).toString('hex'),
+    tv: tokenVersion,
   };
   const payload = base64UrlEncode(JSON.stringify(payloadObj));
   const signature = crypto
@@ -149,12 +155,23 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 
   const db = getDb();
   const user = db
-    .prepare('SELECT id, username, role, nombre_completo, activo FROM users WHERE id = ?')
-    .get(payload.sub) as Omit<UserRecord, 'password_hash'> | undefined;
+    .prepare(
+      'SELECT id, username, role, nombre_completo, activo, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ?'
+    )
+    .get(payload.sub) as (Omit<UserRecord, 'password_hash'> & { token_version: number }) | undefined;
 
   if (!user || user.activo !== 1) {
     res.status(401).json({
       error: 'La cuenta de usuario no está activa. Contacta a la podóloga.',
+    });
+    return;
+  }
+
+  // Invalidate old tokens immediately if the user's password was changed/reset (survives restarts)
+  const expectedTv = Number(user.token_version ?? 1);
+  if (payload.tv !== undefined && payload.tv !== expectedTv) {
+    res.status(401).json({
+      error: 'Tu contraseña fue actualizada. Por seguridad, vuelve a iniciar sesión.',
     });
     return;
   }

@@ -13,11 +13,12 @@ import {
   ScrollText,
   Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   UserCircle2,
   Users,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { User } from '../types';
 import { isFramelessWindowsDesktop } from './TitleBar';
 
@@ -43,7 +44,7 @@ interface LayoutProps {
   user: User;
   activeNav: ActiveNavSection;
   onSelectNav: (nav: ActiveNavSection) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (initialTab?: 'appearance' | 'clinic' | 'backups' | 'security' | 'system') => void;
   onOpenQuickSearch: () => void;
   onLockScreen?: () => void;
   onLogout: () => void;
@@ -118,10 +119,25 @@ export function Layout({
   customFooter,
   children,
 }: LayoutProps) {
-  const [collapsed, setCollapsed] = useState<boolean>(() => loadSidebarCollapsed());
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => loadSidebarCollapsed() || (typeof window !== 'undefined' && window.innerWidth <= 1040)
+  );
   const hasFramelessBar = isFramelessWindowsDesktop();
   const isAdmin = user.role === 'podologa';
   const roleLabel = isAdmin ? 'Podóloga (Administradora)' : 'Asistente';
+
+  // Auto-collapse sidebar on half-screen / narrow windows (e.g., 960x680 next to WhatsApp Web)
+  useEffect(() => {
+    function handleResize() {
+      if (window.innerWidth <= 1040) {
+        setCollapsed(true);
+      } else {
+        setCollapsed(loadSidebarCollapsed());
+      }
+    }
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   function toggleCollapsed() {
     setCollapsed((prev) => {
@@ -388,7 +404,7 @@ export function Layout({
 
               <button
                 type="button"
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings()}
                 title="Configuración y actualizaciones"
                 aria-label="Configuración"
                 className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
@@ -411,6 +427,20 @@ export function Layout({
             </div>
           ) : (
             <>
+              {isAdmin && user.using_default_passwords && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings('security')}
+                  className="mb-2.5 flex w-full items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-left text-[11px] font-bold text-amber-950 transition hover:bg-amber-100"
+                  title="Cambia las contraseñas iniciales por seguridad antes de cargar expedientes reales"
+                >
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
+                  <span className="leading-tight">
+                    Clave inicial activa · Toca para cambiarla
+                  </span>
+                </button>
+              )}
+
               <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3">
                 <div className="keep-circle flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
                   {isAdmin ? (
@@ -445,7 +475,7 @@ export function Layout({
 
                 <button
                   type="button"
-                  onClick={onOpenSettings}
+                  onClick={() => onOpenSettings()}
                   className="relative flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800"
                 >
                   <Settings className="h-4 w-4" />

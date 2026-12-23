@@ -6,6 +6,7 @@ export interface User {
   role: UserRole;
   nombre_completo: string;
   activo?: number;
+  using_default_passwords?: boolean;
 }
 
 export interface Patient {
@@ -47,6 +48,7 @@ export interface Patient {
   contador_lealtad: number;
   recompensa_disponible: number;
   saldo_pendiente: number;
+  archivado?: number;
   created_at: string;
   estado_expediente?: 'activo' | 'inactivo';
   last_visit_date?: string | null;
@@ -100,7 +102,8 @@ export type PatientFilter =
   | 'recurrent'
   | 'vip'
   | 'debt'
-  | 'out_of_scope';
+  | 'out_of_scope'
+  | 'archived';
 
 export interface PatientSummaryCounts {
   total: number;
@@ -112,6 +115,7 @@ export interface PatientSummaryCounts {
   vip: number;
   debt: number;
   out_of_scope: number;
+  archived?: number;
 }
 
 export interface PatientsListResponse {
@@ -647,6 +651,13 @@ export interface AppSettings {
   confirmafy_dashboard_url?: string;
   confirmafy_ical_url?: string;
   idle_lock_minutes?: number;
+  clinic_address?: string;
+  clinic_phone?: string;
+  clinic_email?: string;
+  clinic_web?: string;
+  clinic_cedula?: string;
+  auto_backup_mode?: 'smart' | 'full' | 'db_only';
+  backup_exclude_secrets?: boolean;
 }
 
 export interface UpdateCheckResult {

@@ -94,7 +94,9 @@ jobs:
             Write-Error "Installer not found at $exe"
             exit 1
           }
+          $commitMsg = git log -1 --pretty=%B
+          $notes = "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus expedientes, fotos, firmas y respaldos locales se conservan intactos.`n`n### Cambios en v$ver`n$commitMsg"
           gh release create $tag $exe `
             --target $env:GITHUB_SHA `
             --title "Cuidando Tus Pies v$ver" `
-            --notes "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus expedientes, fotos, firmas y respaldos locales se conservan intactos."
+            --notes $notes

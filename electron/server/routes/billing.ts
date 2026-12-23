@@ -774,9 +774,11 @@ router.post('/tickets', async (req, res, next) => {
 
 /**
  * Admin-only: void/cancel an emitted ticket with a mandatory reason logged to Bitácora.
- * Automatically restores deducted product stock, reverses pending balance, and adjusts loyalty.
+ * Protects against orphaned abonos (debt_payments), restores deducted product stock,
+ * reverses pending balance, adjusts loyalty, and stamps the ticket PDF with CANCELADO / ANULADO.
  */
-router.post('/tickets/:ticketId/void', (req, res) => {
+router.post('/tickets/:ticketId/void', async (req, res, next) => {
+  try {
   if (req.user?.role !== 'podologa') {
     res.status(403).json({
       error: 'Solo la podóloga (administradora) puede cancelar o anular un cobro emitido.',
@@ -798,6 +800,8 @@ router.post('/tickets/:ticketId/void', (req, res) => {
     return;
   }
 
+  const forceReverseAbonos = Boolean(req.body?.force_reverse_abonos);
+
   const db = getDb();
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId) as
     | TicketRecord
@@ -808,6 +812,24 @@ router.post('/tickets/:ticketId/void', (req, res) => {
   }
   if (ticket.estado === 'cancelado') {
     res.status(400).json({ error: 'Este comprobante ya fue cancelado anteriormente.' });
+    return;
+  }
+
+  // Check for linked debt_payments (abonos) so Corte de Caja is never left out of sync
+  const linkedAbonos = db
+    .prepare('SELECT id, monto, fecha FROM debt_payments WHERE ticket_id = ?')
+    .all(ticketId) as { id: number; monto: number; fecha: string }[];
+  const linkedAbonosTotal = round2(linkedAbonos.reduce((sum, a) => sum + Number(a.monto || 0), 0));
+
+  if (linkedAbonos.length > 0 && !forceReverseAbonos) {
+    res.status(409).json({
+      error: `Este comprobante tiene ${linkedAbonos.length} abono(s) registrado(s) por $${linkedAbonosTotal.toFixed(
+        2
+      )} MXN. Para evitar descuadres en Corte de Caja, confirma si deseas cancelar también esos abonos vinculados.`,
+      hasLinkedAbonos: true,
+      linkedAbonosCount: linkedAbonos.length,
+      linkedAbonosTotal,
+    });
     return;
   }
 
@@ -825,6 +847,10 @@ router.post('/tickets/:ticketId/void', (req, res) => {
            cancelado_by = ?
        WHERE id = ?`
     ).run(motivo, req.user?.id ?? null, ticketId);
+
+    if (linkedAbonos.length > 0) {
+      db.prepare('DELETE FROM debt_payments WHERE ticket_id = ?').run(ticketId);
+    }
 
     // Restore product stock that was deducted when this ticket was emitted
     for (const item of items) {
@@ -852,12 +878,13 @@ router.post('/tickets/:ticketId/void', (req, res) => {
       }
     }
 
-    // Reverse generated pending debt and loyalty counter on the patient
+    // Reverse only the still-unpaid portion of saldo_generado (if abonos already paid part of it)
     const pat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as
       | PatientRecord
       | undefined;
     if (pat) {
-      const nextSaldo = round2(Math.max(0, (pat.saldo_pendiente || 0) - (ticket.saldo_generado || 0)));
+      const remainingDebtFromTicket = round2(Math.max(0, (ticket.saldo_generado || 0) - linkedAbonosTotal));
+      const nextSaldo = round2(Math.max(0, (pat.saldo_pendiente || 0) - remainingDebtFromTicket));
       let nextLoyalty = pat.contador_lealtad;
       let nextReward = pat.recompensa_disponible;
       if (ticket.uso_recompensa_lealtad === 1) {
@@ -899,17 +926,62 @@ router.post('/tickets/:ticketId/void', (req, res) => {
   const rawPat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as PatientRecord;
   const updatedPatient = enrichBillingPatient(db, rawPat);
 
+  // Re-stamp the existing ticket PDF on disk with the crimson CANCELADO / ANULADO watermark
+  if (ticket.pdf_path) {
+    const fullPdfPath = resolveUploadPathSafe(ticket.pdf_path);
+    if (fullPdfPath) {
+      try {
+        await generateTicketPdf({
+          outputPath: fullPdfPath,
+          folio: updatedRow.folio,
+          fecha: updatedRow.fecha,
+          patient: rawPat,
+          items,
+          subtotal: updatedRow.subtotal,
+          descuento: updatedRow.descuento,
+          usoRecompensaLealtad: updatedRow.uso_recompensa_lealtad === 1,
+          total: updatedRow.total,
+          montoPagado: updatedRow.monto_pagado,
+          saldoGenerado: updatedRow.saldo_generado,
+          saldoPendienteActual: rawPat.saldo_pendiente,
+          metodoPago: updatedRow.metodo_pago,
+          desglosePago: hydrated.desglose_pago,
+          atendidoPor: updatedRow.created_by_name || 'Dinorah Salas Blancarte',
+          contadorLealtadActual: rawPat.contador_lealtad,
+          recompensaDisponibleActual: rawPat.recompensa_disponible,
+          cancelado: true,
+          canceladoMotivo: motivo,
+          canceladoAt: updatedRow.cancelado_at ?? null,
+        });
+      } catch (pdfErr) {
+        console.warn('[billing] Could not restamp voided ticket PDF:', pdfErr);
+      }
+    }
+  }
+
   logActivity({
     user: req.user,
     module: 'billing',
     action: 'ticket_void',
     entityType: 'ticket',
     entityId: ticketId,
-    summary: `Anuló comprobante ${ticket.folio} (${updatedRow.patient_apellidos}, ${updatedRow.patient_nombres}, $${ticket.total.toFixed(2)}) — Motivo: ${motivo}`,
-    details: { folio: ticket.folio, total: ticket.total, monto_pagado: ticket.monto_pagado, motivo },
+    summary: `Anuló comprobante ${ticket.folio} (${updatedRow.patient_apellidos}, ${updatedRow.patient_nombres}, $${ticket.total.toFixed(2)}) — Motivo: ${motivo}${
+      linkedAbonos.length > 0 ? ` (+${linkedAbonos.length} abono(s) revertido(s) por $${linkedAbonosTotal.toFixed(2)})` : ''
+    }`,
+    details: {
+      folio: ticket.folio,
+      total: ticket.total,
+      monto_pagado: ticket.monto_pagado,
+      motivo,
+      reversed_abonos_count: linkedAbonos.length,
+      reversed_abonos_total: linkedAbonosTotal,
+    },
   });
 
   res.json({ ticket: hydrated, patient: updatedPatient });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
@@ -976,6 +1048,9 @@ router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
         atendidoPor: ticketRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
         contadorLealtadActual: patient.contador_lealtad,
         recompensaDisponibleActual: patient.recompensa_disponible,
+        cancelado: ticketRow.estado === 'cancelado',
+        canceladoMotivo: ticketRow.cancelado_motivo ?? null,
+        canceladoAt: ticketRow.cancelado_at ?? null,
       });
       if (!ticketRow.pdf_path) {
         db.prepare('UPDATE tickets SET pdf_path = ? WHERE id = ?').run(relativePdfPath, ticketId);

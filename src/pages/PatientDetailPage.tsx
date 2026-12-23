@@ -1,5 +1,7 @@
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Award,
   CalendarDays,
@@ -168,6 +170,28 @@ export function PatientDetailPage({
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+
+  async function handleToggleArchive() {
+    if (!patient || archiving) return;
+    setArchiving(true);
+    setError(null);
+    try {
+      const nextArchived = patient.archivado !== 1;
+      const updated = await apiClient.archivePatient(patient.id, nextArchived);
+      setPatient(updated);
+      setConfirmDelete(false);
+      toast.success(
+        nextArchived
+          ? `Expediente archivado: ${updated.apellidos}, ${updated.nombres} (historial conservado).`
+          : `Expediente restaurado a la lista activa: ${updated.apellidos}, ${updated.nombres}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cambiar el estado de archivo.');
+    } finally {
+      setArchiving(false);
+    }
+  }
 
   // Phase 2 modals
   const [visitModalOpen, setVisitModalOpen] = useState(false);
@@ -718,6 +742,25 @@ export function PatientDetailPage({
                 >
                   <Edit3 className="h-4 w-4 text-slate-500" />
                   <span>Editar</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={archiving}
+                  onClick={() => void handleToggleArchive()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
+                  title={
+                    patient.archivado === 1
+                      ? 'Restaurar este expediente a la lista diaria'
+                      : 'Ocultar de la lista diaria sin borrar historial clínico'
+                  }
+                >
+                  {patient.archivado === 1 ? (
+                    <ArchiveRestore className="h-4 w-4 text-emerald-700" />
+                  ) : (
+                    <Archive className="h-4 w-4 text-slate-500" />
+                  )}
+                  <span>{patient.archivado === 1 ? 'Restaurar' : 'Archivar'}</span>
                 </button>
 
                 <button

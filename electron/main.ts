@@ -272,6 +272,21 @@ async function createMainWindow(serverUrl: string): Promise<void> {
     }
   });
 
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Seguir editando', 'Salir sin guardar'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Cambios clínicos sin guardar',
+      message: 'Tienes una consulta o formulario clínico con cambios sin guardar.',
+      detail: 'Si cierras la aplicación ahora, se perderán los datos no guardados.',
+    });
+    if (choice === 1) {
+      event.preventDefault();
+    }
+  });
+
   win.once('ready-to-show', () => {
     win.show();
   });

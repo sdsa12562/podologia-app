@@ -76,13 +76,14 @@ function buildReportsOverview(months: number | 'all') {
     periodStartIso = formatLocalIso(startDt);
   }
 
-  // 1. Patients + active/inactive/VIP calculation
+  // 1. Non-archived patients + active/inactive/VIP calculation
   const patientRows = db
     .prepare(
       `SELECT p.*,
         (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
         (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
-       FROM patients p`
+       FROM patients p
+       WHERE COALESCE(p.archivado, 0) = 0`
     )
     .all({ yearStartIso, yearEndIso }) as (PatientRecord & {
     last_visit_date: string | null;
@@ -254,13 +255,18 @@ function buildReportsOverview(months: number | 'all') {
     }
   }
 
+  // Only include standalone POS service tickets (visit_id IS NULL) to avoid double-counting
+  // consultations whose procedures are already counted from visits.procedimientos_json
   const billedServiceRows = periodStartIso
     ? (db
         .prepare(
           `SELECT ti.descripcion, SUM(ti.cantidad) AS total_qty
            FROM ticket_items ti
            INNER JOIN tickets t ON t.id = ti.ticket_id
-           WHERE ti.item_tipo = 'servicio' AND (t.estado IS NULL OR t.estado != 'cancelado') AND t.fecha >= ?
+           WHERE ti.item_tipo = 'servicio'
+             AND t.visit_id IS NULL
+             AND (t.estado IS NULL OR t.estado != 'cancelado')
+             AND t.fecha >= ?
            GROUP BY ti.descripcion`
         )
         .all(periodStartIso) as { descripcion: string; total_qty: number }[])
@@ -269,7 +275,9 @@ function buildReportsOverview(months: number | 'all') {
           `SELECT ti.descripcion, SUM(ti.cantidad) AS total_qty
            FROM ticket_items ti
            INNER JOIN tickets t ON t.id = ti.ticket_id
-           WHERE ti.item_tipo = 'servicio' AND (t.estado IS NULL OR t.estado != 'cancelado')
+           WHERE ti.item_tipo = 'servicio'
+             AND t.visit_id IS NULL
+             AND (t.estado IS NULL OR t.estado != 'cancelado')
            GROUP BY ti.descripcion`
         )
         .all() as { descripcion: string; total_qty: number }[]);

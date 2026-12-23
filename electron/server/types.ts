@@ -7,6 +7,7 @@ export interface UserRecord {
   role: UserRole;
   nombre_completo: string;
   activo: number;
+  token_version?: number;
 }
 
 export interface PublicUser {
@@ -15,6 +16,7 @@ export interface PublicUser {
   role: UserRole;
   nombre_completo: string;
   activo: number;
+  using_default_passwords?: boolean;
 }
 
 export interface PatientRecord {
@@ -56,6 +58,7 @@ export interface PatientRecord {
   contador_lealtad: number;
   recompensa_disponible: number;
   saldo_pendiente: number;
+  archivado?: number;
   created_at: string;
   // Computed dynamically on read
   estado_expediente?: 'activo' | 'inactivo';

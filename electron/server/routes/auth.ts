@@ -11,6 +11,59 @@ import type { PublicUser, UserRecord } from '../types';
 
 const router = Router();
 
+// Simple brute-force protection: 5 failed attempts -> 60s cooldown per key
+const RATE_LIMIT_MAX_ATTEMPTS = 5;
+const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
+const failedAuthAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+function checkAuthRateLimit(key: string): { blocked: boolean; retryAfterSec: number } {
+  const entry = failedAuthAttempts.get(key);
+  if (!entry) return { blocked: false, retryAfterSec: 0 };
+  const now = Date.now();
+  if (entry.lockedUntil > now) {
+    return {
+      blocked: true,
+      retryAfterSec: Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000)),
+    };
+  }
+  if (entry.lockedUntil > 0 && entry.lockedUntil <= now) {
+    failedAuthAttempts.delete(key);
+  }
+  return { blocked: false, retryAfterSec: 0 };
+}
+
+function recordAuthFailure(key: string): { locked: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const prev = failedAuthAttempts.get(key) ?? { count: 0, lockedUntil: 0 };
+  const nextCount = prev.count + 1;
+  if (nextCount >= RATE_LIMIT_MAX_ATTEMPTS) {
+    failedAuthAttempts.set(key, { count: nextCount, lockedUntil: now + RATE_LIMIT_COOLDOWN_MS });
+    return { locked: true, retryAfterSec: Math.ceil(RATE_LIMIT_COOLDOWN_MS / 1000) };
+  }
+  failedAuthAttempts.set(key, { count: nextCount, lockedUntil: 0 });
+  return { locked: false, retryAfterSec: 0 };
+}
+
+function clearAuthFailures(key: string): void {
+  failedAuthAttempts.delete(key);
+}
+
+function checkDefaultPasswordsStillActive(): boolean {
+  try {
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT username, password_hash FROM users WHERE username IN ('podologa', 'asistente') AND activo = 1")
+      .all() as { username: string; password_hash: string }[];
+    for (const r of rows) {
+      if (r.username === 'podologa' && verifyPassword('podologia123', r.password_hash)) return true;
+      if (r.username === 'asistente' && verifyPassword('asistente123', r.password_hash)) return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 /**
  * Returns active clinical profiles (without secrets) so the touch-friendly login screen
  * can display 1-tap profile buttons for Podologa and Asistente.
@@ -40,17 +93,37 @@ router.post('/login', (req, res) => {
     return;
   }
 
+  const rateKey = `login:${rawUsername}`;
+  const limit = checkAuthRateLimit(rateKey);
+  if (limit.blocked) {
+    res.status(429).json({
+      error: `Demasiados intentos fallidos. Espera ${limit.retryAfterSec} segundos antes de intentar de nuevo.`,
+      retryAfterSec: limit.retryAfterSec,
+    });
+    return;
+  }
+
   const db = getDb();
   const user = db
     .prepare('SELECT * FROM users WHERE LOWER(username) = ? AND activo = 1')
     .get(rawUsername) as UserRecord | undefined;
 
   if (!user || !verifyPassword(rawPassword, user.password_hash)) {
+    const fail = recordAuthFailure(rateKey);
+    if (fail.locked) {
+      res.status(429).json({
+        error: `Demasiados intentos fallidos (5). Por seguridad, espera ${fail.retryAfterSec} segundos antes de intentar de nuevo.`,
+        retryAfterSec: fail.retryAfterSec,
+      });
+      return;
+    }
     res.status(401).json({
       error: 'Usuario o contraseña incorrectos. Verifica tus datos e intenta de nuevo.',
     });
     return;
   }
+
+  clearAuthFailures(rateKey);
 
   const publicUser: PublicUser = {
     id: user.id,
@@ -58,10 +131,13 @@ router.post('/login', (req, res) => {
     role: user.role,
     nombre_completo: user.nombre_completo,
     activo: user.activo,
+    ...(user.role === 'podologa'
+      ? { using_default_passwords: checkDefaultPasswordsStillActive() }
+      : {}),
   };
 
   const rememberMe = Boolean(req.body?.rememberMe);
-  const token = issueSessionToken(publicUser, rememberMe);
+  const token = issueSessionToken(publicUser, rememberMe, Number(user.token_version ?? 1));
   logActivity({
     user: publicUser,
     module: 'auth',
@@ -72,7 +148,13 @@ router.post('/login', (req, res) => {
 });
 
 router.get('/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  const isAdmin = req.user?.role === 'podologa';
+  res.json({
+    user: {
+      ...req.user,
+      ...(isAdmin ? { using_default_passwords: checkDefaultPasswordsStillActive() } : {}),
+    },
+  });
 });
 
 /**
@@ -85,14 +167,32 @@ router.post('/verify-password', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Ingresa tu contraseña para desbloquear la pantalla.' });
     return;
   }
+  const rateKey = `unlock:${req.user!.id}`;
+  const limit = checkAuthRateLimit(rateKey);
+  if (limit.blocked) {
+    res.status(429).json({
+      error: `Demasiados intentos fallidos. Espera ${limit.retryAfterSec} segundos antes de desbloquear.`,
+      retryAfterSec: limit.retryAfterSec,
+    });
+    return;
+  }
   const db = getDb();
   const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ? AND activo = 1').get(
     req.user!.id
   ) as { id: number; password_hash: string } | undefined;
   if (!user || !verifyPassword(rawPassword, user.password_hash)) {
+    const fail = recordAuthFailure(rateKey);
+    if (fail.locked) {
+      res.status(429).json({
+        error: `Demasiados intentos fallidos (5). Espera ${fail.retryAfterSec} segundos antes de intentar de nuevo.`,
+        retryAfterSec: fail.retryAfterSec,
+      });
+      return;
+    }
     res.status(401).json({ error: 'Contraseña incorrecta. Intenta de nuevo.' });
     return;
   }
+  clearAuthFailures(rateKey);
   res.json({ ok: true });
 });
 
@@ -136,9 +236,23 @@ router.post('/change-password', requireAuth, (req, res) => {
     return;
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-    hashPassword(newPassword),
-    user.id
+  db.prepare(
+    'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+  ).run(hashPassword(newPassword), user.id);
+
+  // Re-issue a fresh token for the current session so changing your own password keeps you signed in cleanly
+  const freshTvRow = db
+    .prepare('SELECT COALESCE(token_version, 1) AS token_version FROM users WHERE id = ?')
+    .get(user.id) as { token_version: number };
+  const refreshedToken = issueSessionToken(
+    {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      nombre_completo: user.nombre_completo,
+    },
+    false,
+    freshTvRow.token_version
   );
 
   logActivity({
@@ -150,7 +264,11 @@ router.post('/change-password', requireAuth, (req, res) => {
     summary: `Cambió su contraseña de acceso (${user.username})`,
   });
 
-  res.json({ ok: true, message: 'Contraseña actualizada correctamente.' });
+  res.json({
+    ok: true,
+    token: refreshedToken,
+    message: 'Contraseña actualizada correctamente. Sesiones anteriores han sido revocadas.',
+  });
 });
 
 /**
@@ -307,12 +425,14 @@ router.put('/staff/:id', requireAuth, (req, res) => {
 
   db.prepare(
     `UPDATE users
-     SET nombre_completo = ?, activo = ?, password_hash = ?
+     SET nombre_completo = ?, activo = ?, password_hash = ?,
+         token_version = CASE WHEN ? = 1 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END
      WHERE id = ?`
   ).run(
     nextName,
     nextActivo,
     newPassword ? hashPassword(newPassword) : existing.password_hash,
+    newPassword || nextActivo === 0 ? 1 : 0,
     targetId
   );
 
