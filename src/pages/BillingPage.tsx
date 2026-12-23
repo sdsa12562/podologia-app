@@ -303,6 +303,10 @@ export function BillingPage({
   const [voidingTicket, setVoidingTicket] = useState<Ticket | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [submittingVoid, setSubmittingVoid] = useState(false);
+  const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<Expense | null>(null);
+  const [deletingExpense, setDeletingExpense] = useState(false);
+  const [confirmDeleteService, setConfirmDeleteService] = useState<ServiceCatalogItem | null>(null);
+  const [deletingService, setDeletingService] = useState(false);
 
   // New expense form
   const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
@@ -721,13 +725,35 @@ export function BillingPage({
     }
   }
 
-  async function handleDeleteExpense(id: number) {
+  async function handleConfirmDeleteExpense() {
+    if (!confirmDeleteExpense) return;
     setError(null);
+    setDeletingExpense(true);
     try {
-      await apiClient.deleteExpense(id);
+      await apiClient.deleteExpense(confirmDeleteExpense.id);
+      setConfirmDeleteExpense(null);
+      setNotice('Gasto eliminado correctamente.');
       await loadCashData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar el gasto.');
+    } finally {
+      setDeletingExpense(false);
+    }
+  }
+
+  async function handleConfirmDeleteService() {
+    if (!confirmDeleteService) return;
+    setError(null);
+    setDeletingService(true);
+    try {
+      await apiClient.deleteService(confirmDeleteService.id);
+      setConfirmDeleteService(null);
+      setNotice(`Servicio "${confirmDeleteService.nombre}" eliminado del catálogo.`);
+      await loadCatalogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo eliminar el servicio.');
+    } finally {
+      setDeletingService(false);
     }
   }
 
@@ -1614,37 +1640,60 @@ export function BillingPage({
           {/* Period Selector */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const t = getLocalTodayIso();
-                  setFromDate(t);
-                  setToDate(t);
-                }}
-                className="min-h-[38px] rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900"
-              >
-                Hoy
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFromDate(getLocalDateOffsetIso(-6));
-                  setToDate(getLocalTodayIso());
-                }}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700"
-              >
-                Últimos 7 días
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFromDate(getMonthStartIso());
-                  setToDate(getLocalTodayIso());
-                }}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700"
-              >
-                Este mes
-              </button>
+              {(() => {
+                const todayIso = getLocalTodayIso();
+                const last7Iso = getLocalDateOffsetIso(-6);
+                const monthStartIso = getMonthStartIso();
+                const isTodayActive = fromDate === todayIso && toDate === todayIso;
+                const isLast7Active = fromDate === last7Iso && toDate === todayIso;
+                const isMonthActive = fromDate === monthStartIso && toDate === todayIso;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFromDate(todayIso);
+                        setToDate(todayIso);
+                      }}
+                      className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition ${
+                        isTodayActive
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Hoy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFromDate(last7Iso);
+                        setToDate(todayIso);
+                      }}
+                      className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition ${
+                        isLast7Active
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Últimos 7 días
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFromDate(monthStartIso);
+                        setToDate(todayIso);
+                      }}
+                      className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition ${
+                        isMonthActive
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Este mes
+                    </button>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1867,7 +1916,8 @@ export function BillingPage({
                             {currentUser.role === 'podologa' && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteExpense(exp.id)}
+                                onClick={() => setConfirmDeleteExpense(exp)}
+                                title="Eliminar gasto"
                                 className="rounded-lg p-1 text-red-600 hover:bg-red-50"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -2203,6 +2253,15 @@ export function BillingPage({
                             >
                               {svc.activo === 1 ? 'Desactivar' : 'Activar'}
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteService(svc)}
+                              title={`Eliminar ${svc.nombre} del catálogo`}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-bold text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Eliminar</span>
+                            </button>
                           </>
                         )}
                       </div>
@@ -2288,6 +2347,87 @@ export function BillingPage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Expense Modal */}
+      {confirmDeleteExpense && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingExpense) setConfirmDeleteExpense(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este gasto?</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              ¿Estás segura de eliminar el gasto{' '}
+              <strong className="text-slate-900">"{confirmDeleteExpense.descripcion}"</strong> por{' '}
+              <strong className="text-red-700">{formatMxn(confirmDeleteExpense.monto)}</strong> (
+              {confirmDeleteExpense.fecha})? Esta acción actualizará el corte de caja y quedará
+              registrada en la Bitácora.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={deletingExpense}
+                onClick={() => setConfirmDeleteExpense(null)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingExpense}
+                onClick={() => void handleConfirmDeleteExpense()}
+                className="min-h-[44px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+              >
+                {deletingExpense ? 'Eliminando...' : 'Sí, eliminar gasto'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Service Modal */}
+      {confirmDeleteService && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingService) setConfirmDeleteService(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este servicio?</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Se eliminará permanentemente{' '}
+              <strong className="text-slate-900">"{confirmDeleteService.nombre}"</strong> del
+              catálogo de servicios clínicos. Los cobros anteriores emitidos con este servicio no se
+              verán afectados.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={deletingService}
+                onClick={() => setConfirmDeleteService(null)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingService}
+                onClick={() => void handleConfirmDeleteService()}
+                className="min-h-[44px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+              >
+                {deletingService ? 'Eliminando...' : 'Sí, eliminar servicio'}
+              </button>
+            </div>
           </div>
         </div>
       )}

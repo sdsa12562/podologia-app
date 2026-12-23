@@ -598,6 +598,10 @@ export const apiClient = {
     return data.service;
   },
 
+  async deleteService(id: number): Promise<void> {
+    await request(`/api/billing/services/${id}`, { method: 'DELETE' });
+  },
+
   async listTickets(params: { from?: string; to?: string; patient_id?: number } = {}): Promise<Ticket[]> {
     const sp = new URLSearchParams();
     if (params.from) sp.set('from', params.from);

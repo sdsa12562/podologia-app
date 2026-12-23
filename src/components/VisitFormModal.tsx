@@ -402,9 +402,25 @@ export function VisitFormModal({
   const [visitComparisonsLive, setVisitComparisonsLive] = useState<PhotoComparison[]>(
     initialVisit?.comparisons ?? []
   );
-  const [qrPhotoSlot, setQrPhotoSlot] = useState<'antes' | 'despues' | null>(null);
+  // Dedicated Pedigrafía Before & After photos (+ QR)
+  const [pediBeforePhoto, setPediBeforePhoto] = useState<{
+    dataUrl: string;
+    filename: string;
+    nota: string;
+  } | null>(null);
+  const [pediAfterPhoto, setPediAfterPhoto] = useState<{
+    dataUrl: string;
+    filename: string;
+    nota: string;
+  } | null>(null);
+  const [savePediCompOnSubmit, setSavePediCompOnSubmit] = useState(true);
+  const [qrPhotoSlot, setQrPhotoSlot] = useState<
+    'antes' | 'despues' | 'pedi_antes' | 'pedi_despues' | null
+  >(null);
   const beforeFileRef = useRef<HTMLInputElement | null>(null);
   const afterFileRef = useRef<HTMLInputElement | null>(null);
+  const pediBeforeFileRef = useRef<HTMLInputElement | null>(null);
+  const pediAfterFileRef = useRef<HTMLInputElement | null>(null);
 
   // Quick clinical-supply deduction (optional collapsible)
   const [suppliesOpen, setSuppliesOpen] = useState(false);
@@ -418,7 +434,7 @@ export function VisitFormModal({
   const [retailProducts, setRetailProducts] = useState<InventoryItem[]>([]);
   const [cart, setCart] = useState<CheckoutCartLine[]>([]);
   const [descuentoInput, setDescuentoInput] = useState('');
-  const [montoPagadoInput, setMontoPagadoInput] = useState('');
+  const [montoPagadoInput, setMontoPagadoInput] = useState('0.00');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
   const [mixEfectivo, setMixEfectivo] = useState('0');
   const [mixTarjeta, setMixTarjeta] = useState('0');
@@ -493,6 +509,8 @@ export function VisitFormModal({
       podograma.markers.length !== (initialVisit?.podograma.markers.length ?? 0) ||
       Boolean(stagedBeforePhoto) ||
       Boolean(stagedAfterPhoto) ||
+      Boolean(pediBeforePhoto) ||
+      Boolean(pediAfterPhoto) ||
       Object.values(usedSupplies).some((q) => q > 0));
 
   function requestClose() {
@@ -519,13 +537,12 @@ export function VisitFormModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Checkout totals
+  // Checkout totals (defaults montoPagadoInput to 0.00 so Dinorah explicitly enters the paid amount)
   const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
   const rawDescuento = round2(parseMoneyInput(descuentoInput));
   const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
-  const montoRecibido =
-    montoPagadoInput.trim() === '' ? total : round2(parseMoneyInput(montoPagadoInput));
+  const montoRecibido = round2(parseMoneyInput(montoPagadoInput));
   const montoPagado = round2(Math.min(total, montoRecibido));
   const cambio = round2(Math.max(0, montoRecibido - total));
   const saldoGenerado = round2(Math.max(0, total - montoPagado));
@@ -757,23 +774,39 @@ export function VisitFormModal({
     setCart(lines);
   }
 
-  async function handlePickStagedPhoto(moment: 'antes' | 'despues', file: File | undefined) {
+  async function handlePickStagedPhoto(
+    slot: 'antes' | 'despues' | 'pedi_antes' | 'pedi_despues',
+    file: File | undefined
+  ) {
     if (!file) return;
     setError(null);
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
-      const entry = { dataUrl, filename: file.name, nota: '' };
-      if (moment === 'antes') setStagedBeforePhoto(entry);
-      else setStagedAfterPhoto(entry);
+      const entry = {
+        dataUrl,
+        filename: file.name,
+        nota: slot.startsWith('pedi_') ? 'Pedigrafía' : '',
+      };
+      if (slot === 'antes') setStagedBeforePhoto(entry);
+      else if (slot === 'despues') setStagedAfterPhoto(entry);
+      else if (slot === 'pedi_antes') setPediBeforePhoto(entry);
+      else setPediAfterPhoto(entry);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo cargar la fotografía.');
     }
   }
 
   async function uploadStagedBeforeAfter(visitId: number) {
-    if (stagedPhotosUploaded || (!stagedBeforePhoto && !stagedAfterPhoto)) return;
+    if (
+      stagedPhotosUploaded ||
+      (!stagedBeforePhoto && !stagedAfterPhoto && !pediBeforePhoto && !pediAfterPhoto)
+    ) {
+      return;
+    }
     let uploadedBefore: VisitPhoto | null = null;
     let uploadedAfter: VisitPhoto | null = null;
+    let uploadedPediBefore: VisitPhoto | null = null;
+    let uploadedPediAfter: VisitPhoto | null = null;
     const nextPhotos = [...visitPhotosLive];
     const nextComps = [...visitComparisonsLive];
 
@@ -816,6 +849,47 @@ export function VisitFormModal({
         });
         nextComps.unshift(comp);
       }
+
+      // Pedigrafía Before & After photos + comparison
+      if (pediBeforePhoto) {
+        uploadedPediBefore = await apiClient.uploadVisitPhoto(visitId, {
+          momento: 'antes',
+          dataUrl: pediBeforePhoto.dataUrl,
+          nota: 'Pedigrafía (Antes)',
+        });
+        nextPhotos.push(uploadedPediBefore);
+      }
+      if (pediAfterPhoto) {
+        uploadedPediAfter = await apiClient.uploadVisitPhoto(visitId, {
+          momento: 'despues',
+          dataUrl: pediAfterPhoto.dataUrl,
+          nota: 'Pedigrafía (Después)',
+        });
+        nextPhotos.push(uploadedPediAfter);
+      }
+      if (
+        savePediCompOnSubmit &&
+        pediBeforePhoto &&
+        pediAfterPhoto &&
+        uploadedPediBefore &&
+        uploadedPediAfter
+      ) {
+        const pediCompDataUrl = await buildInlineBeforeAfterPng({
+          beforeUrl: pediBeforePhoto.dataUrl,
+          afterUrl: pediAfterPhoto.dataUrl,
+          title: 'Pedigrafía: Antes vs. Después',
+          note: pedigrafia.trim() ? pedigrafia.trim().slice(0, 100) : 'Comparativa de huella plantar',
+        });
+        const pediComp = await apiClient.savePhotoComparison(visitId, {
+          before_photo_id: uploadedPediBefore.id,
+          after_photo_id: uploadedPediAfter.id,
+          titulo: 'Pedigrafía: Antes vs. Después',
+          nota: pedigrafia.trim() || undefined,
+          dataUrl: pediCompDataUrl,
+        });
+        nextComps.unshift(pediComp);
+      }
+
       setVisitPhotosLive(nextPhotos);
       setVisitComparisonsLive(nextComps);
       setStagedPhotosUploaded(true);
@@ -1768,6 +1842,164 @@ export function VisitFormModal({
                     />
                   </div>
                 </div>
+
+                {/* Pedigrafía Before & After Photos (+ QR from phone) */}
+                <div className="space-y-2.5 border-t border-teal-200/80 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-extrabold text-teal-900">
+                      <Columns2 className="h-3.5 w-3.5" />
+                      <span>Fotos de Pedigrafía: Antes y Después (con opción QR)</span>
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Se guardan automáticamente en la consulta
+                    </span>
+                  </div>
+
+                  <input
+                    ref={pediBeforeFileRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePickStagedPhoto('pedi_antes', e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={pediAfterFileRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePickStagedPhoto('pedi_despues', e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {/* Pedigrafía BEFORE */}
+                    <div className="rounded-2xl border border-amber-200 bg-white p-2.5">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-extrabold uppercase text-amber-900">
+                          Pedigrafía Antes
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setQrPhotoSlot('pedi_antes')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            <QrCode className="h-3 w-3" />
+                            <span>QR</span>
+                          </button>
+                          {pediBeforePhoto && (
+                            <button
+                              type="button"
+                              onClick={() => setPediBeforePhoto(null)}
+                              className="inline-flex items-center gap-0.5 text-[11px] font-bold text-red-600 hover:underline"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {pediBeforePhoto ? (
+                        <img
+                          src={pediBeforePhoto.dataUrl}
+                          alt="Pedigrafía Antes"
+                          className="h-36 w-full rounded-xl object-cover shadow-sm"
+                        />
+                      ) : (
+                        <div className="grid h-32 grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => pediBeforeFileRef.current?.click()}
+                            className="flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/30 px-2 text-center text-[11px] font-bold text-amber-900 hover:bg-amber-50"
+                          >
+                            <Camera className="h-4 w-4 text-amber-600" />
+                            <span>Desde PC</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQrPhotoSlot('pedi_antes')}
+                            className="flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-amber-400 bg-amber-50/70 px-2 text-center text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+                          >
+                            <QrCode className="h-4 w-4 text-amber-700" />
+                            <span>Celular (QR)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Pedigrafía AFTER */}
+                    <div className="rounded-2xl border border-teal-200 bg-white p-2.5">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="rounded-lg bg-teal-100 px-2 py-0.5 text-[11px] font-extrabold uppercase text-teal-900">
+                          Pedigrafía Después
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setQrPhotoSlot('pedi_despues')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-900 hover:bg-teal-100"
+                          >
+                            <QrCode className="h-3 w-3" />
+                            <span>QR</span>
+                          </button>
+                          {pediAfterPhoto && (
+                            <button
+                              type="button"
+                              onClick={() => setPediAfterPhoto(null)}
+                              className="inline-flex items-center gap-0.5 text-[11px] font-bold text-red-600 hover:underline"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {pediAfterPhoto ? (
+                        <img
+                          src={pediAfterPhoto.dataUrl}
+                          alt="Pedigrafía Después"
+                          className="h-36 w-full rounded-xl object-cover shadow-sm"
+                        />
+                      ) : (
+                        <div className="grid h-32 grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => pediAfterFileRef.current?.click()}
+                            className="flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-teal-300 bg-teal-50/30 px-2 text-center text-[11px] font-bold text-teal-900 hover:bg-teal-50"
+                          >
+                            <Camera className="h-4 w-4 text-teal-600" />
+                            <span>Desde PC</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQrPhotoSlot('pedi_despues')}
+                            className="flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-teal-400 bg-teal-50/70 px-2 text-center text-[11px] font-bold text-teal-950 hover:bg-teal-100"
+                          >
+                            <QrCode className="h-4 w-4 text-teal-700" />
+                            <span>Celular (QR)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {pediBeforePhoto && pediAfterPhoto && (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-teal-200 bg-white px-3 py-2 text-xs font-bold text-teal-950">
+                      <input
+                        type="checkbox"
+                        checked={savePediCompOnSubmit}
+                        onChange={(e) => setSavePediCompOnSubmit(e.target.checked)}
+                        className="h-4 w-4 rounded border-teal-400 text-teal-700"
+                      />
+                      <span>Guardar comparativa lado a lado de Pedigrafía (Antes vs. Después)</span>
+                    </label>
+                  )}
+                </div>
               </div>
 
               {/* Before & After Clinical Photos + Comparison directly inside Consultation */}
@@ -1791,6 +2023,7 @@ export function VisitFormModal({
                     visitId={savedVisit.id}
                     photos={visitPhotosLive}
                     comparisons={visitComparisonsLive}
+                    canDelete={isAdmin}
                     onPhotosChanged={setVisitPhotosLive}
                     onComparisonsChanged={setVisitComparisonsLive}
                   />
@@ -2335,15 +2568,26 @@ export function VisitFormModal({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-bold text-slate-500">
-                        Monto recibido
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <label className="block text-[11px] font-bold text-slate-500">
+                          Monto recibido
+                        </label>
+                        {total > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setMontoPagadoInput(total.toFixed(2))}
+                            className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900 hover:bg-emerald-200"
+                          >
+                            Exacto
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="text"
                         inputMode="decimal"
                         value={montoPagadoInput}
                         onChange={(e) => setMontoPagadoInput(sanitizeMoneyInput(e.target.value))}
-                        placeholder={total.toFixed(2)}
+                        placeholder="0.00"
                         className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
                       />
                     </div>
@@ -2457,7 +2701,7 @@ export function VisitFormModal({
                 <span>
                   {submittingCheckout
                     ? 'Emitiendo cobro...'
-                    : `Cobrar ${formatMxn(total)} y continuar`}
+                    : `Registrar cobro (${formatMxn(montoPagado)} pagado)`}
                 </span>
                 <ArrowRight className="h-4 w-4" />
               </button>
@@ -2651,25 +2895,32 @@ export function VisitFormModal({
           </>
         )}
 
-        {/* Phone QR Photo Upload Modal for Before & After slots during New Consultation */}
+        {/* Phone QR Photo Upload Modal for Before & After + Pedigrafía slots during Consultation */}
         <MobileQrUploadModal
           open={qrPhotoSlot !== null}
           target="ocr"
-          momento={qrPhotoSlot ?? 'antes'}
+          momento={
+            qrPhotoSlot === 'despues' || qrPhotoSlot === 'pedi_despues' ? 'despues' : 'antes'
+          }
           patientName={`${patient.nombres} ${patient.apellidos} (${
-            qrPhotoSlot === 'despues' ? 'Foto DESPUÉS' : 'Foto ANTES'
+            qrPhotoSlot === 'pedi_antes'
+              ? 'Pedigrafía ANTES'
+              : qrPhotoSlot === 'pedi_despues'
+                ? 'Pedigrafía DESPUÉS'
+                : qrPhotoSlot === 'despues'
+                  ? 'Foto DESPUÉS'
+                  : 'Foto ANTES'
           })`}
           onOcrFileReceived={(file) => {
             const entry = {
               dataUrl: file.dataUrl,
               filename: file.name || `celular-${qrPhotoSlot || 'foto'}.jpg`,
-              nota: '',
+              nota: qrPhotoSlot?.startsWith('pedi_') ? 'Pedigrafía' : '',
             };
-            if (qrPhotoSlot === 'despues') {
-              setStagedAfterPhoto(entry);
-            } else {
-              setStagedBeforePhoto(entry);
-            }
+            if (qrPhotoSlot === 'pedi_antes') setPediBeforePhoto(entry);
+            else if (qrPhotoSlot === 'pedi_despues') setPediAfterPhoto(entry);
+            else if (qrPhotoSlot === 'despues') setStagedAfterPhoto(entry);
+            else setStagedBeforePhoto(entry);
             setQrPhotoSlot(null);
           }}
           onClose={() => setQrPhotoSlot(null)}

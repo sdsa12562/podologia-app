@@ -349,6 +349,13 @@ router.post('/patients/:patientId/documents/upload', (req, res) => {
  * Updates document title, type, date, or edited OCR text (automatically re-indexed in FTS5).
  */
 router.put('/documents/:documentId', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar documentos digitalizados.',
+    });
+    return;
+  }
+
   const documentId = Number(req.params.documentId);
   if (!Number.isInteger(documentId) || documentId <= 0) {
     res.status(400).json({ error: 'El identificador del documento no es válido.' });

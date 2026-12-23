@@ -288,6 +288,39 @@ router.put('/services/:id', (req, res) => {
   res.json({ service });
 });
 
+router.delete('/services/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({ error: 'Solo la podóloga titular puede eliminar servicios del catálogo.' });
+    return;
+  }
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador de servicio inválido.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT id, nombre, precio_base FROM services_catalog WHERE id = ?')
+    .get(id) as { id: number; nombre: string; precio_base: number } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Servicio no encontrado.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM services_catalog WHERE id = ?').run(id);
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'service_delete',
+    entityType: 'service',
+    entityId: id,
+    summary: `Eliminó servicio "${existing.nombre}" ($${existing.precio_base.toFixed(2)}) del catálogo`,
+  });
+  res.json({ ok: true });
+});
+
 // ============================================================================
 // POS TICKETS & RECEIPT PDF
 // ============================================================================

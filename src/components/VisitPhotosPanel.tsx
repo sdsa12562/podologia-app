@@ -161,6 +161,7 @@ interface VisitPhotosPanelProps {
   visitId: number;
   photos: VisitPhoto[];
   comparisons?: PhotoComparison[];
+  canDelete?: boolean;
   onPhotosChanged: (nextPhotos: VisitPhoto[]) => void;
   onComparisonsChanged?: (nextComparisons: PhotoComparison[]) => void;
 }
@@ -169,6 +170,7 @@ export function VisitPhotosPanel({
   visitId,
   photos,
   comparisons = [],
+  canDelete = true,
   onPhotosChanged,
   onComparisonsChanged,
 }: VisitPhotosPanelProps) {
@@ -595,14 +597,16 @@ export function VisitPhotosPanel({
                         <Maximize2 className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void handleDeletePhoto(photo)}
-                      title="Eliminar foto"
-                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/85 text-white hover:bg-red-700"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePhoto(photo)}
+                        title="Eliminar foto"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/85 text-white hover:bg-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -666,14 +670,16 @@ export function VisitPhotosPanel({
                           </button>
                         </>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteComparison(comp)}
-                        title="Eliminar comparativa"
-                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/85 text-white hover:bg-red-700"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteComparison(comp)}
+                          title="Eliminar comparativa"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/85 text-white hover:bg-red-700"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="px-3 py-2">

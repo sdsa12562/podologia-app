@@ -441,6 +441,13 @@ router.post('/', (req, res) => {
  * Updates an appointment (reschedule, change patient, origin, status, motivo, notas).
  */
 router.put('/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar citas existentes.',
+    });
+    return;
+  }
+
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'El identificador de la cita no es válido.' });

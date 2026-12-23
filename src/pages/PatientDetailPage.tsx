@@ -579,7 +579,10 @@ export function PatientDetailPage({
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
       {/* Pinned High-Contrast Medical Safety Banner */}
-      <MedicalAlertBanner patient={patient} onEditAlerts={() => setEditSection('alerts')} />
+      <MedicalAlertBanner
+        patient={patient}
+        onEditAlerts={currentUser.role === 'podologa' ? () => setEditSection('alerts') : undefined}
+      />
 
       {/* Top Action Bar — Volver on left, Editar & Eliminar aligned side-by-side on top right at all window sizes */}
       <div className="space-y-2.5">
@@ -593,17 +596,17 @@ export function PatientDetailPage({
             <span>Volver a expedientes</span>
           </button>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setEditSection('personal')}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
-            >
-              <Edit3 className="h-4 w-4" />
-              <span>Editar</span>
-            </button>
+          {currentUser.role === 'podologa' && (
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditSection('personal')}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-100"
+              >
+                <Edit3 className="h-4 w-4" />
+                <span>Editar</span>
+              </button>
 
-            {currentUser.role === 'podologa' && (
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
@@ -612,8 +615,8 @@ export function PatientDetailPage({
                 <Trash2 className="h-4 w-4" />
                 <span>Eliminar</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
@@ -1091,17 +1094,19 @@ export function PatientDetailPage({
                         <span>WhatsApp</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingVisit(visit);
-                          setVisitModalOpen(true);
-                        }}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        <span>Editar</span>
-                      </button>
+                      {currentUser.role === 'podologa' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingVisit(visit);
+                            setVisitModalOpen(true);
+                          }}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          <span>Editar</span>
+                        </button>
+                      )}
 
                       {currentUser.role === 'podologa' && (
                         <button
@@ -1205,6 +1210,7 @@ export function PatientDetailPage({
                         visitId={visit.id}
                         photos={visit.photos}
                         comparisons={visit.comparisons ?? []}
+                        canDelete={currentUser.role === 'podologa'}
                         onPhotosChanged={(nextPhotos) =>
                           handleVisitPhotosChanged(visit.id, nextPhotos)
                         }
@@ -1657,13 +1663,15 @@ export function PatientDetailPage({
                 <User className="h-5 w-5 text-emerald-700" />
                 <span>Datos personales</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => setEditSection('personal')}
-                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
-              >
-                Editar
-              </button>
+              {currentUser.role === 'podologa' && (
+                <button
+                  type="button"
+                  onClick={() => setEditSection('personal')}
+                  className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+                >
+                  Editar
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1694,13 +1702,15 @@ export function PatientDetailPage({
                 <AlertCircle className="h-5 w-5 text-emerald-700" />
                 <span>Antecedentes médicos y familiares</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => setEditSection('alerts')}
-                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
-              >
-                Editar
-              </button>
+              {currentUser.role === 'podologa' && (
+                <button
+                  type="button"
+                  onClick={() => setEditSection('alerts')}
+                  className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+                >
+                  Editar
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1719,13 +1729,15 @@ export function PatientDetailPage({
                 <Users className="h-5 w-5 text-emerald-700" />
                 <span>Familiar o persona responsable</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => setEditSection('family')}
-                className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
-              >
-                Editar
-              </button>
+              {currentUser.role === 'podologa' && (
+                <button
+                  type="button"
+                  onClick={() => setEditSection('family')}
+                  className="min-h-[40px] rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+                >
+                  Editar
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

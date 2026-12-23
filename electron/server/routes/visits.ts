@@ -409,6 +409,13 @@ router.post('/patients/:patientId/visits', (req, res) => {
  * Updates an existing clinical consultation.
  */
 router.put('/visits/:visitId', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar consultas clínicas.',
+    });
+    return;
+  }
+
   const visitId = Number(req.params.visitId);
   if (!Number.isInteger(visitId) || visitId <= 0) {
     res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
@@ -703,6 +710,13 @@ router.get('/visits/photos/:photoId/file', (req, res) => {
  * Deletes a clinical photo record and its file on disk.
  */
 router.delete('/visits/photos/:photoId', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede eliminar fotografías clínicas.',
+    });
+    return;
+  }
+
   const photoId = Number(req.params.photoId);
   if (!Number.isInteger(photoId) || photoId <= 0) {
     res.status(400).json({ error: 'El identificador de la fotografía no es válido.' });
@@ -845,6 +859,13 @@ router.get('/visits/comparisons/:id/file', (req, res) => {
 });
 
 router.delete('/visits/comparisons/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede eliminar comparativas guardadas.',
+    });
+    return;
+  }
+
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Identificador inválido.' });

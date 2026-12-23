@@ -41,7 +41,30 @@ import type {
 } from '../types';
 
 type AgendaTab = 'schedule' | 'absences' | 'recurrent';
-type RangeMode = 'day' | 'week';
+type RangeMode = 'day' | 'week' | '1m' | '2m' | '3m';
+
+function getRangeEndIso(startIso: string, mode: RangeMode): string {
+  if (mode === 'day') return startIso;
+  if (mode === 'week') return addDaysIso(startIso, 6);
+  const months = mode === '1m' ? 1 : mode === '2m' ? 2 : 3;
+  const [y, m, d] = startIso.split('-').map(Number);
+  const dt = new Date(y, m - 1 + months, d);
+  dt.setDate(dt.getDate() - 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function shiftRangeDate(startIso: string, mode: RangeMode, direction: -1 | 1): string {
+  if (mode === 'day') return addDaysIso(startIso, direction);
+  if (mode === 'week') return addDaysIso(startIso, direction * 7);
+  const months = mode === '1m' ? 1 : mode === '2m' ? 2 : 3;
+  const [y, m, d] = startIso.split('-').map(Number);
+  const dt = new Date(y, m - 1 + direction * months, d);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
 
 const STATUS_META: Record<
   AppointmentStatus,
@@ -360,7 +383,7 @@ export function AgendaPage({
             }
           : {
               from: selectedDate,
-              to: addDaysIso(selectedDate, 6),
+              to: getRangeEndIso(selectedDate, rangeMode),
               estado: statusFilter,
               q: searchQuery.trim() || undefined,
             };
@@ -617,39 +640,37 @@ export function AgendaPage({
           {/* Date Controls & Search Bar */}
           <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* Day / Week Toggle */}
-              <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-1">
-                <button
-                  type="button"
-                  onClick={() => setRangeMode('day')}
-                  className={`min-h-[38px] rounded-lg px-4 text-xs font-bold transition ${
-                    rangeMode === 'day'
-                      ? 'bg-emerald-700 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-white'
-                  }`}
-                >
-                  Día
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRangeMode('week')}
-                  className={`min-h-[38px] rounded-lg px-4 text-xs font-bold transition ${
-                    rangeMode === 'week'
-                      ? 'bg-emerald-700 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-white'
-                  }`}
-                >
-                  Próximos 7 días
-                </button>
+              {/* Day / Week / 1-3 Months Range Toggle */}
+              <div className="flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1">
+                {(
+                  [
+                    { key: 'day', label: 'Día' },
+                    { key: 'week', label: '7 días' },
+                    { key: '1m', label: '1 mes' },
+                    { key: '2m', label: '2 meses' },
+                    { key: '3m', label: '3 meses' },
+                  ] as { key: RangeMode; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setRangeMode(opt.key)}
+                    className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition ${
+                      rangeMode === opt.key
+                        ? 'bg-emerald-700 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               {/* Date Navigation */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    setSelectedDate((d) => addDaysIso(d, rangeMode === 'week' ? -7 : -1))
-                  }
+                  onClick={() => setSelectedDate((d) => shiftRangeDate(d, rangeMode, -1))}
                   className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                   title="Anterior"
                 >
@@ -665,9 +686,7 @@ export function AgendaPage({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    setSelectedDate((d) => addDaysIso(d, rangeMode === 'week' ? 7 : 1))
-                  }
+                  onClick={() => setSelectedDate((d) => shiftRangeDate(d, rangeMode, 1))}
                   className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                   title="Siguiente"
                 >
@@ -750,7 +769,7 @@ export function AgendaPage({
                 {rangeMode === 'day'
                   ? `Día seleccionado: ${formatDateLongEs(selectedDate)}`
                   : `Del ${formatShortDateEs(selectedDate)} al ${formatShortDateEs(
-                      addDaysIso(selectedDate, 6)
+                      getRangeEndIso(selectedDate, rangeMode)
                     )}`}
               </p>
               <button
@@ -967,19 +986,21 @@ export function AgendaPage({
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingAppt(appt);
-                                  setPresetPatient(null);
-                                  setPresetMotivo(undefined);
-                                  setModalOpen(true);
-                                }}
-                                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                                title="Editar / reprogramar"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
+                              {currentUser.role === 'podologa' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAppt(appt);
+                                    setPresetPatient(null);
+                                    setPresetMotivo(undefined);
+                                    setModalOpen(true);
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                  title="Editar / reprogramar"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
 
                               {currentUser.role === 'podologa' && (
                                 <button

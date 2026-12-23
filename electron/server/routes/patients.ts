@@ -633,6 +633,13 @@ router.post('/', (req, res) => {
 });
 
 router.put('/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar expedientes de pacientes.',
+    });
+    return;
+  }
+
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'El identificador del paciente no es válido.' });
