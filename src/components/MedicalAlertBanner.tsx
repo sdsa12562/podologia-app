@@ -40,6 +40,7 @@ export function hasMedicalAlerts(patient: Patient): boolean {
       patient.tiene_diabetes === 1 ||
       patient.tiene_hipertension === 1 ||
       patient.tiene_leucemia === 1 ||
+      patient.toma_anticoagulantes === 1 ||
       hasRealAlertText(patient.alergias_medicamentos) ||
       hasRealAlertText(patient.operaciones) ||
       hasRealAlertText(patient.fracturas) ||
@@ -64,6 +65,7 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
     );
   const hasHypertension = patient.tiene_hipertension === 1;
   const hasLeukemia = patient.tiene_leucemia === 1;
+  const hasAnticoagulants = patient.toma_anticoagulantes === 1;
   const allergies = hasRealAlertText(patient.alergias_medicamentos)
     ? patient.alergias_medicamentos!.trim()
     : '';
@@ -81,7 +83,8 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
   const balance = Number(patient.saldo_pendiente || 0);
 
   const anyAlert = hasMedicalAlerts(patient);
-  const hasCriticalMedicalRisk = isOutOfScope || hasDiabetes || hasLeukemia || Boolean(allergies);
+  const hasCriticalMedicalRisk =
+    isOutOfScope || hasDiabetes || hasLeukemia || hasAnticoagulants || Boolean(allergies);
 
   if (!anyAlert) {
     return (
@@ -196,6 +199,14 @@ export function MedicalAlertBanner({ patient, onEditAlerts }: MedicalAlertBanner
             <span className="inline-flex items-center gap-1.5 rounded-xl border-2 border-purple-700 bg-purple-700 px-3 py-1.5 text-sm font-extrabold text-white">
               <AlertOctagon className="h-4 w-4 shrink-0" />
               LEUCEMIA{patient.leucemia_detalle ? `: ${patient.leucemia_detalle}` : ''}
+            </span>
+          )}
+
+          {hasAnticoagulants && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border-2 border-red-800 bg-red-700 px-3 py-1.5 text-sm font-extrabold text-white shadow-sm">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              ANTICOAGULANTES
+              {patient.anticoagulantes_detalle ? `: ${patient.anticoagulantes_detalle}` : ''}
             </span>
           )}
 

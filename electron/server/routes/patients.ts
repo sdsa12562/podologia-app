@@ -64,6 +64,18 @@ function getDateCutoffs(): {
   };
 }
 
+function computeAgeFromDob(dobIso: string | null | undefined): number | null {
+  if (!dobIso || !/^\d{4}-\d{2}-\d{2}$/.test(dobIso.trim())) return null;
+  const [y, m, d] = dobIso.trim().split('-').map(Number);
+  const today = new Date();
+  let age = today.getFullYear() - y;
+  const monthDiff = today.getMonth() + 1 - m;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < d)) {
+    age--;
+  }
+  return age >= 0 && age <= 125 ? age : null;
+}
+
 function enrichPatientStatus(
   patient: PatientRecord & { last_visit_date?: string | null; visits_current_year?: number | null },
   cutoffs: ReturnType<typeof getDateCutoffs>
@@ -73,9 +85,11 @@ function enrichPatientStatus(
   const isActive = Boolean(lastVisit && lastVisit >= cutoffs.threeMonthsAgoIso);
   const isActiveWithinYear = Boolean(lastVisit && lastVisit >= cutoffs.oneYearAgoIso);
   const isAutoVip = isActiveWithinYear && visitsThisYear >= 3 ? 1 : 0;
+  const computedAge = computeAgeFromDob(patient.fecha_nacimiento);
 
   return {
     ...patient,
+    edad: computedAge !== null ? computedAge : patient.edad,
     last_visit_date: lastVisit,
     visits_current_year: visitsThisYear,
     estado_expediente: isActive ? 'activo' : 'inactivo',
@@ -134,6 +148,7 @@ interface ParsedPatientInput {
   religion: string | null;
   sexo: string | null;
   edad: number | null;
+  fecha_nacimiento: string | null;
   ocupacion: string | null;
   peso_kg: number | null;
   estatura_cm: number | null;
@@ -147,6 +162,8 @@ interface ParsedPatientInput {
   hipertension_detalle: string | null;
   tiene_leucemia: number;
   leucemia_detalle: string | null;
+  toma_anticoagulantes: number;
+  anticoagulantes_detalle: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -183,7 +200,12 @@ function parseAndValidatePatient(
       ? body.fecha_registro.trim()
       : getLocalTodayIso();
 
-  const edad = toNullableNumber(body.edad);
+  const fecha_nacimiento =
+    typeof body.fecha_nacimiento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_nacimiento.trim())
+      ? body.fecha_nacimiento.trim()
+      : null;
+  const dobAge = computeAgeFromDob(fecha_nacimiento);
+  const edad = dobAge !== null ? dobAge : toNullableNumber(body.edad);
   if (edad !== null && (!Number.isInteger(edad) || edad < 0 || edad > 125)) {
     return { error: 'La edad debe ser un número entero entre 0 y 125 años.' };
   }
@@ -218,6 +240,7 @@ function parseAndValidatePatient(
   const tiene_diabetes = toBooleanInt(body.tiene_diabetes);
   const tiene_hipertension = toBooleanInt(body.tiene_hipertension);
   const tiene_leucemia = toBooleanInt(body.tiene_leucemia);
+  const toma_anticoagulantes = toBooleanInt(body.toma_anticoagulantes);
   const es_vip = toBooleanInt(body.es_vip);
 
   return {
@@ -231,6 +254,7 @@ function parseAndValidatePatient(
       religion: toNullableText(body.religion),
       sexo: toNullableText(body.sexo),
       edad,
+      fecha_nacimiento,
       ocupacion: toNullableText(body.ocupacion),
       peso_kg,
       estatura_cm,
@@ -246,6 +270,10 @@ function parseAndValidatePatient(
       hipertension_detalle: tiene_hipertension ? toNullableText(body.hipertension_detalle) : null,
       tiene_leucemia,
       leucemia_detalle: tiene_leucemia ? toNullableText(body.leucemia_detalle) : null,
+      toma_anticoagulantes,
+      anticoagulantes_detalle: toma_anticoagulantes
+        ? toNullableText(body.anticoagulantes_detalle)
+        : null,
       alergias_medicamentos: toNullableText(body.alergias_medicamentos),
       operaciones: toNullableText(body.operaciones),
       fracturas: toNullableText(body.fracturas),
@@ -607,22 +635,22 @@ router.post('/', (req, res) => {
     .prepare(
       `INSERT INTO patients (
         apellidos, nombres, fecha_registro, telefono, domicilio,
-        estado_civil, religion, sexo, edad, ocupacion,
+        estado_civil, religion, sexo, edad, fecha_nacimiento, ocupacion,
         peso_kg, estatura_cm, numero_calzado,
         responsable_nombre, responsable_telefono, responsable_parentesco,
         tiene_diabetes, diabetes_detalle, tiene_hipertension, hipertension_detalle,
-        tiene_leucemia, leucemia_detalle,
+        tiene_leucemia, leucemia_detalle, toma_anticoagulantes, anticoagulantes_detalle,
         alergias_medicamentos, operaciones, fracturas, otros_padecimientos, antecedentes_familiares,
         fuera_de_competencia, alerta_clinica_nota,
         es_recurrente, frecuencia_dias, es_vip, precio_congelado_vip,
         saldo_pendiente, whatsapp_opt_out
       ) VALUES (
         @apellidos, @nombres, @fecha_registro, @telefono, @domicilio,
-        @estado_civil, @religion, @sexo, @edad, @ocupacion,
+        @estado_civil, @religion, @sexo, @edad, @fecha_nacimiento, @ocupacion,
         @peso_kg, @estatura_cm, @numero_calzado,
         @responsable_nombre, @responsable_telefono, @responsable_parentesco,
         @tiene_diabetes, @diabetes_detalle, @tiene_hipertension, @hipertension_detalle,
-        @tiene_leucemia, @leucemia_detalle,
+        @tiene_leucemia, @leucemia_detalle, @toma_anticoagulantes, @anticoagulantes_detalle,
         @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos, @antecedentes_familiares,
         @fuera_de_competencia, @alerta_clinica_nota,
         @es_recurrente, @frecuencia_dias, @es_vip, @precio_congelado_vip,
@@ -705,6 +733,7 @@ router.put('/:id', (req, res) => {
       religion = @religion,
       sexo = @sexo,
       edad = @edad,
+      fecha_nacimiento = @fecha_nacimiento,
       ocupacion = @ocupacion,
       peso_kg = @peso_kg,
       estatura_cm = @estatura_cm,
@@ -718,6 +747,8 @@ router.put('/:id', (req, res) => {
       hipertension_detalle = @hipertension_detalle,
       tiene_leucemia = @tiene_leucemia,
       leucemia_detalle = @leucemia_detalle,
+      toma_anticoagulantes = @toma_anticoagulantes,
+      anticoagulantes_detalle = @anticoagulantes_detalle,
       alergias_medicamentos = @alergias_medicamentos,
       operaciones = @operaciones,
       fracturas = @fracturas,

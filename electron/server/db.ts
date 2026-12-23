@@ -349,6 +349,23 @@ CREATE TABLE IF NOT EXISTS risk_assessments (
   created_by INTEGER REFERENCES users(id),
   created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS orthotic_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
+  tipo TEXT NOT NULL,
+  talla TEXT,
+  material_notas TEXT,
+  fecha_orden TEXT NOT NULL,
+  fecha_entrega_estimada TEXT,
+  estado TEXT CHECK(estado IN ('molde', 'laboratorio', 'lista', 'entregada')) NOT NULL DEFAULT 'molde',
+  costo REAL,
+  notas TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
@@ -357,6 +374,8 @@ CREATE INDEX IF NOT EXISTS idx_patients_archivado
   ON patients (archivado);
 CREATE INDEX IF NOT EXISTS idx_risk_assessments_patient_fecha
   ON risk_assessments (patient_id, fecha DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_orthotic_orders_patient
+  ON orthotic_orders (patient_id, fecha_orden DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_sent_at
   ON whatsapp_logs (sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_patient_rule
@@ -483,6 +502,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!colNames.has('whatsapp_opt_out')) {
     db.exec('ALTER TABLE patients ADD COLUMN whatsapp_opt_out INTEGER NOT NULL DEFAULT 0');
   }
+  if (!colNames.has('toma_anticoagulantes')) {
+    db.exec('ALTER TABLE patients ADD COLUMN toma_anticoagulantes INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('anticoagulantes_detalle')) {
+    db.exec('ALTER TABLE patients ADD COLUMN anticoagulantes_detalle TEXT');
+  }
+  if (!colNames.has('fecha_nacimiento')) {
+    db.exec('ALTER TABLE patients ADD COLUMN fecha_nacimiento TEXT');
+  }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
   const userColNames = new Set(userCols.map((c) => c.name));
@@ -521,6 +549,24 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!visitColNames.has('pie_diabetico_json')) {
     db.exec('ALTER TABLE visits ADD COLUMN pie_diabetico_json TEXT');
+  }
+  if (!visitColNames.has('glucosa_capilar')) {
+    db.exec('ALTER TABLE visits ADD COLUMN glucosa_capilar REAL');
+  }
+  if (!visitColNames.has('presion_arterial')) {
+    db.exec('ALTER TABLE visits ADD COLUMN presion_arterial TEXT');
+  }
+  if (!visitColNames.has('dolor_eva')) {
+    db.exec('ALTER TABLE visits ADD COLUMN dolor_eva INTEGER');
+  }
+  if (!visitColNames.has('lesion_largo_cm')) {
+    db.exec('ALTER TABLE visits ADD COLUMN lesion_largo_cm REAL');
+  }
+  if (!visitColNames.has('lesion_ancho_cm')) {
+    db.exec('ALTER TABLE visits ADD COLUMN lesion_ancho_cm REAL');
+  }
+  if (!visitColNames.has('lesion_profundidad_cm')) {
+    db.exec('ALTER TABLE visits ADD COLUMN lesion_profundidad_cm REAL');
   }
 
   // Ensure the titular podologa account displays Dinorah Salas Blancarte

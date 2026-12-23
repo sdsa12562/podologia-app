@@ -10,6 +10,7 @@ import documentsRoutes from './routes/documents';
 import inventoryRoutes from './routes/inventory';
 import logsRoutes from './routes/logs';
 import mobileBridgeRoutes from './routes/mobileBridge';
+import orthoticsRoutes from './routes/orthotics';
 import patientsRoutes from './routes/patients';
 import podogramaRoutes from './routes/podograma';
 import reportsRoutes from './routes/reports';
@@ -68,6 +69,7 @@ export function createExpressApp(staticDir?: string): express.Express {
   app.use('/api/mobile-bridge', mobileBridgeRoutes);
   app.use('/api/reports', reportsRoutes);
   app.use('/api/risk-assessments', riskAssessmentsRoutes);
+  app.use('/api/orthotics', orthoticsRoutes);
   app.use('/api/whatsapp-bot', whatsappBotRoutes);
   app.use('/api', visitsRoutes);
   app.use('/api', documentsRoutes);

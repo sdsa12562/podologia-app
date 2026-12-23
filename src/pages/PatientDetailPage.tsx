@@ -13,12 +13,14 @@ import {
   ChevronUp,
   ClipboardList,
   Clock,
+  Columns2,
   CreditCard,
   Download,
   Edit3,
   Eye,
   FileCheck2,
   FileText,
+  FlaskConical,
   Footprints,
   MessageCircle,
   MessageCircleOff,
@@ -40,12 +42,17 @@ import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
 import {
+  CrossVisitPhotoCompareModal,
+  type CrossVisitPhotoItem,
+} from '../components/CrossVisitPhotoCompareModal';
+import {
   computeOverallProtectiveSensitivity,
   createEmptyFactorDeRiesgo,
   FactorDeRiesgoEditor,
   normalizeFactorDeRiesgo,
 } from '../components/FactorDeRiesgoEditor';
 import { hasRealAlertText, MedicalAlertBanner } from '../components/MedicalAlertBanner';
+import { OrthoticsTabPanel } from '../components/OrthoticsTabPanel';
 import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
 import { SkeletonPatientDetail } from '../components/Skeletons';
@@ -59,6 +66,7 @@ import type {
   AppointmentPayload,
   DebtPayment,
   FactorDeRiesgoData,
+  OrthoticOrder,
   Patient,
   PatientDocument,
   PatientPayload,
@@ -108,7 +116,14 @@ interface PatientDetailPageProps {
   onDeleted: () => void;
 }
 
-type DetailTab = 'visits' | 'risk' | 'podograma' | 'billing' | 'documents' | 'profile';
+type DetailTab =
+  | 'visits'
+  | 'risk'
+  | 'podograma'
+  | 'orthotics'
+  | 'billing'
+  | 'documents'
+  | 'profile';
 
 function formatMxn(amount: number): string {
   return new Intl.NumberFormat('es-MX', {
@@ -175,6 +190,11 @@ export function PatientDetailPage({
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
   const [riskInfo, setRiskInfo] = useState<PatientRiskAssessmentsResponse | null>(null);
+  const [orthoticOrders, setOrthoticOrders] = useState<OrthoticOrder[]>([]);
+  const [comparePhotosModalOpen, setComparePhotosModalOpen] = useState(false);
+  const [compareMapsMode, setCompareMapsMode] = useState(false);
+  const [compareMapLeftId, setCompareMapLeftId] = useState<number | null>(null);
+  const [compareMapRightId, setCompareMapRightId] = useState<number | null>(null);
   const [expandedRiskIds, setExpandedRiskIds] = useState<Set<number>>(new Set());
   const [newRiskModalOpen, setNewRiskModalOpen] = useState(false);
   const [newRiskDraft, setNewRiskDraft] = useState<FactorDeRiesgoData>(() =>
@@ -320,23 +340,37 @@ export function PatientDetailPage({
     setLoading(true);
     setError(null);
     try {
-      const [patientData, visitsData, docsData, podoData, ticketsData, debtData, riskData] =
-        await Promise.all([
-          apiClient.getPatient(patientId),
-          apiClient.listVisits(patientId),
-          apiClient.listDocuments(patientId),
-          apiClient.listPodogramaReports(patientId),
-          apiClient.listTickets({ patient_id: patientId }),
-          apiClient.listDebtPayments({ patient_id: patientId }),
-          apiClient.getPatientRiskAssessments(patientId),
-        ]);
+      const [
+        patientData,
+        visitsData,
+        docsData,
+        podoData,
+        ticketsData,
+        debtData,
+        riskData,
+        orthoticsData,
+      ] = await Promise.all([
+        apiClient.getPatient(patientId),
+        apiClient.listVisits(patientId),
+        apiClient.listDocuments(patientId),
+        apiClient.listPodogramaReports(patientId),
+        apiClient.listTickets({ patient_id: patientId }),
+        apiClient.listDebtPayments({ patient_id: patientId }),
+        apiClient.getPatientRiskAssessments(patientId),
+        apiClient.listOrthoticOrders(patientId).catch(() => [] as OrthoticOrder[]),
+      ]);
       setPatient(patientData);
       setVisits(visitsData);
       setDocuments(docsData);
       setPodogramaReports(podoData);
+      if (podoData.length >= 2) {
+        setCompareMapLeftId(podoData[podoData.length - 1].id);
+        setCompareMapRightId(podoData[0].id);
+      }
       setTickets(ticketsData);
       setDebtPayments(debtData);
       setRiskInfo(riskData);
+      setOrthoticOrders(orthoticsData);
       setExpandedRiskIds(
         riskData.assessments.length > 0 ? new Set([riskData.assessments[0].id]) : new Set()
       );
@@ -661,6 +695,13 @@ export function PatientDetailPage({
   const initials = `${(patient.nombres || '').trim().charAt(0)}${(patient.apellidos || '').trim().charAt(0)}`.toUpperCase() || 'PX';
   const hasAllergyFlag = hasRealAlertText(patient.alergias_medicamentos);
   const hasFramelessBar = isFramelessWindowsDesktop();
+  const allPatientPhotos: CrossVisitPhotoItem[] = visits.flatMap((v) =>
+    (v.photos ?? []).map((photo) => ({
+      photo,
+      visitId: v.id,
+      visitFecha: v.fecha,
+    }))
+  );
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
@@ -690,6 +731,11 @@ export function PatientDetailPage({
                   {patient.tiene_diabetes === 1 && (
                     <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
                       DIABETES
+                    </span>
+                  )}
+                  {patient.toma_anticoagulantes === 1 && (
+                    <span className="rounded-md bg-red-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                      ANTICOAGULANTES
                     </span>
                   )}
                   {patient.tiene_leucemia === 1 && (
@@ -1102,6 +1148,12 @@ export function PatientDetailPage({
               icon: Activity,
             },
             { id: 'podograma', label: 'Mapa Podal', count: podogramaReports.length, icon: Footprints },
+            {
+              id: 'orthotics',
+              label: 'Plantillas / Órtesis',
+              count: orthoticOrders.length,
+              icon: FlaskConical,
+            },
             { id: 'billing', label: 'Cobros', count: tickets.length, icon: CreditCard },
             { id: 'documents', label: 'Consentimientos y PDFs', count: documents.length, icon: FileCheck2 },
             { id: 'profile', label: 'Datos y familiar', count: null, icon: User },
@@ -1166,7 +1218,20 @@ export function PatientDetailPage({
               </button>
             </div>
           ) : (
-            <div className="relative space-y-4 pl-6 sm:pl-8">
+            <>
+              {allPatientPhotos.length >= 2 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setComparePhotosModalOpen(true)}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-extrabold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+                  >
+                    <Columns2 className="h-4 w-4" />
+                    <span>Comparar fotos entre visitas ({allPatientPhotos.length})</span>
+                  </button>
+                </div>
+              )}
+              <div className="relative space-y-4 pl-6 sm:pl-8">
               {/* Vertical Timeline Rail */}
               <div
                 aria-hidden="true"
@@ -1222,6 +1287,35 @@ export function PatientDetailPage({
                           {visit.photos.length > 0 && (
                             <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
                               {visit.photos.length} foto(s)
+                            </span>
+                          )}
+                          {visit.glucosa_capilar != null && (
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                                visit.glucosa_capilar > 250 || visit.glucosa_capilar < 70
+                                  ? 'bg-red-100 text-red-900'
+                                  : 'bg-teal-100 text-teal-900'
+                              }`}
+                            >
+                              Glucosa {visit.glucosa_capilar}
+                            </span>
+                          )}
+                          {visit.presion_arterial && (
+                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold tabular-nums text-slate-700">
+                              T.A. {visit.presion_arterial}
+                            </span>
+                          )}
+                          {visit.dolor_eva != null && (
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                visit.dolor_eva >= 7
+                                  ? 'bg-red-100 text-red-900'
+                                  : visit.dolor_eva >= 4
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-emerald-100 text-emerald-900'
+                              }`}
+                            >
+                              EVA {visit.dolor_eva}/10
                             </span>
                           )}
                         </div>
@@ -1356,6 +1450,31 @@ export function PatientDetailPage({
                       )}
 
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        {(visit.glucosa_capilar != null ||
+                          visit.presion_arterial ||
+                          visit.dolor_eva != null ||
+                          visit.lesion_largo_cm != null ||
+                          visit.lesion_ancho_cm != null) && (
+                          <InfoField
+                            label="Signos en sillón, dolor y lesión"
+                            value={[
+                              visit.glucosa_capilar != null
+                                ? `Glucosa: ${visit.glucosa_capilar} mg/dL`
+                                : '',
+                              visit.presion_arterial ? `T.A.: ${visit.presion_arterial}` : '',
+                              visit.dolor_eva != null ? `Dolor EVA: ${visit.dolor_eva}/10` : '',
+                              visit.lesion_largo_cm != null || visit.lesion_ancho_cm != null
+                                ? `Lesión: ${visit.lesion_largo_cm ?? '?'} × ${visit.lesion_ancho_cm ?? '?'}${
+                                    visit.lesion_profundidad_cm != null
+                                      ? ` × ${visit.lesion_profundidad_cm}`
+                                      : ''
+                                  } cm`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          />
+                        )}
                         {visit.motivo_consulta && (
                           <InfoField label="Motivo de consulta" value={visit.motivo_consulta} />
                         )}
@@ -1511,6 +1630,7 @@ export function PatientDetailPage({
                 );
               })}
             </div>
+            </>
           )}
         </section>
       )}
@@ -1528,24 +1648,102 @@ export function PatientDetailPage({
                 cualquier momento.
               </p>
             </div>
-            {onOpenMapaPodal && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenMapaPodal({
-                    id: patient.id,
-                    apellidos: patient.apellidos,
-                    nombres: patient.nombres,
-                    telefono: patient.telefono,
-                  })
-                }
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
-              >
-                <Footprints className="h-4 w-4" />
-                <span>Abrir Mapa Podal</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {podogramaReports.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setCompareMapsMode((v) => !v)}
+                  className={`inline-flex min-h-[48px] items-center gap-2 rounded-2xl border px-4 text-sm font-bold shadow-sm transition ${
+                    compareMapsMode
+                      ? 'border-cyan-700 bg-cyan-700 text-white'
+                      : 'border-cyan-300 bg-cyan-50 text-cyan-900 hover:bg-cyan-100'
+                  }`}
+                >
+                  <Columns2 className="h-4 w-4" />
+                  <span>{compareMapsMode ? 'Cerrar comparativa' : 'Comparar 2 fechas'}</span>
+                </button>
+              )}
+              {onOpenMapaPodal && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenMapaPodal({
+                      id: patient.id,
+                      apellidos: patient.apellidos,
+                      nombres: patient.nombres,
+                      telefono: patient.telefono,
+                    })
+                  }
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+                >
+                  <Footprints className="h-4 w-4" />
+                  <span>Abrir Mapa Podal</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {compareMapsMode && podogramaReports.length >= 2 && (() => {
+            const leftRep =
+              podogramaReports.find((r) => r.id === compareMapLeftId) ??
+              podogramaReports[podogramaReports.length - 1];
+            const rightRep =
+              podogramaReports.find((r) => r.id === compareMapRightId) ?? podogramaReports[0];
+            return (
+              <div className="space-y-4 rounded-3xl border border-cyan-200 bg-cyan-50/40 p-5 shadow-sm">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                      Fecha A (Anterior)
+                    </label>
+                    <select
+                      value={leftRep.id}
+                      onChange={(e) => setCompareMapLeftId(Number(e.target.value))}
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                    >
+                      {podogramaReports.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {formatDateEs(r.fecha)} · {r.folio} ({r.podograma.markers.length} hallazgos)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                      Fecha B (Reciente)
+                    </label>
+                    <select
+                      value={rightRep.id}
+                      onChange={(e) => setCompareMapRightId(Number(e.target.value))}
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                    >
+                      {podogramaReports.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {formatDateEs(r.fecha)} · {r.folio} ({r.podograma.markers.length} hallazgos)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <p className="mb-2 text-xs font-extrabold text-slate-800">
+                      {formatDateEs(leftRep.fecha)} · Dolor {leftRep.dolor_nivel}/10 ·{' '}
+                      {leftRep.podograma.markers.length} hallazgo(s)
+                    </p>
+                    <PodogramaEditor value={leftRep.podograma} readOnly />
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <p className="mb-2 text-xs font-extrabold text-slate-800">
+                      {formatDateEs(rightRep.fecha)} · Dolor {rightRep.dolor_nivel}/10 ·{' '}
+                      {rightRep.podograma.markers.length} hallazgo(s)
+                    </p>
+                    <PodogramaEditor value={rightRep.podograma} readOnly />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {podogramaReports.length === 0 ? (
             <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
@@ -1650,6 +1848,16 @@ export function PatientDetailPage({
             </div>
           )}
         </section>
+      )}
+
+      {/* TAB: PLANTILLAS / ÓRTESIS */}
+      {activeTab === 'orthotics' && (
+        <OrthoticsTabPanel
+          patient={patient}
+          orders={orthoticOrders}
+          currentUserRole={currentUser.role}
+          onOrdersChange={setOrthoticOrders}
+        />
       )}
 
       {/* TAB 1C: Cobros y comprobantes del expediente */}
@@ -1966,6 +2174,10 @@ export function PatientDetailPage({
               <InfoField label="Domicilio" value={patient.domicilio} />
               <InfoField label="Sexo" value={patient.sexo} />
               <InfoField
+                label="Fecha de nacimiento"
+                value={patient.fecha_nacimiento ? formatDateEs(patient.fecha_nacimiento) : null}
+              />
+              <InfoField
                 label="Edad"
                 value={patient.edad !== null ? `${patient.edad} años` : null}
               />
@@ -2048,7 +2260,7 @@ export function PatientDetailPage({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-extrabold text-slate-900">
-                    Evaluación de Factor de Riesgo (cada 6 meses)
+                    Factor de Riesgo
                   </h3>
                   {riskInfo?.dueForAssessment ? (
                     <span className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
@@ -2063,9 +2275,7 @@ export function PatientDetailPage({
                   )}
                 </div>
                 <p className="mt-1 text-xs text-slate-600">
-                  Monofilamento de 10 g (3 sitios por pie), Diapasón de 128 Hz (sensibilidad
-                  vibratoria dorsal) y modalidades complementarias. Se solicita automáticamente en
-                  la 1ra consulta y cada 6 meses.
+                  Monofilamento 10 g · Diapasón 128 Hz · Pulsos pedio y tibial posterior · Cada 6 meses
                 </p>
               </div>
             </div>
@@ -2191,6 +2401,15 @@ export function PatientDetailPage({
             </div>
           )}
         </section>
+      )}
+
+      {/* Cross-Visit Photo Comparison Modal */}
+      {comparePhotosModalOpen && allPatientPhotos.length >= 2 && (
+        <CrossVisitPhotoCompareModal
+          patientName={`${patient.apellidos}, ${patient.nombres}`}
+          items={allPatientPhotos}
+          onClose={() => setComparePhotosModalOpen(false)}
+        />
       )}
 
       {/* Standalone New Factor de Riesgo Modal */}

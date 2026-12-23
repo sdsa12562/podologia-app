@@ -33,16 +33,23 @@ export function ConsentModal({
   onCreated,
   onCancel,
 }: ConsentModalProps) {
+  const isMinorPatient = patient.edad !== null && patient.edad < 18;
   const [fechaDocumento, setFechaDocumento] = useState(getLocalTodayIso());
   const [procedimiento, setProcedimiento] = useState(DEFAULT_CONSENT_PROCEDURES[0]);
   const [riesgosExplicados, setRiesgosExplicados] = useState(
     'Posible sensibilidad o molestia temporal en la zona tratada, sangrado mínimo en procedimientos ungueales, y necesidad de cumplir las medidas de higiene, curación y calzado indicadas.'
   );
   const [autorizaFotos, setAutorizaFotos] = useState(true);
-  const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>('paciente');
-  const [firmanteNombre, setFirmanteNombre] = useState(`${patient.nombres} ${patient.apellidos}`);
+  const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>(
+    isMinorPatient ? 'responsable' : 'paciente'
+  );
+  const [firmanteNombre, setFirmanteNombre] = useState(
+    isMinorPatient ? (patient.responsable_nombre || '') : `${patient.nombres} ${patient.apellidos}`
+  );
   const [firmanteParentesco, setFirmanteParentesco] = useState(
-    patient.responsable_parentesco ?? ''
+    isMinorPatient
+      ? (patient.responsable_parentesco || 'Padre / Madre / Tutor')
+      : (patient.responsable_parentesco ?? '')
   );
   const [notasAdicionales, setNotasAdicionales] = useState('');
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
@@ -159,6 +166,8 @@ export function ConsentModal({
 
         <form id="consent-modal-form" onSubmit={(e) => void handleSubmit(e)} className="flex-1 space-y-5 overflow-y-auto p-6">
           {(patient.tiene_diabetes === 1 ||
+            patient.toma_anticoagulantes === 1 ||
+            patient.tiene_leucemia === 1 ||
             patient.fuera_de_competencia === 1 ||
             patient.alergias_medicamentos) && (
             <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
@@ -265,6 +274,15 @@ export function ConsentModal({
 
           {/* Signer Selector */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            {isMinorPatient && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  Paciente menor de 18 años ({patient.edad} años) · Requiere firma de padre, madre
+                  o tutor responsable.
+                </span>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 ¿Quién firma?

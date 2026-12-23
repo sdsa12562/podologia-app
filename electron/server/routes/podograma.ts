@@ -25,6 +25,8 @@ const VALID_VIEWS = new Set<PodogramaView>(['dorsal', 'plantar']);
 const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'onicocriptosis',
   'onicomicosis',
+  'onicogrifosis',
+  'onicolisis',
   'hiperqueratosis',
   'heloma',
   'xerosis',
@@ -36,6 +38,8 @@ const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'fisura',
   'inflamacion',
   'dolor',
+  'hallux_valgus',
+  'dedos_garra',
   'otro',
 ]);
 

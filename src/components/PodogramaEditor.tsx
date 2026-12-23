@@ -40,8 +40,8 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   },
   {
     type: 'creatoderma',
-    label: 'Kriatoderma',
-    shortLabel: 'Kriatoderma',
+    label: 'Keratodermia',
+    shortLabel: 'Keratodermia',
     color: '#92400e',
     badgeClass: 'bg-orange-100 text-orange-950 border-orange-300',
   },
@@ -86,6 +86,34 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
     shortLabel: 'Onicomicosis',
     color: '#ca8a04',
     badgeClass: 'bg-yellow-100 text-yellow-900 border-yellow-300',
+  },
+  {
+    type: 'onicogrifosis',
+    label: 'Onicogrifosis (Uña engrosada)',
+    shortLabel: 'Onicogrifosis',
+    color: '#b45309',
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-400',
+  },
+  {
+    type: 'onicolisis',
+    label: 'Onicolisis / Hematoma subungueal',
+    shortLabel: 'Onicolisis / Hematoma',
+    color: '#9333ea',
+    badgeClass: 'bg-purple-100 text-purple-900 border-purple-300',
+  },
+  {
+    type: 'hallux_valgus',
+    label: 'Hallux Valgus (Juanete)',
+    shortLabel: 'Hallux Valgus',
+    color: '#ea580c',
+    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+  },
+  {
+    type: 'dedos_garra',
+    label: 'Dedos en garra / martillo',
+    shortLabel: 'Dedos en garra',
+    color: '#4f46e5',
+    badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-300',
   },
   {
     type: 'verruga',
@@ -213,7 +241,7 @@ export function FootCanvasCard({
 
       <div
         onClick={handleClick}
-        className={`relative w-full overflow-hidden rounded-2xl border border-slate-100 bg-white select-none ${
+        className={`relative w-full overflow-visible rounded-2xl border border-slate-100 bg-white select-none ${
           large ? 'max-w-[360px]' : 'max-w-[190px]'
         } ${readOnly ? 'cursor-default' : 'cursor-crosshair'}`}
         style={{ aspectRatio: '3 / 4' }}
@@ -222,7 +250,7 @@ export function FootCanvasCard({
           src={getFootImageSrc(foot, view)}
           alt={heading}
           draggable={false}
-          className="pointer-events-none h-full w-full object-cover"
+          className="pointer-events-none h-full w-full rounded-2xl object-cover"
         />
 
         {markers.map((marker) => {
@@ -243,14 +271,16 @@ export function FootCanvasCard({
                 top: `${marker.y}%`,
                 backgroundColor: meta.color,
               }}
-              title={`#${globalIndex} ${meta.label} (${marker.zone})${
-                marker.note ? ` — ${marker.note}` : ''
-              }${readOnly ? '' : ' — Clic para quitar'}`}
-              className={`keep-circle absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition ${
-                large ? 'h-8 w-8 text-xs hover:scale-110' : 'h-6 w-6 text-[10px]'
+              className={`group keep-circle absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition-transform duration-150 hover:z-30 hover:scale-125 ${
+                large ? 'h-8 w-8 text-xs' : 'h-6 w-6 text-[10px]'
               } ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
             >
-              {globalIndex}
+              <span>{globalIndex}</span>
+              {/* Subtle animated hover tooltip showing the hallazgo name */}
+              <span className="pointer-events-none absolute bottom-full left-1/2 z-40 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                #{globalIndex} · {meta.shortLabel}
+                {marker.note ? ` (${marker.note})` : ''}
+              </span>
             </button>
           );
         })}

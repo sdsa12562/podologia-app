@@ -30,6 +30,7 @@ export interface PatientRecord {
   religion: string | null;
   sexo: string | null;
   edad: number | null;
+  fecha_nacimiento?: string | null;
   ocupacion: string | null;
   peso_kg: number | null;
   estatura_cm: number | null;
@@ -43,6 +44,8 @@ export interface PatientRecord {
   hipertension_detalle: string | null;
   tiene_leucemia: number;
   leucemia_detalle: string | null;
+  toma_anticoagulantes?: number;
+  anticoagulantes_detalle?: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -81,6 +84,8 @@ export type PodogramaView = 'dorsal' | 'plantar';
 export type PodogramaFindingType =
   | 'onicocriptosis'
   | 'onicomicosis'
+  | 'onicogrifosis'
+  | 'onicolisis'
   | 'hiperqueratosis'
   | 'heloma'
   | 'xerosis'
@@ -92,6 +97,8 @@ export type PodogramaFindingType =
   | 'fisura'
   | 'inflamacion'
   | 'dolor'
+  | 'hallux_valgus'
+  | 'dedos_garra'
   | 'otro';
 
 export interface PodogramaMarker {
@@ -160,6 +167,12 @@ export interface VisitRecord {
   pedigrafia?: string | null;
   estudio_biomecanico?: string | null;
   pie_diabetico_json?: string | null;
+  glucosa_capilar?: number | null;
+  presion_arterial?: string | null;
+  dolor_eva?: number | null;
+  lesion_largo_cm?: number | null;
+  lesion_ancho_cm?: number | null;
+  lesion_profundidad_cm?: number | null;
   created_by: number | null;
 }
 

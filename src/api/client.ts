@@ -26,6 +26,8 @@ import type {
   MobileBridgeSessionInfo,
   MobileBridgeSessionStatus,
   MobileOcrFile,
+  OrthoticOrder,
+  OrthoticStatus,
   Patient,
   PatientDocument,
   PatientFilter,
@@ -1121,5 +1123,52 @@ export const apiClient = {
 
   async deleteRiskAssessment(id: number): Promise<void> {
     await request(`/api/risk-assessments/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Plantillas / Órtesis Lab-Order Tracker ---
+  async listOrthoticOrders(patientId: number): Promise<OrthoticOrder[]> {
+    const data = await request<{ orders: OrthoticOrder[] }>(`/api/orthotics/patient/${patientId}`);
+    return data.orders;
+  },
+
+  async createOrthoticOrder(payload: {
+    patient_id: number;
+    tipo: string;
+    talla?: string;
+    material_notas?: string;
+    fecha_orden?: string;
+    fecha_entrega_estimada?: string;
+    estado?: OrthoticStatus;
+    costo?: number | null;
+    notas?: string;
+  }): Promise<OrthoticOrder> {
+    const data = await request<{ order: OrthoticOrder }>('/api/orthotics', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.order;
+  },
+
+  async updateOrthoticOrder(
+    id: number,
+    payload: {
+      tipo?: string;
+      talla?: string | null;
+      material_notas?: string | null;
+      fecha_entrega_estimada?: string | null;
+      estado?: OrthoticStatus;
+      costo?: number | null;
+      notas?: string | null;
+    }
+  ): Promise<OrthoticOrder> {
+    const data = await request<{ order: OrthoticOrder }>(`/api/orthotics/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return data.order;
+  },
+
+  async deleteOrthoticOrder(id: number): Promise<void> {
+    await request(`/api/orthotics/${id}`, { method: 'DELETE' });
   },
 };

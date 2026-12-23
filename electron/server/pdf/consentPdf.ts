@@ -194,6 +194,13 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
         `Leucemia${input.patient.leucemia_detalle ? `: ${input.patient.leucemia_detalle}` : ''}`
       );
     }
+    if (input.patient.toma_anticoagulantes === 1) {
+      alerts.push(
+        `Anticoagulantes${
+          input.patient.anticoagulantes_detalle ? `: ${input.patient.anticoagulantes_detalle}` : ''
+        }`
+      );
+    }
     if (input.patient.alergias_medicamentos) {
       alerts.push(`Alergias: ${input.patient.alergias_medicamentos}`);
     }

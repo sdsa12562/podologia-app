@@ -12,13 +12,17 @@ const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
   heloma: 'Heloma',
   xerosis: 'Xerosis',
-  creatoderma: 'Kriatoderma',
+  creatoderma: 'Keratodermia',
   pie_de_atleta: 'Pie de Atleta',
   ampolla: 'Ampolla',
   ulcera: 'Ulcera / Herida',
   dolor: 'Dolor localizado',
   onicocriptosis: 'Onicocriptosis (Una encarnada)',
   onicomicosis: 'Onicomicosis',
+  onicogrifosis: 'Onicogrifosis (Una engrosada)',
+  onicolisis: 'Onicolisis / Hematoma subungueal',
+  hallux_valgus: 'Hallux Valgus (Juanete)',
+  dedos_garra: 'Dedos en garra / martillo',
   verruga: 'Verruga plantar',
   fisura: 'Fisura / Grieta',
   inflamacion: 'Inflamacion',
@@ -180,6 +184,11 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
     if (p.tiene_leucemia === 1) {
       alerts.push(`LEUCEMIA: Si${p.leucemia_detalle ? ` (${p.leucemia_detalle})` : ''}`);
     }
+    if (p.toma_anticoagulantes === 1) {
+      alerts.push(
+        `ANTICOAGULANTES: Si${p.anticoagulantes_detalle ? ` (${p.anticoagulantes_detalle})` : ''}`
+      );
+    }
     if (p.alergias_medicamentos?.trim()) alerts.push(`Alergias: ${p.alergias_medicamentos.trim()}`);
     if (p.operaciones?.trim()) alerts.push(`Operaciones / Cirugias: ${p.operaciones.trim()}`);
     if (p.fracturas?.trim()) alerts.push(`Fracturas previas: ${p.fracturas.trim()}`);
@@ -204,11 +213,9 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
       }
     }
 
-    // 2B. Factor de Riesgo (Sensibilidad Protectora)
+    // 2B. Factor de Riesgo
     if (input.riskAssessments && input.riskAssessments.length > 0) {
-      drawSectionTitle(
-        `Factor de Riesgo - Sensibilidad Protectora (${input.riskAssessments.length})`
-      );
+      drawSectionTitle(`Factor de Riesgo (${input.riskAssessments.length})`);
       for (const ra of input.riskAssessments.slice(0, 4)) {
         ensureSpace(54);
         const estadoLabel =
@@ -246,12 +253,63 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
           const mi = parsed.monofilamento?.izquierdo;
           const monoLine = `   Monofilamento 10 g: 1er dedo (PD ${scoreOf(md?.pulpejo_1er_dedo)} | PI ${scoreOf(mi?.pulpejo_1er_dedo)}), 1er meta (PD ${scoreOf(md?.cabeza_1er_meta)} | PI ${scoreOf(mi?.cabeza_1er_meta)}), 5to meta (PD ${scoreOf(md?.cabeza_5to_meta)} | PI ${scoreOf(mi?.cabeza_5to_meta)})`;
           const diapLine = `   Diapason 128 Hz (Dorso 1er dedo): PD ${scoreOf(parsed.diapason?.derecho)} | PI ${scoreOf(parsed.diapason?.izquierdo)}`;
+          const pulsos = (
+            parsed as {
+              pulsos?: {
+                pedio_derecho?: string | null;
+                pedio_izquierdo?: string | null;
+                tibial_derecho?: string | null;
+                tibial_izquierdo?: string | null;
+                itb_derecho?: string;
+                itb_izquierdo?: string;
+                idb_derecho?: string;
+                idb_izquierdo?: string;
+                doppler_onda?: string | null;
+              };
+            }
+          ).pulsos;
           doc
             .font('Helvetica')
             .fontSize(8.2)
             .fillColor('#334155')
             .text(sanitizePdfText(monoLine), leftX, doc.y, { width: pageWidth })
             .text(sanitizePdfText(diapLine), leftX, doc.y, { width: pageWidth });
+          if (
+            pulsos &&
+            (pulsos.pedio_derecho ||
+              pulsos.pedio_izquierdo ||
+              pulsos.tibial_derecho ||
+              pulsos.tibial_izquierdo ||
+              pulsos.itb_derecho ||
+              pulsos.itb_izquierdo ||
+              pulsos.idb_derecho ||
+              pulsos.idb_izquierdo ||
+              pulsos.doppler_onda)
+          ) {
+            const pParts: string[] = [];
+            if (pulsos.pedio_derecho || pulsos.pedio_izquierdo) {
+              pParts.push(
+                `Pedio (PD: ${pulsos.pedio_derecho || '-'}, PI: ${pulsos.pedio_izquierdo || '-'})`
+              );
+            }
+            if (pulsos.tibial_derecho || pulsos.tibial_izquierdo) {
+              pParts.push(
+                `Tibial post. (PD: ${pulsos.tibial_derecho || '-'}, PI: ${pulsos.tibial_izquierdo || '-'})`
+              );
+            }
+            if (pulsos.itb_derecho || pulsos.itb_izquierdo) {
+              pParts.push(`ITB (PD: ${pulsos.itb_derecho || '-'}, PI: ${pulsos.itb_izquierdo || '-'})`);
+            }
+            if (pulsos.idb_derecho || pulsos.idb_izquierdo) {
+              pParts.push(`IDB (PD: ${pulsos.idb_derecho || '-'}, PI: ${pulsos.idb_izquierdo || '-'})`);
+            }
+            if (pulsos.doppler_onda) {
+              pParts.push(`Doppler: ${pulsos.doppler_onda}`);
+            }
+            doc.text(sanitizePdfText(`   Pulsos: ${pParts.join(' | ')}`), leftX, doc.y, {
+              width: pageWidth,
+            });
+          }
         } catch {
           // ignore parse error
         }
@@ -336,6 +394,27 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
           );
 
         const rows: [string, string][] = [];
+        const vExt = v as typeof v & {
+          glucosa_capilar?: number | null;
+          presion_arterial?: string | null;
+          dolor_eva?: number | null;
+          lesion_largo_cm?: number | null;
+          lesion_ancho_cm?: number | null;
+          lesion_profundidad_cm?: number | null;
+        };
+        const vitalsParts: string[] = [];
+        if (vExt.glucosa_capilar != null) vitalsParts.push(`Glucosa: ${vExt.glucosa_capilar} mg/dL`);
+        if (vExt.presion_arterial?.trim()) vitalsParts.push(`T.A.: ${vExt.presion_arterial.trim()}`);
+        if (vExt.dolor_eva != null) vitalsParts.push(`Dolor EVA: ${vExt.dolor_eva}/10`);
+        if (vExt.lesion_largo_cm != null || vExt.lesion_ancho_cm != null) {
+          const dims = [
+            vExt.lesion_largo_cm != null ? `${vExt.lesion_largo_cm}` : '?',
+            vExt.lesion_ancho_cm != null ? `${vExt.lesion_ancho_cm}` : '?',
+            ...(vExt.lesion_profundidad_cm != null ? [`${vExt.lesion_profundidad_cm}`] : []),
+          ].join(' x ');
+          vitalsParts.push(`Lesion: ${dims} cm`);
+        }
+        if (vitalsParts.length > 0) rows.push(['Signos y dolor', vitalsParts.join(' | ')]);
         if (v.diagnostico?.trim()) rows.push(['Diagnostico', v.diagnostico.trim()]);
         if (v.pedigrafia?.trim()) rows.push(['Pedigrafia', v.pedigrafia.trim()]);
         if (v.estudio_biomecanico?.trim()) {

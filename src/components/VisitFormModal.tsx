@@ -380,12 +380,17 @@ export function VisitFormModal({
   const [showNewConsentForm, setShowNewConsentForm] = useState<boolean>(!latestConsent);
   const [signedConsentDoc, setSignedConsentDoc] = useState<PatientDocument | null>(latestConsent);
 
-  // Embedded Carta de Consentimiento state
+  // Embedded Carta de Consentimiento state (auto-default guardian signer for minors < 18)
+  const isMinorPatient = patient.edad !== null && patient.edad < 18;
   const [consentFecha, setConsentFecha] = useState(getLocalTodayIso());
-  const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>('paciente');
-  const [firmanteNombre, setFirmanteNombre] = useState(`${patient.nombres} ${patient.apellidos}`);
+  const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>(
+    isMinorPatient ? 'responsable' : 'paciente'
+  );
+  const [firmanteNombre, setFirmanteNombre] = useState(
+    isMinorPatient ? (patient.responsable_nombre || '') : `${patient.nombres} ${patient.apellidos}`
+  );
   const [firmanteParentesco, setFirmanteParentesco] = useState(
-    patient.responsable_parentesco ?? ''
+    isMinorPatient ? (patient.responsable_parentesco || 'Padre / Madre / Tutor') : (patient.responsable_parentesco ?? '')
   );
   const [consentEnfermedad, setConsentEnfermedad] = useState('');
   const [consentProcs, setConsentProcs] = useState<string[]>(['QUIROPODIA']);
@@ -426,6 +431,29 @@ export function VisitFormModal({
   const [resenaPaciente, setResenaPaciente] = useState(initialVisit?.resena_paciente ?? '');
   const [recomendaciones, setRecomendaciones] = useState(initialVisit?.recomendaciones ?? '');
   const [referenciaMedica, setReferenciaMedica] = useState(initialVisit?.referencia_medica ?? '');
+
+  // Chair-side vitals, EVA pain scale (0-10) & ulcer dimensions (optional)
+  const [glucosaCapilarInput, setGlucosaCapilarInput] = useState(
+    initialVisit?.glucosa_capilar != null ? String(initialVisit.glucosa_capilar) : ''
+  );
+  const [presionArterial, setPresionArterial] = useState(initialVisit?.presion_arterial ?? '');
+  const [dolorEva, setDolorEva] = useState<number | null>(initialVisit?.dolor_eva ?? null);
+  const [lesionLargoInput, setLesionLargoInput] = useState(
+    initialVisit?.lesion_largo_cm != null ? String(initialVisit.lesion_largo_cm) : ''
+  );
+  const [lesionAnchoInput, setLesionAnchoInput] = useState(
+    initialVisit?.lesion_ancho_cm != null ? String(initialVisit.lesion_ancho_cm) : ''
+  );
+  const [lesionProfundidadInput, setLesionProfundidadInput] = useState(
+    initialVisit?.lesion_profundidad_cm != null ? String(initialVisit.lesion_profundidad_cm) : ''
+  );
+  const [showLesionFields, setShowLesionFields] = useState<boolean>(
+    Boolean(
+      initialVisit?.lesion_largo_cm != null ||
+        initialVisit?.lesion_ancho_cm != null ||
+        initialVisit?.lesion_profundidad_cm != null
+    )
+  );
 
   // Inline Before & After photos during consultation (works both for new and edited consultations)
   const [stagedBeforePhoto, setStagedBeforePhoto] = useState<{
@@ -587,6 +615,18 @@ export function VisitFormModal({
       Boolean(pediBeforePhoto) ||
       Boolean(pediAfterPhoto) ||
       JSON.stringify(pieDiabetico) !== JSON.stringify(initialVisit?.pie_diabetico ?? {}) ||
+      glucosaCapilarInput !==
+        (initialVisit?.glucosa_capilar != null ? String(initialVisit.glucosa_capilar) : '') ||
+      presionArterial.trim() !== (initialVisit?.presion_arterial ?? '') ||
+      dolorEva !== (initialVisit?.dolor_eva ?? null) ||
+      lesionLargoInput !==
+        (initialVisit?.lesion_largo_cm != null ? String(initialVisit.lesion_largo_cm) : '') ||
+      lesionAnchoInput !==
+        (initialVisit?.lesion_ancho_cm != null ? String(initialVisit.lesion_ancho_cm) : '') ||
+      lesionProfundidadInput !==
+        (initialVisit?.lesion_profundidad_cm != null
+          ? String(initialVisit.lesion_profundidad_cm)
+          : '') ||
       Object.values(usedSupplies).some((q) => q > 0));
 
   function requestClose() {
@@ -1046,6 +1086,23 @@ export function VisitFormModal({
 
     setSaving(true);
     try {
+      const parsedGlucosa =
+        glucosaCapilarInput.trim() !== '' && Number.isFinite(Number(glucosaCapilarInput))
+          ? Number(glucosaCapilarInput)
+          : null;
+      const parsedLargo =
+        lesionLargoInput.trim() !== '' && Number.isFinite(Number(lesionLargoInput))
+          ? Number(lesionLargoInput)
+          : null;
+      const parsedAncho =
+        lesionAnchoInput.trim() !== '' && Number.isFinite(Number(lesionAnchoInput))
+          ? Number(lesionAnchoInput)
+          : null;
+      const parsedProf =
+        lesionProfundidadInput.trim() !== '' && Number.isFinite(Number(lesionProfundidadInput))
+          ? Number(lesionProfundidadInput)
+          : null;
+
       const result = await onSubmit(
         {
           fecha,
@@ -1060,6 +1117,12 @@ export function VisitFormModal({
           resena_paciente: resenaPaciente.trim(),
           recomendaciones: recomendaciones.trim(),
           referencia_medica: referenciaMedica.trim(),
+          glucosa_capilar: parsedGlucosa,
+          presion_arterial: presionArterial.trim(),
+          dolor_eva: dolorEva,
+          lesion_largo_cm: parsedLargo,
+          lesion_ancho_cm: parsedAncho,
+          lesion_profundidad_cm: parsedProf,
         },
         goToCheckout
       );
@@ -1286,8 +1349,17 @@ export function VisitFormModal({
   const hasSafetyFlag =
     patient.tiene_diabetes === 1 ||
     patient.tiene_leucemia === 1 ||
+    patient.toma_anticoagulantes === 1 ||
     patient.fuera_de_competencia === 1 ||
     Boolean(patient.alergias_medicamentos);
+
+  const numericGlucose =
+    glucosaCapilarInput.trim() !== '' && Number.isFinite(Number(glucosaCapilarInput))
+      ? Number(glucosaCapilarInput)
+      : null;
+  const glucoseAlert =
+    numericGlucose !== null && (numericGlucose > 250 || numericGlucose < 70);
+  const hasUlcerMarker = podograma.markers.some((m) => m.type === 'ulcera');
 
   const selectedSuppliesCount = Object.values(usedSupplies).reduce((a, b) => a + b, 0);
 
@@ -1320,13 +1392,13 @@ export function VisitFormModal({
                 {isEditing && step === 'diagnosis'
                   ? 'Editar consulta clínica'
                   : step === 'risk'
-                    ? 'Paso 1: Factor de Riesgo (Sensibilidad Protectora)'
+                    ? 'Paso 1: Factor de Riesgo'
                     : step === 'consent'
                       ? 'Paso 2: Carta de consentimiento informado'
                       : step === 'diagnosis'
-                        ? 'Paso 3: Diagnóstico, Mapa Podal e insumos'
+                        ? 'Paso 3: Diagnóstico y Mapa Podal'
                         : step === 'checkout'
-                          ? 'Paso 4: Cobro integrado de la consulta'
+                          ? 'Paso 4: Cobro'
                           : 'Cierre de consulta · Próxima cita y WhatsApp'}
               </h2>
               <p className="text-xs font-medium text-slate-500">
@@ -1660,6 +1732,15 @@ export function VisitFormModal({
                   </div>
 
                   <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    {isMinorPatient && (
+                      <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span>
+                          Paciente menor de 18 años ({patient.edad} años) · Requiere firma de
+                          padre, madre o tutor responsable.
+                        </span>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                         ¿Quién firma?
@@ -1872,6 +1953,12 @@ export function VisitFormModal({
                   <div>
                     <span className="font-extrabold uppercase">Recordatorio de seguridad: </span>
                     {patient.tiene_diabetes === 1 && 'Paciente diabético. '}
+                    {patient.toma_anticoagulantes === 1 &&
+                      `Toma anticoagulantes${
+                        patient.anticoagulantes_detalle
+                          ? ` (${patient.anticoagulantes_detalle})`
+                          : ''
+                      } — riesgo de sangrado. `}
                     {patient.tiene_leucemia === 1 && 'Paciente con leucemia. '}
                     {patient.alergias_medicamentos &&
                       `Alergias: ${patient.alergias_medicamentos}. `}
@@ -2221,6 +2308,169 @@ export function VisitFormModal({
                     className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
+              </div>
+
+              {/* Chair-side Vitals, EVA Pain Scale (0–10) & Optional Ulcer Size */}
+              <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                    Signos en sillón y dolor (opcional)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowLesionFields((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                      showLesionFields || hasUlcerMarker
+                        ? 'border-rose-300 bg-rose-50 text-rose-800'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {showLesionFields || hasUlcerMarker
+                      ? 'Medición de lesión / úlcera'
+                      : '+ Medir lesión / úlcera (cm)'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  {/* Glucosa capilar */}
+                  <div className="sm:col-span-3">
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Glucosa capilar (mg/dL)
+                    </label>
+                    <input
+                      type="number"
+                      min={20}
+                      max={800}
+                      step="1"
+                      value={glucosaCapilarInput}
+                      onChange={(e) => setGlucosaCapilarInput(e.target.value)}
+                      placeholder="Ej. 115"
+                      className={`min-h-[42px] w-full rounded-xl border px-3 text-sm font-bold tabular-nums focus:outline-none ${
+                        glucoseAlert
+                          ? 'border-red-500 bg-red-50 text-red-900 focus:border-red-600'
+                          : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-600'
+                      }`}
+                    />
+                    {glucoseAlert && (
+                      <p className="mt-1 text-[11px] font-extrabold text-red-700">
+                        {numericGlucose! > 250
+                          ? '⚠ Hiperglucemia (> 250 mg/dL)'
+                          : '⚠ Hipoglucemia (< 70 mg/dL)'}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Presión arterial T.A. */}
+                  <div className="sm:col-span-3">
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Presión arterial (T.A.)
+                    </label>
+                    <input
+                      type="text"
+                      value={presionArterial}
+                      onChange={(e) => setPresionArterial(e.target.value)}
+                      placeholder="Ej. 120/80"
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Dolor EVA 0–10 */}
+                  <div className="sm:col-span-6">
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Dolor EVA (0–10)
+                      </label>
+                      {dolorEva !== null && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                            dolorEva >= 7
+                              ? 'bg-red-100 text-red-800'
+                              : dolorEva >= 4
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          EVA {dolorEva}/10
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {Array.from({ length: 11 }, (_, n) => {
+                        const active = dolorEva === n;
+                        const activeCls =
+                          n >= 7
+                            ? 'border-red-600 bg-red-600 text-white'
+                            : n >= 4
+                              ? 'border-amber-500 bg-amber-500 text-white'
+                              : 'border-emerald-700 bg-emerald-700 text-white';
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setDolorEva(active ? null : n)}
+                            className={`flex h-9 w-8 items-center justify-center rounded-lg border text-xs font-extrabold tabular-nums transition ${
+                              active
+                                ? `${activeCls} shadow-sm`
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {(showLesionFields || hasUlcerMarker) && (
+                  <div className="grid grid-cols-1 gap-3 border-t border-slate-200/80 pt-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                        Largo lesión (cm)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        step="0.1"
+                        value={lesionLargoInput}
+                        onChange={(e) => setLesionLargoInput(e.target.value)}
+                        placeholder="Ej. 1.5"
+                        className="min-h-[40px] w-full rounded-xl border border-rose-200 bg-white px-3 text-sm font-semibold tabular-nums focus:border-rose-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                        Ancho lesión (cm)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        step="0.1"
+                        value={lesionAnchoInput}
+                        onChange={(e) => setLesionAnchoInput(e.target.value)}
+                        placeholder="Ej. 1.0"
+                        className="min-h-[40px] w-full rounded-xl border border-rose-200 bg-white px-3 text-sm font-semibold tabular-nums focus:border-rose-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                        Profundidad (cm)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        step="0.1"
+                        value={lesionProfundidadInput}
+                        onChange={(e) => setLesionProfundidadInput(e.target.value)}
+                        placeholder="Opcional"
+                        className="min-h-[40px] w-full rounded-xl border border-rose-200 bg-white px-3 text-sm font-semibold tabular-nums focus:border-rose-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Procedures Checklist — Exact match with Servicios Clínicos (no prices shown; auto-added to Step 3 Cart) */}

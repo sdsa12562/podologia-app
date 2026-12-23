@@ -20,6 +20,7 @@ export interface Patient {
   religion: string | null;
   sexo: string | null;
   edad: number | null;
+  fecha_nacimiento?: string | null;
   ocupacion: string | null;
   peso_kg: number | null;
   estatura_cm: number | null;
@@ -33,6 +34,8 @@ export interface Patient {
   hipertension_detalle: string | null;
   tiene_leucemia: number;
   leucemia_detalle: string | null;
+  toma_anticoagulantes?: number;
+  anticoagulantes_detalle?: string | null;
   alergias_medicamentos: string | null;
   operaciones: string | null;
   fracturas: string | null;
@@ -67,6 +70,7 @@ export interface PatientPayload {
   religion: string;
   sexo: string;
   edad: string;
+  fecha_nacimiento?: string;
   ocupacion: string;
   peso_kg: string;
   estatura_cm: string;
@@ -80,6 +84,8 @@ export interface PatientPayload {
   hipertension_detalle: string;
   tiene_leucemia: boolean;
   leucemia_detalle: string;
+  toma_anticoagulantes?: boolean;
+  anticoagulantes_detalle?: string;
   alergias_medicamentos: string;
   operaciones: string;
   fracturas: string;
@@ -133,6 +139,8 @@ export type PodogramaView = 'dorsal' | 'plantar';
 export type PodogramaFindingType =
   | 'onicocriptosis'
   | 'onicomicosis'
+  | 'onicogrifosis'
+  | 'onicolisis'
   | 'hiperqueratosis'
   | 'heloma'
   | 'xerosis'
@@ -144,6 +152,8 @@ export type PodogramaFindingType =
   | 'fisura'
   | 'inflamacion'
   | 'dolor'
+  | 'hallux_valgus'
+  | 'dedos_garra'
   | 'otro';
 
 export interface PodogramaMarker {
@@ -212,6 +222,12 @@ export interface Visit {
   pedigrafia?: string | null;
   estudio_biomecanico?: string | null;
   pie_diabetico?: DiabeticFootAssessment | null;
+  glucosa_capilar?: number | null;
+  presion_arterial?: string | null;
+  dolor_eva?: number | null;
+  lesion_largo_cm?: number | null;
+  lesion_ancho_cm?: number | null;
+  lesion_profundidad_cm?: number | null;
   created_by: number | null;
   created_by_name: string | null;
   photos: VisitPhoto[];
@@ -232,6 +248,12 @@ export interface VisitPayload {
   pedigrafia?: string;
   estudio_biomecanico?: string;
   pie_diabetico?: DiabeticFootAssessment | null;
+  glucosa_capilar?: number | null;
+  presion_arterial?: string | null;
+  dolor_eva?: number | null;
+  lesion_largo_cm?: number | null;
+  lesion_ancho_cm?: number | null;
+  lesion_profundidad_cm?: number | null;
 }
 
 export type DocumentType =
@@ -865,6 +887,39 @@ export interface WhatsAppBotStatusResponse {
 export type RiskTrialOutcome = 'acierto' | 'error' | null;
 export type MonofilamentSiteKey = 'pulpejo_1er_dedo' | 'cabeza_1er_meta' | 'cabeza_5to_meta';
 export type RiskModalityStatus = 'conservada' | 'disminuida' | 'ausente' | null;
+export type PulseStatus = 'presente' | 'debil' | 'ausente' | null;
+export type DopplerWaveType = 'trifasica' | 'bifasica' | 'monofasica' | 'ausente' | null;
+
+export interface VascularPulsesData {
+  pulso_pedio: { derecho: PulseStatus; izquierdo: PulseStatus };
+  pulso_tibial_posterior: { derecho: PulseStatus; izquierdo: PulseStatus };
+  itb_derecho: string;
+  itb_izquierdo: string;
+  idb_derecho: string;
+  idb_izquierdo: string;
+  doppler_onda_derecho: DopplerWaveType;
+  doppler_onda_izquierdo: DopplerWaveType;
+}
+
+export type OrthoticStatus = 'molde' | 'laboratorio' | 'lista' | 'entregada';
+
+export interface OrthoticOrder {
+  id: number;
+  patient_id: number;
+  visit_id: number | null;
+  tipo: string;
+  talla: string | null;
+  material_notas: string | null;
+  fecha_orden: string;
+  fecha_entrega_estimada: string | null;
+  estado: OrthoticStatus;
+  costo: number | null;
+  notas: string | null;
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface RiskSiteTrials {
   ensayo1: RiskTrialOutcome;
@@ -908,6 +963,7 @@ export interface FactorDeRiesgoData {
     derecho: RiskModalityStatus;
     izquierdo: RiskModalityStatus;
   };
+  pulsos?: VascularPulsesData;
   observaciones: string;
 }
 

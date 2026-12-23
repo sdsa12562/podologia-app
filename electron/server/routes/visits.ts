@@ -30,6 +30,8 @@ const VALID_VIEWS = new Set<PodogramaView>(['dorsal', 'plantar']);
 const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'onicocriptosis',
   'onicomicosis',
+  'onicogrifosis',
+  'onicolisis',
   'hiperqueratosis',
   'heloma',
   'xerosis',
@@ -41,6 +43,8 @@ const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'fisura',
   'inflamacion',
   'dolor',
+  'hallux_valgus',
+  'dedos_garra',
   'otro',
 ]);
 
@@ -343,6 +347,18 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
   const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
   const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
+  const parseOptPosNum = (v: unknown, max: number): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+  };
+  const glucosa_capilar = parseOptPosNum(body.glucosa_capilar, 999);
+  const presion_arterial = toNullableText(body.presion_arterial);
+  const dolorRaw = parseOptPosNum(body.dolor_eva, 10);
+  const dolor_eva = dolorRaw !== null ? Math.round(dolorRaw) : null;
+  const lesion_largo_cm = parseOptPosNum(body.lesion_largo_cm, 50);
+  const lesion_ancho_cm = parseOptPosNum(body.lesion_ancho_cm, 50);
+  const lesion_profundidad_cm = parseOptPosNum(body.lesion_profundidad_cm, 20);
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -383,12 +399,16 @@ router.post('/patients/:patientId/visits', (req, res) => {
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
-          pedigrafia, estudio_biomecanico, pie_diabetico_json, created_by
+          pedigrafia, estudio_biomecanico, pie_diabetico_json,
+          glucosa_capilar, presion_arterial, dolor_eva,
+          lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm, created_by
         ) VALUES (
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
-          @pedigrafia, @estudio_biomecanico, @pie_diabetico_json, @created_by
+          @pedigrafia, @estudio_biomecanico, @pie_diabetico_json,
+          @glucosa_capilar, @presion_arterial, @dolor_eva,
+          @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm, @created_by
         )`
       )
       .run({
@@ -406,6 +426,12 @@ router.post('/patients/:patientId/visits', (req, res) => {
         pedigrafia,
         estudio_biomecanico,
         pie_diabetico_json,
+        glucosa_capilar,
+        presion_arterial,
+        dolor_eva,
+        lesion_largo_cm,
+        lesion_ancho_cm,
+        lesion_profundidad_cm,
         created_by: createdBy,
       });
 
@@ -501,6 +527,18 @@ router.put('/visits/:visitId', (req, res) => {
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
   const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
   const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
+  const parseOptPosNum = (v: unknown, max: number): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+  };
+  const glucosa_capilar = parseOptPosNum(body.glucosa_capilar, 999);
+  const presion_arterial = toNullableText(body.presion_arterial);
+  const dolorRaw = parseOptPosNum(body.dolor_eva, 10);
+  const dolor_eva = dolorRaw !== null ? Math.round(dolorRaw) : null;
+  const lesion_largo_cm = parseOptPosNum(body.lesion_largo_cm, 50);
+  const lesion_ancho_cm = parseOptPosNum(body.lesion_ancho_cm, 50);
+  const lesion_profundidad_cm = parseOptPosNum(body.lesion_profundidad_cm, 20);
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -528,7 +566,13 @@ router.put('/visits/:visitId', (req, res) => {
       referencia_medica = @referencia_medica,
       pedigrafia = @pedigrafia,
       estudio_biomecanico = @estudio_biomecanico,
-      pie_diabetico_json = @pie_diabetico_json
+      pie_diabetico_json = @pie_diabetico_json,
+      glucosa_capilar = @glucosa_capilar,
+      presion_arterial = @presion_arterial,
+      dolor_eva = @dolor_eva,
+      lesion_largo_cm = @lesion_largo_cm,
+      lesion_ancho_cm = @lesion_ancho_cm,
+      lesion_profundidad_cm = @lesion_profundidad_cm
      WHERE id = @id`
   ).run({
     id: visitId,
@@ -544,6 +588,12 @@ router.put('/visits/:visitId', (req, res) => {
     pedigrafia,
     estudio_biomecanico,
     pie_diabetico_json,
+    glucosa_capilar,
+    presion_arterial,
+    dolor_eva,
+    lesion_largo_cm,
+    lesion_ancho_cm,
+    lesion_profundidad_cm,
   });
 
   logActivity({

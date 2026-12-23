@@ -530,6 +530,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
         <div className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
           {patients.map((patient) => {
             const hasDiabetes = patient.tiene_diabetes === 1;
+            const hasAnticoag = patient.toma_anticoagulantes === 1;
             const hasHypertension = patient.tiene_hipertension === 1;
             const hasAllergies = hasRealAlertText(patient.alergias_medicamentos);
             const isOutOfScope = patient.fuera_de_competencia === 1;
@@ -616,7 +617,13 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                   </div>
 
                   {/* High-contrast medical risk chips */}
-                  {(isOutOfScope || hasDiabetes || hasHypertension || hasAllergies || hasDebt) && (
+                  {(isOutOfScope ||
+                    hasDiabetes ||
+                    hasAnticoag ||
+                    patient.tiene_leucemia === 1 ||
+                    hasHypertension ||
+                    hasAllergies ||
+                    hasDebt) && (
                     <div className="flex flex-wrap gap-1.5 pt-0.5">
                       {isOutOfScope && (
                         <span className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-2.5 py-1 text-xs font-extrabold text-white">
@@ -629,6 +636,15 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                           <AlertTriangle className="h-3.5 w-3.5 text-red-700" />
                           Diabetes
                           {patient.diabetes_detalle ? ` (${patient.diabetes_detalle})` : ''}
+                        </span>
+                      )}
+                      {hasAnticoag && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-xs font-extrabold text-white">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          Anticoagulantes
+                          {patient.anticoagulantes_detalle
+                            ? `: ${patient.anticoagulantes_detalle}`
+                            : ''}
                         </span>
                       )}
                       {hasAllergies && (

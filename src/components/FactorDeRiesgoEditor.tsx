@@ -3,6 +3,9 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  HeartPulse,
   Pin,
   RotateCcw,
   Thermometer,
@@ -13,11 +16,14 @@ import {
 import { useState } from 'react';
 import type {
   DiapasonPinpointMarker,
+  DopplerWaveType,
   FactorDeRiesgoData,
   MonofilamentSiteKey,
+  PulseStatus,
   RiskModalityStatus,
   RiskSiteTrials,
   RiskTrialOutcome,
+  VascularPulsesData,
 } from '../types';
 import { VoiceDictationButton } from './VoiceDictationButton';
 
@@ -69,7 +75,6 @@ export const MONOFILAMENT_SITES: MonofilamentSiteMeta[] = [
   },
 ];
 
-// Primary Diapasón 128 Hz pinpoint (Dorso de la falange distal del primer dedo)
 const DIAPASON_PRIMARY_COORDS = {
   derecho: { x: 35, y: 23 },
   izquierdo: { x: 65, y: 23 },
@@ -77,6 +82,19 @@ const DIAPASON_PRIMARY_COORDS = {
 
 export function createEmptyTrials(): RiskSiteTrials {
   return { ensayo1: null, ensayo2: null, ensayo3: null };
+}
+
+export function createEmptyPulses(): VascularPulsesData {
+  return {
+    pulso_pedio: { derecho: null, izquierdo: null },
+    pulso_tibial_posterior: { derecho: null, izquierdo: null },
+    itb_derecho: '',
+    itb_izquierdo: '',
+    idb_derecho: '',
+    idb_izquierdo: '',
+    doppler_onda_derecho: null,
+    doppler_onda_izquierdo: null,
+  };
 }
 
 export function createEmptyFactorDeRiesgo(): FactorDeRiesgoData {
@@ -109,6 +127,7 @@ export function createEmptyFactorDeRiesgo(): FactorDeRiesgoData {
     temperatura: { derecho: null, izquierdo: null },
     pinchazo_usado: false,
     pinchazo: { derecho: null, izquierdo: null },
+    pulsos: createEmptyPulses(),
     observaciones: '',
   };
 }
@@ -150,6 +169,15 @@ export function normalizeFactorDeRiesgo(raw?: Partial<FactorDeRiesgoData> | null
     pinchazo: {
       derecho: raw.pinchazo?.derecho ?? null,
       izquierdo: raw.pinchazo?.izquierdo ?? null,
+    },
+    pulsos: {
+      ...createEmptyPulses(),
+      ...raw.pulsos,
+      pulso_pedio: { ...createEmptyPulses().pulso_pedio, ...raw.pulsos?.pulso_pedio },
+      pulso_tibial_posterior: {
+        ...createEmptyPulses().pulso_tibial_posterior,
+        ...raw.pulsos?.pulso_tibial_posterior,
+      },
     },
     observaciones: typeof raw.observaciones === 'string' ? raw.observaciones : '',
   };
@@ -210,7 +238,7 @@ export function computeOverallProtectiveSensitivity(data: FactorDeRiesgoData): {
       if (val !== null) {
         evaluatedCount++;
         if (val < 2) {
-          alteredSites.push(`Tacto de Ipswich ${foot === 'derecho' ? 'PD' : 'PI'} (${val}/3)`);
+          alteredSites.push(`Ipswich ${foot === 'derecho' ? 'PD' : 'PI'} (${val}/3)`);
         }
       }
     }
@@ -245,9 +273,7 @@ export function computeOverallProtectiveSensitivity(data: FactorDeRiesgoData): {
       const st = data.temperatura[foot];
       if (st) {
         evaluatedCount++;
-        if (st !== 'conservada') {
-          alteredSites.push(`Temperatura ${foot === 'derecho' ? 'PD' : 'PI'}: ${st}`);
-        }
+        if (st !== 'conservada') alteredSites.push(`Temperatura ${foot === 'derecho' ? 'PD' : 'PI'}: ${st}`);
       }
     }
   }
@@ -257,10 +283,46 @@ export function computeOverallProtectiveSensitivity(data: FactorDeRiesgoData): {
       const st = data.pinchazo[foot];
       if (st) {
         evaluatedCount++;
-        if (st !== 'conservada') {
-          alteredSites.push(`Pinchazo ${foot === 'derecho' ? 'PD' : 'PI'}: ${st}`);
-        }
+        if (st !== 'conservada') alteredSites.push(`Pinchazo ${foot === 'derecho' ? 'PD' : 'PI'}: ${st}`);
       }
+    }
+  }
+
+  // Vascular pulses check
+  const pulsos = data.pulsos;
+  if (pulsos) {
+    for (const foot of ['derecho', 'izquierdo'] as const) {
+      const fLabel = foot === 'derecho' ? 'PD' : 'PI';
+      const ped = pulsos.pulso_pedio[foot];
+      if (ped) {
+        evaluatedCount++;
+        if (ped !== 'presente') alteredSites.push(`Pulso pedio ${fLabel}: ${ped}`);
+      }
+      const tib = pulsos.pulso_tibial_posterior[foot];
+      if (tib) {
+        evaluatedCount++;
+        if (tib !== 'presente') alteredSites.push(`Pulso tibial posterior ${fLabel}: ${tib}`);
+      }
+    }
+    const itbD = Number(pulsos.itb_derecho);
+    const itbI = Number(pulsos.itb_izquierdo);
+    if (pulsos.itb_derecho.trim() && Number.isFinite(itbD)) {
+      evaluatedCount++;
+      if (itbD < 0.9 || itbD > 1.3) alteredSites.push(`ITB PD: ${itbD}`);
+    }
+    if (pulsos.itb_izquierdo.trim() && Number.isFinite(itbI)) {
+      evaluatedCount++;
+      if (itbI < 0.9 || itbI > 1.3) alteredSites.push(`ITB PI: ${itbI}`);
+    }
+    const idbD = Number(pulsos.idb_derecho);
+    const idbI = Number(pulsos.idb_izquierdo);
+    if (pulsos.idb_derecho.trim() && Number.isFinite(idbD)) {
+      evaluatedCount++;
+      if (idbD < 0.7) alteredSites.push(`IDB PD: ${idbD}`);
+    }
+    if (pulsos.idb_izquierdo.trim() && Number.isFinite(idbI)) {
+      evaluatedCount++;
+      if (idbI < 0.7) alteredSites.push(`IDB PI: ${idbI}`);
     }
   }
 
@@ -297,7 +359,7 @@ function inferDorsalZone(foot: 'derecho' | 'izquierdo', xPct: number, yPct: numb
 }
 
 function statusPinClasses(status: 'conservada' | 'ausente' | 'pendiente', selected: boolean): string {
-  const ring = selected ? 'ring-4 ring-amber-400 scale-110 z-20' : 'z-10 hover:scale-105';
+  const ring = selected ? 'ring-4 ring-amber-400 scale-110 z-20' : 'z-10 hover:scale-110';
   if (status === 'conservada') {
     return `bg-emerald-600 text-white border-white shadow-md ${ring}`;
   }
@@ -305,6 +367,13 @@ function statusPinClasses(status: 'conservada' | 'ausente' | 'pendiente', select
     return `bg-red-600 text-white border-white shadow-md ${ring}`;
   }
   return `bg-teal-500 text-white border-white shadow-md ${ring}`;
+}
+
+function pulsePillLabel(val: PulseStatus): string {
+  if (val === 'presente') return 'Presente';
+  if (val === 'debil') return 'Débil';
+  if (val === 'ausente') return 'Ausente';
+  return '—';
 }
 
 interface TrialButtonsRowProps {
@@ -327,8 +396,7 @@ function TrialButtonsRow({ trials, readOnly, onChange }: TrialButtonsRowProps) {
             type="button"
             disabled={readOnly}
             onClick={() => onChange({ ...trials, [k]: nextTrialState(val) })}
-            title="Toca para alternar: Pendiente → Acierto (✓) → Error (✕)"
-            className={`inline-flex min-h-[34px] min-w-[74px] items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold transition disabled:cursor-default ${
+            className={`inline-flex min-h-[34px] min-w-[72px] items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold transition disabled:cursor-default ${
               val === 'acierto'
                 ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
                 : val === 'error'
@@ -355,7 +423,6 @@ function TrialButtonsRow({ trials, readOnly, onChange }: TrialButtonsRowProps) {
               ensayo3: 'acierto',
             })
           }
-          title="Marcar 3/3 aciertos rápidamente"
           className="min-h-[34px] rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-extrabold text-emerald-800 hover:bg-emerald-100"
         >
           3/3
@@ -395,12 +462,31 @@ export function FactorDeRiesgoEditor({
   }>({ foot: 'derecho', site: 'pulpejo_1er_dedo' });
 
   const [selectedDiapasonId, setSelectedDiapasonId] = useState<string>('primary-derecho');
+  const [vascularIndicesOpen, setVascularIndicesOpen] = useState<boolean>(() =>
+    Boolean(
+      value.pulsos?.itb_derecho ||
+        value.pulsos?.itb_izquierdo ||
+        value.pulsos?.idb_derecho ||
+        value.pulsos?.idb_izquierdo ||
+        value.pulsos?.doppler_onda_derecho ||
+        value.pulsos?.doppler_onda_izquierdo
+    )
+  );
 
+  const pulsos = value.pulsos ?? createEmptyPulses();
   const overall = computeOverallProtectiveSensitivity(value);
 
   function update(patch: Partial<FactorDeRiesgoData>) {
     if (!onChange || readOnly) return;
     onChange({ ...value, ...patch });
+  }
+
+  function updatePulses(patch: Partial<VascularPulsesData>) {
+    if (!onChange || readOnly) return;
+    onChange({
+      ...value,
+      pulsos: { ...pulsos, ...patch },
+    });
   }
 
   function updateMonoSite(
@@ -497,27 +583,34 @@ export function FactorDeRiesgoEditor({
     return '—';
   }
 
+  function itbAlert(val: string): 'calc' | 'pad' | null {
+    if (!val.trim()) return null;
+    const n = Number(val);
+    if (!Number.isFinite(n)) return null;
+    if (n > 1.3) return 'calc';
+    if (n < 0.9) return 'pad';
+    return null;
+  }
+
+  function idbAlert(val: string): boolean {
+    if (!val.trim()) return false;
+    const n = Number(val);
+    return Number.isFinite(n) && n < 0.7;
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Clinical Header Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/70 px-4 py-3.5">
-        <div className="flex items-start gap-2.5">
-          <Activity className="mt-0.5 h-5 w-5 shrink-0 text-teal-700" />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-extrabold text-slate-900">
-                Evaluación de Factor de Riesgo — Sensibilidad Protectora
-              </h3>
-              {dueBadge && (
-                <span className="rounded-full bg-teal-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
-                  {dueBadge}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Protocolo IWGDF / Schaper et al., 2024 &amp; ADA 2026 · Se realiza en primera visita y
-              cada 6 meses (2 veces al año).
-            </p>
+    <div className="space-y-5">
+      {/* Clean Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/70 px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <Activity className="h-5 w-5 shrink-0 text-teal-700" />
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900">Factor de Riesgo</h3>
+            {dueBadge && (
+              <span className="rounded-full bg-teal-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+                {dueBadge}
+              </span>
+            )}
           </div>
         </div>
         {!readOnly && (
@@ -527,35 +620,31 @@ export function FactorDeRiesgoEditor({
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-600 hover:bg-slate-100"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>Limpiar prueba</span>
+            <span>Limpiar</span>
           </button>
         )}
       </div>
 
       {/* ===================================================================== */}
-      {/* SECTION 1: PHOTO 1 & PHOTO 2 — MONOFILAMENTO DE 10 g (TRES SITIOS)    */}
+      {/* 1. MONOFILAMENTO DE 10 g (TRES SITIOS POR PIE)                        */}
       {/* ===================================================================== */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700">
-              Prueba 1 · «Tres sitios por pie» (Plantar)
-            </p>
             <h4 className="text-base font-extrabold text-slate-900">
-              Monofilamento de 10 g — ¿Lo sintió? ¿Dónde?
+              1. Monofilamento de 10 g · Tres sitios por pie
             </h4>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Por sitio, alterne al azar <strong>dos contactos reales y un ensayo simulado sin
-              contacto</strong>. Anote acierto o error por sitio y por pie.
+            <p className="text-xs text-slate-500">
+              2 contactos reales + 1 simulado · 2–3 aciertos = conservada · 0–1 = ausente
             </p>
           </div>
-          <span className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-950">
-            Evite callos, cicatrices, úlceras y zonas de necrosis.
+          <span className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-950">
+            Evite callos, cicatrices y úlceras
           </span>
         </div>
 
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          {/* Interactive Dual Plantar Feet Graphic (Derecho left, Izquierdo right — matching Photo 1) */}
+          {/* Interactive Dual Plantar Feet Graphic */}
           <div className="space-y-3 xl:col-span-5">
             <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
               {(['derecho', 'izquierdo'] as const).map((foot) => {
@@ -566,14 +655,14 @@ export function FactorDeRiesgoEditor({
                 return (
                   <div key={foot} className="flex flex-col items-center">
                     <div
-                      className="relative w-full max-w-[185px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner select-none"
+                      className="relative w-full max-w-[185px] overflow-visible rounded-2xl border border-slate-200 bg-white shadow-inner select-none"
                       style={{ aspectRatio: '3 / 4' }}
                     >
                       <img
                         src={imgSrc}
-                        alt={`Pie ${footTitle} Plantar`}
+                        alt={`Pie ${footTitle}`}
                         draggable={false}
-                        className="pointer-events-none h-full w-full object-cover"
+                        className="pointer-events-none h-full w-full rounded-2xl object-cover"
                       />
                       {MONOFILAMENT_SITES.map((site) => {
                         const pos = site.coords[foot];
@@ -586,8 +675,7 @@ export function FactorDeRiesgoEditor({
                             type="button"
                             onClick={() => setSelectedMono({ foot, site: site.key })}
                             style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                            title={`Pie ${footTitle} · ${site.code} ${site.label} (${res.ratioLabel})`}
-                            className={`keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-xs font-extrabold transition ${statusPinClasses(
+                            className={`group keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-xs font-extrabold transition duration-150 ${statusPinClasses(
                               res.status,
                               isSelected
                             )}`}
@@ -598,6 +686,11 @@ export function FactorDeRiesgoEditor({
                                 {res.aciertos}/3
                               </span>
                             )}
+                            {/* Smooth subtle hover tooltip */}
+                            <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                              {site.label}
+                              {res.completados > 0 ? ` · ${res.ratioLabel}` : ''}
+                            </span>
                           </button>
                         );
                       })}
@@ -608,7 +701,7 @@ export function FactorDeRiesgoEditor({
               })}
             </div>
 
-            {/* Site Legend matching Photo 1 */}
+            {/* Compact Site Legend */}
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
               <div className="space-y-1">
                 {MONOFILAMENT_SITES.map((site) => (
@@ -616,35 +709,33 @@ export function FactorDeRiesgoEditor({
                     <span className="keep-circle inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-teal-600 text-[10px] font-extrabold text-white">
                       {site.num}
                     </span>
-                    <span className="font-bold text-slate-800">
-                      {site.code} · {site.label}
-                    </span>
+                    <span className="font-bold text-slate-800">{site.label}</span>
                   </div>
                 ))}
               </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-2 text-[10px] font-bold">
+              <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-2 text-[10px] font-bold">
                 <span className="inline-flex items-center gap-1 text-teal-700">
                   <span className="keep-circle h-2.5 w-2.5 rounded-full bg-teal-500" /> Pendiente
                 </span>
                 <span className="inline-flex items-center gap-1 text-emerald-700">
-                  <span className="keep-circle h-2.5 w-2.5 rounded-full bg-emerald-600" /> 2–3/3 Conservada
+                  <span className="keep-circle h-2.5 w-2.5 rounded-full bg-emerald-600" /> Conservada
                 </span>
                 <span className="inline-flex items-center gap-1 text-red-700">
-                  <span className="keep-circle h-2.5 w-2.5 rounded-full bg-red-600" /> 0–1/3 Ausente
+                  <span className="keep-circle h-2.5 w-2.5 rounded-full bg-red-600" /> Ausente
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Photo 2: Ensayos 1, 2, 3 Matrix for Derecho & Izquierdo */}
+          {/* Ensayos 1, 2, 3 Matrix */}
           <div className="space-y-3 xl:col-span-7">
             {(['derecho', 'izquierdo'] as const).map((foot) => (
               <div
                 key={foot}
                 className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5"
               >
-                <p className="mb-2.5 text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                  Pie {foot === 'derecho' ? 'Derecho (PD)' : 'Izquierdo (PI)'} — Ensayo 1 · Ensayo 2 · Ensayo 3
+                <p className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  Pie {foot === 'derecho' ? 'Derecho (PD)' : 'Izquierdo (PI)'}
                 </p>
                 <div className="space-y-2">
                   {MONOFILAMENT_SITES.map((site) => {
@@ -656,7 +747,7 @@ export function FactorDeRiesgoEditor({
                       <div
                         key={site.key}
                         onClick={() => setSelectedMono({ foot, site: site.key })}
-                        className={`rounded-xl border bg-white px-3 py-2.5 transition ${
+                        className={`rounded-xl border bg-white px-3 py-2 transition ${
                           isSelected
                             ? 'border-teal-500 ring-2 ring-teal-200'
                             : 'border-slate-200 hover:border-slate-300'
@@ -687,10 +778,10 @@ export function FactorDeRiesgoEditor({
                             }`}
                           >
                             {res.status === 'conservada'
-                              ? 'Sensibilidad protectora conservada'
+                              ? 'Conservada'
                               : res.status === 'ausente'
-                                ? 'Sensibilidad protectora ausente'
-                                : 'Sin evaluar'}
+                                ? 'Ausente'
+                                : 'Pendiente'}
                           </span>
                         </div>
                         <TrialButtonsRow
@@ -704,134 +795,111 @@ export function FactorDeRiesgoEditor({
                 </div>
               </div>
             ))}
-
-            {/* Interpretation Key matching Photo 2 */}
-            <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 text-xs text-teal-950">
-              <p>
-                <strong className="text-emerald-800">2 o 3 aciertos →</strong> Sensibilidad
-                protectora conservada en ese sitio.
-              </p>
-              <p className="mt-0.5">
-                <strong className="text-red-700">0 o 1 acierto →</strong> Sensibilidad protectora
-                ausente en ese sitio.
-              </p>
-            </div>
           </div>
         </div>
       </section>
 
       {/* ===================================================================== */}
-      {/* SECTION 2: PHOTO 3 — DIAPASÓN DE 128 Hz + DORSAL PINPOINT FEET        */}
+      {/* 2. DIAPASÓN DE 128 Hz + DORSAL PINPOINT FEET                          */}
       {/* ===================================================================== */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
-              Prueba 2 · Sensibilidad vibratoria (Dorsal con círculos de ubicación)
-            </p>
             <h4 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
               <Waves className="h-4 w-4 text-indigo-600" />
-              Diapasón de 128 Hz
+              2. Diapasón de 128 Hz
             </h4>
-            <p className="mt-0.5 text-xs text-slate-500">
-              <strong>01</strong> Demuestre la vibración en la muñeca · <strong>02</strong> Apoye la
-              base perpendicular sobre el <strong>dorso de la falange distal del primer dedo</strong>{' '}
-              con presión constante · <strong>03</strong> Alterne al azar dos ensayos con vibración y
-              uno sin ella.
+            <p className="text-xs text-slate-500">
+              Dorso de la falange distal del 1er dedo · 2 con vibración + 1 sin ella (≥2/3 conservada)
             </p>
           </div>
           {!readOnly && (
-            <span className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-900">
+            <span className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 text-[11px] font-bold text-indigo-900">
               <Pin className="h-3.5 w-3.5" />
-              Toca el círculo del 1er dedo o haz clic en otro punto del pie para marcar más sitios
+              Clic en el pie para agregar más puntos
             </span>
           )}
         </div>
 
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          {/* Interactive Dual Dorsal Feet Graphic with Pinpoint Circles */}
-          <div className="space-y-2.5 xl:col-span-5">
-            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              {(['derecho', 'izquierdo'] as const).map((foot) => {
-                const footTitle = foot === 'derecho' ? 'Derecho (Dorsal)' : 'Izquierdo (Dorsal)';
-                const imgSrc =
-                  foot === 'derecho' ? './assets/feet/pd-dorsal.jpg' : './assets/feet/pi-dorsal.jpg';
-                const primaryPos = DIAPASON_PRIMARY_COORDS[foot];
-                const primaryRes = evaluateTrials(value.diapason[foot]);
-                const primaryId = `primary-${foot}`;
-                const extras = value.diapason.extra_markers.filter((m) => m.foot === foot);
+          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 xl:col-span-5">
+            {(['derecho', 'izquierdo'] as const).map((foot) => {
+              const footTitle = foot === 'derecho' ? 'Derecho' : 'Izquierdo';
+              const imgSrc =
+                foot === 'derecho' ? './assets/feet/pd-dorsal.jpg' : './assets/feet/pi-dorsal.jpg';
+              const primaryPos = DIAPASON_PRIMARY_COORDS[foot];
+              const primaryRes = evaluateTrials(value.diapason[foot]);
+              const primaryId = `primary-${foot}`;
+              const extras = value.diapason.extra_markers.filter((m) => m.foot === foot);
 
-                return (
-                  <div key={foot} className="flex flex-col items-center">
-                    <div
-                      onClick={(e) => handlePlaceExtraDiapasonMarker(foot, e)}
-                      className={`relative w-full max-w-[185px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner select-none ${
-                        readOnly ? 'cursor-default' : 'cursor-crosshair'
-                      }`}
-                      style={{ aspectRatio: '3 / 4' }}
+              return (
+                <div key={foot} className="flex flex-col items-center">
+                  <div
+                    onClick={(e) => handlePlaceExtraDiapasonMarker(foot, e)}
+                    className={`relative w-full max-w-[185px] overflow-visible rounded-2xl border border-slate-200 bg-white shadow-inner select-none ${
+                      readOnly ? 'cursor-default' : 'cursor-crosshair'
+                    }`}
+                    style={{ aspectRatio: '3 / 4' }}
+                  >
+                    <img
+                      src={imgSrc}
+                      alt={`Pie ${footTitle} Dorsal`}
+                      draggable={false}
+                      className="pointer-events-none h-full w-full rounded-2xl object-cover"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedDiapasonId(primaryId);
+                      }}
+                      style={{ left: `${primaryPos.x}%`, top: `${primaryPos.y}%` }}
+                      className={`group keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 ${statusPinClasses(
+                        primaryRes.status,
+                        selectedDiapasonId === primaryId
+                      )}`}
                     >
-                      <img
-                        src={imgSrc}
-                        alt={`Pie ${footTitle}`}
-                        draggable={false}
-                        className="pointer-events-none h-full w-full object-cover"
-                      />
+                      <span className="leading-none">1</span>
+                      {primaryRes.completados > 0 && (
+                        <span className="text-[8px] leading-none">{primaryRes.aciertos}/3</span>
+                      )}
+                      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                        Diapasón 128 Hz · Dorso 1er dedo
+                      </span>
+                    </button>
 
-                      {/* Primary pinpoint circle on Dorso falange distal 1er dedo */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedDiapasonId(primaryId);
-                        }}
-                        style={{ left: `${primaryPos.x}%`, top: `${primaryPos.y}%` }}
-                        title={`Diapasón 128 Hz · Pie ${foot} · Dorso 1er dedo (${primaryRes.ratioLabel})`}
-                        className={`keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition ${statusPinClasses(
-                          primaryRes.status,
-                          selectedDiapasonId === primaryId
-                        )}`}
-                      >
-                        <span className="leading-none">1</span>
-                        {primaryRes.completados > 0 && (
-                          <span className="text-[8px] leading-none">{primaryRes.aciertos}/3</span>
-                        )}
-                      </button>
-
-                      {/* Additional custom pinpoint circles placed by Dinorah */}
-                      {extras.map((m, idx) => {
-                        const res = evaluateTrials(m.trials);
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedDiapasonId(m.id);
-                            }}
-                            style={{ left: `${m.x}%`, top: `${m.y}%` }}
-                            title={`${m.zona} (${res.ratioLabel})`}
-                            className={`keep-circle absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition ${statusPinClasses(
-                              res.status,
-                              selectedDiapasonId === m.id
-                            )}`}
-                          >
-                            <span className="leading-none">{idx + 2}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <span className="mt-2 text-xs font-extrabold text-slate-800">{footTitle}</span>
+                    {extras.map((m, idx) => {
+                      const res = evaluateTrials(m.trials);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedDiapasonId(m.id);
+                          }}
+                          style={{ left: `${m.x}%`, top: `${m.y}%` }}
+                          className={`group keep-circle absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 ${statusPinClasses(
+                            res.status,
+                            selectedDiapasonId === m.id
+                          )}`}
+                        >
+                          <span className="leading-none">{idx + 2}</span>
+                          <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                            {m.zona}
+                            {res.completados > 0 ? ` · ${res.ratioLabel}` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
-            <p className="text-center text-[11px] font-semibold text-slate-500">
-              Al menos <strong>2 de 3 aciertos</strong> indican percepción vibratoria conservada en
-              ese sitio.
-            </p>
+                  <span className="mt-2 text-xs font-extrabold text-slate-800">{footTitle}</span>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Diapasón 128 Hz Trials Panel */}
           <div className="space-y-3 xl:col-span-7">
             {(['derecho', 'izquierdo'] as const).map((foot) => {
               const primaryId = `primary-${foot}`;
@@ -849,8 +917,7 @@ export function FactorDeRiesgoEditor({
                 >
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-slate-900">
-                      Pie {foot === 'derecho' ? 'Derecho (PD)' : 'Izquierdo (PI)'} · Dorso del primer
-                      dedo
+                      Pie {foot === 'derecho' ? 'Derecho (PD)' : 'Izquierdo (PI)'} · Dorso del 1er dedo
                     </span>
                     <span
                       className={`text-[11px] font-bold ${
@@ -862,10 +929,10 @@ export function FactorDeRiesgoEditor({
                       }`}
                     >
                       {res.status === 'conservada'
-                        ? 'Percepción vibratoria conservada'
+                        ? 'Conservada'
                         : res.status === 'ausente'
-                          ? 'Percepción vibratoria ausente'
-                          : 'Sin evaluar'}
+                          ? 'Ausente'
+                          : 'Pendiente'}
                     </span>
                   </div>
                   <TrialButtonsRow
@@ -877,11 +944,10 @@ export function FactorDeRiesgoEditor({
               );
             })}
 
-            {/* Additional custom dorsal pinpoint circles */}
             {value.diapason.extra_markers.length > 0 && (
               <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3.5">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800">
-                  Puntos adicionales marcados en los pies ({value.diapason.extra_markers.length})
+                  Puntos adicionales ({value.diapason.extra_markers.length})
                 </p>
                 {value.diapason.extra_markers.map((marker) => (
                   <div
@@ -917,7 +983,6 @@ export function FactorDeRiesgoEditor({
                             removeExtraMarker(marker.id);
                           }}
                           className="rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
-                          title="Quitar punto"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -937,50 +1002,309 @@ export function FactorDeRiesgoEditor({
       </section>
 
       {/* ===================================================================== */}
-      {/* SECTION 3: PHOTO 4 — PRUEBAS COMPLEMENTARIAS (ADA 2026)               */}
+      {/* 3. PULSO PEDIO Y TIBIAL POSTERIOR (+ ITB / IDB / DOPPLER)             */}
       {/* ===================================================================== */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-3">
-          <p className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700">
-            Prueba 3 · Modalidades complementarias (ADA, 2026)
-          </p>
-          <h4 className="text-base font-extrabold text-slate-900">
-            ¿Qué otra modalidad aporta información?
-          </h4>
-          <p className="text-xs text-slate-500">
-            Complemente el monofilamento de 10 g con al menos una prueba (Vibración con Diapasón de
-            128 Hz arriba, Temperatura y/o Pinchazo).
-          </p>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+              <HeartPulse className="h-4 w-4 text-rose-600" />
+              3. Pulsos arteriales · Pulso pedio y tibial posterior
+            </h4>
+            <p className="text-xs text-slate-500">
+              Compara ambos pies y registra los hallazgos de cada lado.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVascularIndicesOpen((v) => !v)}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+          >
+            <span>ITB / IDB / Doppler</span>
+            {vascularIndicesOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
         </div>
+
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          {/* Anatomical Pulse Palpation Guides */}
+          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 xl:col-span-5">
+            {/* Pulso pedio on dorsal foot */}
+            <div className="flex flex-col items-center">
+              <div
+                className="relative w-full max-w-[170px] overflow-visible rounded-2xl border border-slate-200 bg-white shadow-inner select-none"
+                style={{ aspectRatio: '3 / 4' }}
+              >
+                <img
+                  src="./assets/feet/pd-dorsal.jpg"
+                  alt="Pulso pedio"
+                  draggable={false}
+                  className="pointer-events-none h-full w-full rounded-2xl object-cover"
+                />
+                <div
+                  style={{ left: '48%', top: '49%' }}
+                  className="group keep-circle absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:scale-125"
+                >
+                  <span className="keep-circle h-2 w-2 rounded-full bg-white" />
+                  <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                    Pulso pedio
+                  </span>
+                </div>
+              </div>
+              <p className="mt-2 text-center text-xs font-extrabold text-slate-900">Pulso pedio</p>
+              <p className="mt-0.5 text-center text-[10px] leading-tight text-slate-500">
+                Dorso del pie, lateral al tendón extensor del 1er dedo
+              </p>
+            </div>
+
+            {/* Pulso tibial posterior (medial ankle visual guide) */}
+            <div className="flex flex-col items-center">
+              <div
+                className="relative flex w-full max-w-[170px] items-center justify-center overflow-visible rounded-2xl border border-slate-200 bg-white p-2 shadow-inner select-none"
+                style={{ aspectRatio: '3 / 4' }}
+              >
+                <svg viewBox="0 0 150 200" className="h-full w-full" aria-label="Pulso tibial posterior">
+                  {/* Medial ankle & foot profile silhouette */}
+                  <path
+                    d="M95 15 L125 15 L124 85 C124 108 134 128 134 146 C134 166 122 175 100 175 L34 175 C18 175 14 167 16 158 C18 148 34 144 54 136 C74 127 88 108 92 84 Z"
+                    fill="#eab996"
+                    stroke="#c68f68"
+                    strokeWidth="2"
+                  />
+                  {/* Medial malleolus bone contour */}
+                  <circle cx="99" cy="126" r="13" fill="#dfa57e" opacity="0.65" />
+                  {/* Achilles tendon line */}
+                  <path d="M123 72 C121 102 126 126 128 148" fill="none" stroke="#c68f68" strokeWidth="2" strokeDasharray="3 3" />
+                </svg>
+                <div
+                  style={{ left: '75%', top: '65%' }}
+                  className="group keep-circle absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:scale-125"
+                >
+                  <span className="keep-circle h-2 w-2 rounded-full bg-white" />
+                  <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                    Pulso tibial posterior
+                  </span>
+                </div>
+              </div>
+              <p className="mt-2 text-center text-xs font-extrabold text-slate-900">
+                Tibial posterior
+              </p>
+              <p className="mt-0.5 text-center text-[10px] leading-tight text-slate-500">
+                Detrás del maléolo medial, junto al tendón de Aquiles
+              </p>
+            </div>
+          </div>
+
+          {/* Bilateral Pulse Selectors */}
+          <div className="space-y-3 xl:col-span-7">
+            {(
+              [
+                { key: 'pulso_pedio', label: 'Pulso pedio' },
+                { key: 'pulso_tibial_posterior', label: 'Pulso tibial posterior' },
+              ] as const
+            ).map((pulse) => (
+              <div
+                key={pulse.key}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5"
+              >
+                <p className="mb-2.5 text-xs font-extrabold text-slate-900">{pulse.label}</p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(['derecho', 'izquierdo'] as const).map((foot) => {
+                    const curr = pulsos[pulse.key][foot];
+                    return (
+                      <div key={foot}>
+                        <p className="mb-1 text-[11px] font-bold text-slate-600">
+                          Pie {foot === 'derecho' ? 'Derecho (PD)' : 'Izquierdo (PI)'}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { val: 'presente', label: 'Presente' },
+                              { val: 'debil', label: 'Débil' },
+                              { val: 'ausente', label: 'Ausente' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.val}
+                              type="button"
+                              disabled={readOnly}
+                              onClick={() =>
+                                updatePulses({
+                                  [pulse.key]: {
+                                    ...pulsos[pulse.key],
+                                    [foot]: curr === opt.val ? null : opt.val,
+                                  },
+                                })
+                              }
+                              className={`min-h-[34px] rounded-lg border px-3 text-xs font-bold transition ${
+                                curr === opt.val
+                                  ? opt.val === 'presente'
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : opt.val === 'debil'
+                                      ? 'border-amber-600 bg-amber-500 text-white'
+                                      : 'border-red-600 bg-red-600 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            {/* Optional Vascular Indices (ITB, IDB, Doppler) */}
+            {vascularIndicesOpen && (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                <p className="text-xs font-extrabold text-slate-900">
+                  Estudios vasculares complementarios (opcional)
+                </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">ITB PD</label>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={pulsos.itb_derecho}
+                      onChange={(e) => updatePulses({ itb_derecho: e.target.value })}
+                      placeholder="Ej. 1.05"
+                      className={`min-h-[36px] w-full rounded-lg border px-2.5 text-xs font-bold ${
+                        itbAlert(pulsos.itb_derecho) === 'pad'
+                          ? 'border-red-400 bg-red-50 text-red-900'
+                          : itbAlert(pulsos.itb_derecho) === 'calc'
+                            ? 'border-amber-400 bg-amber-50 text-amber-950'
+                            : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">ITB PI</label>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={pulsos.itb_izquierdo}
+                      onChange={(e) => updatePulses({ itb_izquierdo: e.target.value })}
+                      placeholder="Ej. 1.05"
+                      className={`min-h-[36px] w-full rounded-lg border px-2.5 text-xs font-bold ${
+                        itbAlert(pulsos.itb_izquierdo) === 'pad'
+                          ? 'border-red-400 bg-red-50 text-red-900'
+                          : itbAlert(pulsos.itb_izquierdo) === 'calc'
+                            ? 'border-amber-400 bg-amber-50 text-amber-950'
+                            : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">IDB PD</label>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={pulsos.idb_derecho}
+                      onChange={(e) => updatePulses({ idb_derecho: e.target.value })}
+                      placeholder="Ej. 0.75"
+                      className={`min-h-[36px] w-full rounded-lg border px-2.5 text-xs font-bold ${
+                        idbAlert(pulsos.idb_derecho)
+                          ? 'border-red-400 bg-red-50 text-red-900'
+                          : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">IDB PI</label>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={pulsos.idb_izquierdo}
+                      onChange={(e) => updatePulses({ idb_izquierdo: e.target.value })}
+                      placeholder="Ej. 0.75"
+                      className={`min-h-[36px] w-full rounded-lg border px-2.5 text-xs font-bold ${
+                        idbAlert(pulsos.idb_izquierdo)
+                          ? 'border-red-400 bg-red-50 text-red-900'
+                          : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {(itbAlert(pulsos.itb_derecho) === 'calc' ||
+                  itbAlert(pulsos.itb_izquierdo) === 'calc') && (
+                  <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-950">
+                    ITB &gt; 1.30 indica arterias poco compresibles: ampliar con IDB o Doppler arterial.
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      { key: 'doppler_onda_derecho', label: 'Onda Doppler PD' },
+                      { key: 'doppler_onda_izquierdo', label: 'Onda Doppler PI' },
+                    ] as const
+                  ).map((d) => (
+                    <div key={d.key}>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                        {d.label}
+                      </label>
+                      <select
+                        disabled={readOnly}
+                        value={pulsos[d.key] ?? ''}
+                        onChange={(e) =>
+                          updatePulses({
+                            [d.key]: (e.target.value || null) as DopplerWaveType,
+                          })
+                        }
+                        className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                      >
+                        <option value="">— Sin evaluar —</option>
+                        <option value="trifasica">Trifásica (normal)</option>
+                        <option value="bifasica">Bifásica</option>
+                        <option value="monofasica">Monofásica (sospecha EAP)</option>
+                        <option value="ausente">Ausente</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ===================================================================== */}
+      {/* 4. MODALIDADES COMPLEMENTARIAS                                        */}
+      {/* ===================================================================== */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h4 className="mb-3 text-base font-extrabold text-slate-900">
+          4. Pruebas complementarias
+        </h4>
 
         <div className="space-y-2.5">
           {/* Temperatura */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-2.5">
-                <input
-                  type="checkbox"
-                  disabled={readOnly}
-                  checked={value.temperatura_usada}
-                  onChange={(e) => update({ temperatura_usada: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 accent-teal-700"
-                />
-                <Thermometer className="h-4 w-4 text-sky-600" />
-                <div>
-                  <span className="text-xs font-extrabold text-slate-900">
-                    Temperatura (Frío o calor)
-                  </span>
-                  <span className="ml-2 text-[11px] text-slate-500">
-                    Pregunta: «¿Lo siente frío o caliente?»
-                  </span>
-                </div>
-              </label>
-            </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <label className="flex cursor-pointer items-center gap-2.5">
+              <input
+                type="checkbox"
+                disabled={readOnly}
+                checked={value.temperatura_usada}
+                onChange={(e) => update({ temperatura_usada: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 accent-teal-700"
+              />
+              <Thermometer className="h-4 w-4 text-sky-600" />
+              <span className="text-xs font-extrabold text-slate-900">
+                Temperatura (Frío / Calor)
+              </span>
+            </label>
             {value.temperatura_usada && (
-              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+              <div className="mt-2.5 grid grid-cols-1 gap-3 border-t border-slate-200 pt-2.5 sm:grid-cols-2">
                 {(['derecho', 'izquierdo'] as const).map((foot) => (
                   <div key={foot}>
-                    <p className="mb-1.5 text-[11px] font-bold text-slate-600">
+                    <p className="mb-1 text-[11px] font-bold text-slate-600">
                       Pie {foot === 'derecho' ? 'Derecho' : 'Izquierdo'}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1018,7 +1342,7 @@ export function FactorDeRiesgoEditor({
           </div>
 
           {/* Pinchazo */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
             <label className="flex cursor-pointer items-center gap-2.5">
               <input
                 type="checkbox"
@@ -1028,20 +1352,15 @@ export function FactorDeRiesgoEditor({
                 className="h-4 w-4 rounded border-slate-300 accent-teal-700"
               />
               <Pin className="h-4 w-4 text-violet-600" />
-              <div>
-                <span className="text-xs font-extrabold text-slate-900">
-                  Pinchazo (Punta aguda o roma)
-                </span>
-                <span className="ml-2 text-[11px] text-slate-500">
-                  Pregunta: «¿Punta aguda o roma?»
-                </span>
-              </div>
+              <span className="text-xs font-extrabold text-slate-900">
+                Pinchazo (Punta aguda / roma)
+              </span>
             </label>
             {value.pinchazo_usado && (
-              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+              <div className="mt-2.5 grid grid-cols-1 gap-3 border-t border-slate-200 pt-2.5 sm:grid-cols-2">
                 {(['derecho', 'izquierdo'] as const).map((foot) => (
                   <div key={foot}>
-                    <p className="mb-1.5 text-[11px] font-bold text-slate-600">
+                    <p className="mb-1 text-[11px] font-bold text-slate-600">
                       Pie {foot === 'derecho' ? 'Derecho' : 'Izquierdo'}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1078,8 +1397,8 @@ export function FactorDeRiesgoEditor({
             )}
           </div>
 
-          {/* Optional Tacto de Ipswich */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+          {/* Tacto de Ipswich */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
             <label className="flex cursor-pointer items-center gap-2.5">
               <input
                 type="checkbox"
@@ -1088,23 +1407,16 @@ export function FactorDeRiesgoEditor({
                 onChange={(e) => update({ ipswich_usado: e.target.checked })}
                 className="h-4 w-4 rounded border-slate-300 accent-teal-700"
               />
-              <div>
-                <span className="text-xs font-extrabold text-slate-900">
-                  Tacto de Ipswich (alternativa si no hay monofilamento)
-                </span>
-                <span className="ml-2 text-[11px] text-slate-500">
-                  Toque ligero en 1er, 3er y 5to dedo por pie (aciertos de 3)
-                </span>
-              </div>
+              <span className="text-xs font-extrabold text-slate-900">Tacto de Ipswich</span>
             </label>
             {value.ipswich_usado && (
-              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+              <div className="mt-2.5 grid grid-cols-1 gap-3 border-t border-slate-200 pt-2.5 sm:grid-cols-2">
                 {(['derecho', 'izquierdo'] as const).map((foot) => {
                   const key = foot === 'derecho' ? 'derecho_aciertos' : 'izquierdo_aciertos';
                   const curr = value.ipswich[key];
                   return (
                     <div key={foot}>
-                      <p className="mb-1.5 text-[11px] font-bold text-slate-600">
+                      <p className="mb-1 text-[11px] font-bold text-slate-600">
                         Pie {foot === 'derecho' ? 'Derecho' : 'Izquierdo'} (aciertos / 3)
                       </p>
                       <div className="flex gap-1.5">
@@ -1143,34 +1455,25 @@ export function FactorDeRiesgoEditor({
       </section>
 
       {/* ===================================================================== */}
-      {/* SECTION 4: PHOTO 5 — RESUMEN COMPARATIVO + OBSERVACIÓN MANUAL         */}
+      {/* 5. RESUMEN COMPARATIVO + OBSERVACIÓN MANUAL                           */}
       {/* ===================================================================== */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700">
-              Resumen comparativo · Respuestas correctas de 3 intentos
-            </p>
-            <h4 className="text-base font-extrabold text-slate-900">
-              ¿Conserva la sensibilidad protectora?
-            </h4>
-          </div>
-
+          <h4 className="text-base font-extrabold text-slate-900">Resumen comparativo</h4>
           {overall.conservada === true && (
-            <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-900">
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-extrabold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              Sensibilidad protectora conservada
+              Conservada
             </span>
           )}
           {overall.conservada === false && (
-            <span className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-extrabold text-red-900">
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3 py-1 text-xs font-extrabold text-red-900">
               <AlertTriangle className="h-4 w-4 text-red-600" />
-              Pérdida de sensibilidad protectora ({overall.alteredSites.length} sitio(s) alterado(s))
+              Alterada ({overall.alteredSites.length} hallazgo(s))
             </span>
           )}
         </div>
 
-        {/* Comparison Table matching Photo 5 */}
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-100 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
@@ -1226,7 +1529,6 @@ export function FactorDeRiesgoEditor({
                 );
               })}
 
-              {/* Diapasón 128 Hz row */}
               {(() => {
                 const pd = evaluateTrials(value.diapason.derecho);
                 const pi = evaluateTrials(value.diapason.izquierdo);
@@ -1268,52 +1570,38 @@ export function FactorDeRiesgoEditor({
                 );
               })()}
 
-              {/* Extra Diapasón markers if placed */}
-              {value.diapason.extra_markers.map((m) => {
-                const res = evaluateTrials(m.trials);
-                return (
-                  <tr key={m.id}>
-                    <td className="border-r border-slate-100 px-3.5 py-2 font-bold text-slate-700">
-                      Diapasón (adicional)
+              {/* Pulsos rows */}
+              {(pulsos.pulso_pedio.derecho ||
+                pulsos.pulso_pedio.izquierdo ||
+                pulsos.pulso_tibial_posterior.derecho ||
+                pulsos.pulso_tibial_posterior.izquierdo) && (
+                <>
+                  <tr>
+                    <td
+                      rowSpan={2}
+                      className="border-r border-slate-100 px-3.5 py-2 align-middle font-extrabold text-slate-900"
+                    >
+                      Pulsos arteriales
                     </td>
-                    <td className="px-3.5 py-2 font-semibold text-slate-700">{m.zona}</td>
-                    <td className="px-3.5 py-2 text-center font-extrabold tabular-nums">
-                      {m.foot === 'derecho' ? (
-                        <span
-                          className={`inline-block rounded-md px-2 py-0.5 ${
-                            res.status === 'conservada'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : res.status === 'ausente'
-                                ? 'bg-red-100 text-red-900'
-                                : 'text-slate-400'
-                          }`}
-                        >
-                          {res.ratioLabel}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
+                    <td className="px-3.5 py-2 font-semibold text-slate-700">Pulso pedio</td>
+                    <td className="px-3.5 py-2 text-center font-bold text-slate-800">
+                      {pulsePillLabel(pulsos.pulso_pedio.derecho)}
                     </td>
-                    <td className="px-3.5 py-2 text-center font-extrabold tabular-nums">
-                      {m.foot === 'izquierdo' ? (
-                        <span
-                          className={`inline-block rounded-md px-2 py-0.5 ${
-                            res.status === 'conservada'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : res.status === 'ausente'
-                                ? 'bg-red-100 text-red-900'
-                                : 'text-slate-400'
-                          }`}
-                        >
-                          {res.ratioLabel}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
+                    <td className="px-3.5 py-2 text-center font-bold text-slate-800">
+                      {pulsePillLabel(pulsos.pulso_pedio.izquierdo)}
                     </td>
                   </tr>
-                );
-              })}
+                  <tr>
+                    <td className="px-3.5 py-2 font-semibold text-slate-700">Tibial posterior</td>
+                    <td className="px-3.5 py-2 text-center font-bold text-slate-800">
+                      {pulsePillLabel(pulsos.pulso_tibial_posterior.derecho)}
+                    </td>
+                    <td className="px-3.5 py-2 text-center font-bold text-slate-800">
+                      {pulsePillLabel(pulsos.pulso_tibial_posterior.izquierdo)}
+                    </td>
+                  </tr>
+                </>
+              )}
 
               {value.temperatura_usada && (
                 <tr>
@@ -1367,11 +1655,11 @@ export function FactorDeRiesgoEditor({
           </table>
         </div>
 
-        {/* Manual Observation / Clinical Justification (100% Manual as requested) */}
+        {/* Manual Observations */}
         <div className="mt-4">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <label className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-              Observaciones y conclusión clínica (captura manual)
+              Observaciones
             </label>
             {!readOnly && (
               <VoiceDictationButton
@@ -1387,14 +1675,14 @@ export function FactorDeRiesgoEditor({
           </div>
           {readOnly ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-800">
-              {value.observaciones?.trim() || 'Sin observaciones manuales registradas.'}
+              {value.observaciones?.trim() || 'Sin observaciones.'}
             </div>
           ) : (
             <textarea
               rows={3}
               value={value.observaciones}
               onChange={(e) => update({ observaciones: e.target.value })}
-              placeholder="Escribe manualmente tu interpretación clínica, comparación entre pruebas y recomendaciones preventivas para este paciente..."
+              placeholder="Escribe tus observaciones clínicas..."
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-200"
             />
           )}

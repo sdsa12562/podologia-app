@@ -163,10 +163,11 @@ export function CartaConsentimientoPage({
   }, [presetPatient]);
 
   function applyPatientSelection(p: Patient) {
+    const isMinor = p.edad !== null && p.edad < 18;
     setSelectedPatient(p);
-    setFirmanteTipo('paciente');
-    setFirmanteNombre(`${p.nombres} ${p.apellidos}`);
-    setFirmanteParentesco('');
+    setFirmanteTipo(isMinor ? 'responsable' : 'paciente');
+    setFirmanteNombre(isMinor ? (p.responsable_nombre || '') : `${p.nombres} ${p.apellidos}`);
+    setFirmanteParentesco(isMinor ? (p.responsable_parentesco || 'Padre / Madre / Tutor') : '');
   }
 
   function handleSignerTypeChange(nextType: 'paciente' | 'responsable') {
@@ -512,6 +513,7 @@ export function CartaConsentimientoPage({
 
             {selectedPatient &&
               (selectedPatient.tiene_diabetes === 1 ||
+                selectedPatient.toma_anticoagulantes === 1 ||
                 selectedPatient.tiene_hipertension === 1 ||
                 selectedPatient.tiene_leucemia === 1 ||
                 selectedPatient.alergias_medicamentos) && (
@@ -520,6 +522,14 @@ export function CartaConsentimientoPage({
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
                     {selectedPatient.tiene_diabetes === 1 && (
                       <li>Diabetes {selectedPatient.diabetes_detalle || ''}</li>
+                    )}
+                    {selectedPatient.toma_anticoagulantes === 1 && (
+                      <li>
+                        Anticoagulantes{' '}
+                        {selectedPatient.anticoagulantes_detalle
+                          ? `(${selectedPatient.anticoagulantes_detalle})`
+                          : ''}
+                      </li>
                     )}
                     {selectedPatient.tiene_hipertension === 1 && (
                       <li>Hipertensión {selectedPatient.hipertension_detalle || ''}</li>
@@ -577,6 +587,12 @@ export function CartaConsentimientoPage({
 
             {/* Patient & Podólogo Fields */}
             <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+              {selectedPatient && selectedPatient.edad !== null && selectedPatient.edad < 18 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                  Paciente menor de 18 años ({selectedPatient.edad} años) · Se seleccionó firma de
+                  Familiar / Responsable automáticamente.
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase text-slate-500">¿Quién firma?</span>
                 <button

@@ -42,7 +42,7 @@ async function runRiskAssessmentVerification(): Promise<void> {
     const { token: asisToken } = (await asisLogin.json()) as { token: string };
     const asisHeaders = { Authorization: `Bearer ${asisToken}`, 'Content-Type': 'application/json' };
 
-    // 1. Create a first-time patient
+    // 1. Create a first-time patient with anticoagulantes & fecha_nacimiento (minor < 18 check too)
     const patRes = await fetch(`${baseUrl}/api/patients`, {
       method: 'POST',
       headers: podHeaders,
@@ -50,12 +50,28 @@ async function runRiskAssessmentVerification(): Promise<void> {
         apellidos: 'Mendoza López',
         nombres: 'Roberto',
         telefono: '6271234567',
+        fecha_nacimiento: '2012-03-15',
         tiene_diabetes: true,
         diabetes_detalle: 'Tipo 2 controlada',
+        toma_anticoagulantes: true,
+        anticoagulantes_detalle: 'Aspirina 100 mg',
       }),
     });
     assert.strictEqual(patRes.status, 201);
-    const { patient } = (await patRes.json()) as { patient: { id: number } };
+    const { patient } = (await patRes.json()) as {
+      patient: {
+        id: number;
+        edad: number | null;
+        fecha_nacimiento: string | null;
+        toma_anticoagulantes: number;
+        anticoagulantes_detalle: string | null;
+      };
+    };
+    assert.strictEqual(patient.toma_anticoagulantes, 1);
+    assert.strictEqual(patient.anticoagulantes_detalle, 'Aspirina 100 mg');
+    assert.strictEqual(patient.fecha_nacimiento, '2012-03-15');
+    assert.ok(patient.edad !== null && patient.edad < 18, `Expected minor age from DOB, got ${patient.edad}`);
+    console.log(`[risk-verify] PASS: Anticoagulantes & live DOB age (${patient.edad} años) verified.`);
 
     // 2. First-time patient must be flagged dueForAssessment = true, dueReason = 'first_time'
     const firstStatusRes = await fetch(`${baseUrl}/api/risk-assessments/patient/${patient.id}`, {
@@ -164,12 +180,111 @@ async function runRiskAssessmentVerification(): Promise<void> {
             izquierdo: { ensayo1: 'acierto', ensayo2: 'acierto', ensayo3: 'acierto' },
             extra_markers: [],
           },
+          pulsos_usado: true,
+          pulsos: {
+            pedio_derecho: 'debil',
+            pedio_izquierdo: 'presente',
+            tibial_derecho: 'debil',
+            tibial_izquierdo: 'presente',
+            itb_derecho: '1.48',
+            itb_izquierdo: '1.05',
+            idb_derecho: '0.48',
+            idb_izquierdo: '0.85',
+            doppler_onda: 'monofasica',
+          },
           observaciones: 'Evolución estable, sensibilidad protectora conservada en control semestral.',
         },
       }),
     });
     assert.strictEqual(todayEvalRes.status, 201);
     const createdToday = (await todayEvalRes.json()) as { assessment: { id: number } };
+
+    // 4B. Create clinical visit with chair-side vitals, EVA pain, ulcer size & new v1.3.0 podograma findings
+    const visitRes = await fetch(`${baseUrl}/api/patients/${patient.id}/visits`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        fecha: isoDaysAgo(0),
+        motivo_consulta: 'Control pie diabético y hallux valgus',
+        diagnostico: 'Onicogrifosis + hallux valgus',
+        glucosa_capilar: 272,
+        presion_arterial: '135/85',
+        dolor_eva: 4,
+        lesion_largo_cm: 1.5,
+        lesion_ancho_cm: 1.0,
+        lesion_profundidad_cm: 0.3,
+        procedimientos: ['Quiropodia completa'],
+        podograma: {
+          markers: [
+            { id: 'm1', foot: 'derecho', view: 'dorsal', x: 35, y: 20, type: 'onicogrifosis', zone: '1er dedo' },
+            { id: 'm2', foot: 'derecho', view: 'dorsal', x: 25, y: 38, type: 'hallux_valgus', zone: 'Juanete' },
+            { id: 'm3', foot: 'izquierdo', view: 'dorsal', x: 45, y: 22, type: 'onicolisis', zone: '2do dedo' },
+            { id: 'm4', foot: 'izquierdo', view: 'dorsal', x: 60, y: 28, type: 'dedos_garra', zone: '3er dedo' },
+          ],
+          observaciones: 'Seguimiento podograma ampliado',
+        },
+      }),
+    });
+    assert.strictEqual(visitRes.status, 201);
+    const { visit } = (await visitRes.json()) as {
+      visit: {
+        id: number;
+        glucosa_capilar: number | null;
+        presion_arterial: string | null;
+        dolor_eva: number | null;
+        lesion_largo_cm: number | null;
+        lesion_ancho_cm: number | null;
+        lesion_profundidad_cm: number | null;
+        podograma: { markers: Array<{ type: string }> };
+      };
+    };
+    assert.strictEqual(visit.glucosa_capilar, 272);
+    assert.strictEqual(visit.presion_arterial, '135/85');
+    assert.strictEqual(visit.dolor_eva, 4);
+    assert.strictEqual(visit.lesion_largo_cm, 1.5);
+    assert.strictEqual(visit.lesion_ancho_cm, 1.0);
+    assert.strictEqual(visit.lesion_profundidad_cm, 0.3);
+    assert.strictEqual(visit.podograma.markers.length, 4);
+    console.log('[risk-verify] PASS: Visit vitals, EVA pain, ulcer size & 4 new Podograma findings verified.');
+
+    // 4C. Orthotics (Plantillas / Órtesis) 4-stage lifecycle + Admin-only delete RBAC
+    const createOrdRes = await fetch(`${baseUrl}/api/orthotics`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        tipo: 'Plantilla pie diabético',
+        talla: '26',
+        material_notas: 'Descarga 1er metatarsiano EVA',
+        fecha_orden: isoDaysAgo(0),
+        costo: 1800,
+      }),
+    });
+    assert.strictEqual(createOrdRes.status, 201);
+    const { order } = (await createOrdRes.json()) as { order: { id: number; estado: string } };
+    assert.strictEqual(order.estado, 'molde');
+
+    const stageRes = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
+      method: 'PUT',
+      headers: asisHeaders,
+      body: JSON.stringify({ estado: 'lista' }),
+    });
+    assert.strictEqual(stageRes.status, 200);
+    const updatedOrd = (await stageRes.json()) as { order: { estado: string } };
+    assert.strictEqual(updatedOrd.order.estado, 'lista');
+
+    const asisOrdDel = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
+      method: 'DELETE',
+      headers: asisHeaders,
+    });
+    assert.strictEqual(asisOrdDel.status, 403);
+
+    const podOrdDel = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(podOrdDel.status, 200);
+    console.log('[risk-verify] PASS: Orthotics 4-stage lifecycle & RBAC verified.');
 
     const upToDateRes = await fetch(`${baseUrl}/api/risk-assessments/patient/${patient.id}`, {
       headers: podHeaders,
@@ -208,7 +323,7 @@ async function runRiskAssessmentVerification(): Promise<void> {
     });
     assert.strictEqual(podDel.status, 200);
     console.log('[risk-verify] PASS: Admin-only delete RBAC verified.');
-    console.log('[risk-verify] ALL FACTOR DE RIESGO V1.2.0 CHECKS PASSED!');
+    console.log('[risk-verify] ALL FACTOR DE RIESGO & CLINICAL V1.3.0 CHECKS PASSED!');
   } finally {
     closeMobileBridgeServer();
     if (serverHandle) {
@@ -216,7 +331,11 @@ async function runRiskAssessmentVerification(): Promise<void> {
     }
     closeDb();
     resetAuthCache();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Ignore transient Windows temp-dir handle lock
+    }
   }
 }
 

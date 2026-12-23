@@ -42,6 +42,7 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
     religion: patient?.religion ?? '',
     sexo: patient?.sexo ?? '',
     edad: patient?.edad !== null && patient?.edad !== undefined ? String(patient.edad) : '',
+    fecha_nacimiento: patient?.fecha_nacimiento ?? '',
     ocupacion: patient?.ocupacion ?? '',
     peso_kg:
       patient?.peso_kg !== null && patient?.peso_kg !== undefined ? String(patient.peso_kg) : '',
@@ -59,6 +60,8 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
     hipertension_detalle: patient?.hipertension_detalle ?? '',
     tiene_leucemia: patient?.tiene_leucemia === 1,
     leucemia_detalle: patient?.leucemia_detalle ?? '',
+    toma_anticoagulantes: patient?.toma_anticoagulantes === 1,
+    anticoagulantes_detalle: patient?.anticoagulantes_detalle ?? '',
     alergias_medicamentos: patient?.alergias_medicamentos ?? '',
     operaciones: patient?.operaciones ?? '',
     fracturas: patient?.fracturas ?? '',
@@ -100,6 +103,22 @@ const LEUKEMIA_CHIPS = [
   'En remisión',
   'Plaquetas bajas / riesgo de sangrado',
 ];
+const ANTICOAGULANT_CHIPS = [
+  'Aspirina / AAS',
+  'Clopidogrel',
+  'Warfarina / Acenocumarol',
+  'Rivaroxabán / Apixabán',
+];
+
+function computeAgeFromDobStr(dobIso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dobIso)) return '';
+  const [y, m, d] = dobIso.split('-').map(Number);
+  const today = new Date();
+  let age = today.getFullYear() - y;
+  const monthDiff = today.getMonth() + 1 - m;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < d)) age--;
+  return age >= 0 && age <= 125 ? String(age) : '';
+}
 const KINSHIP_CHIPS = ['Hijo(a)', 'Esposo(a)', 'Madre', 'Padre', 'Hermano(a)', 'Cuidador(a)'];
 const FREQUENCY_CHIPS = ['15', '30', '45', '60'];
 
@@ -524,7 +543,7 @@ export function PatientForm({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
                     Teléfono / WhatsApp {!isEditing && '*'}
@@ -552,7 +571,32 @@ export function PatientForm({
 
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Edad (años) {!isEditing && '*'}
+                    Fecha de nacimiento
+                  </label>
+                  <input
+                    type="date"
+                    value={form.fecha_nacimiento ?? ''}
+                    onChange={(e) => {
+                      const dob = e.target.value;
+                      const calcAge = computeAgeFromDobStr(dob);
+                      setForm((prev) => ({
+                        ...prev,
+                        fecha_nacimiento: dob,
+                        ...(calcAge ? { edad: calcAge } : {}),
+                      }));
+                    }}
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 flex items-center justify-between text-sm font-semibold text-slate-700">
+                    <span>Edad (años) {!isEditing && '*'}</span>
+                    {form.edad && Number(form.edad) < 18 && (
+                      <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900">
+                        Menor &lt;18
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
@@ -998,6 +1042,79 @@ export function PatientForm({
                         }
                         placeholder="Detalle obligatorio (ej. En remisión, quimioterapia actual)"
                         className="min-h-[44px] w-full rounded-xl border border-purple-300 bg-white px-3.5 text-sm text-slate-900 focus:border-purple-600 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* First-Class Anticoagulantes Red Alert Card */}
+                <div
+                  className={`rounded-2xl border-2 p-4 sm:col-span-2 ${
+                    form.toma_anticoagulantes
+                      ? 'border-red-600 bg-red-50/80'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <AlertTriangle
+                        className={`h-5 w-5 ${
+                          form.toma_anticoagulantes ? 'text-red-700' : 'text-slate-400'
+                        }`}
+                      />
+                      <div>
+                        <span className="text-base font-bold text-slate-900">
+                          ¿Toma anticoagulantes?
+                        </span>
+                        <p className="text-xs text-slate-500">
+                          Alerta crítica de sangrado (Aspirina, Clopidogrel, Warfarina, Rivaroxabán).
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateField('toma_anticoagulantes', !form.toma_anticoagulantes)
+                      }
+                      className={`min-h-[46px] min-w-[96px] rounded-xl px-4 text-sm font-bold transition ${
+                        form.toma_anticoagulantes
+                          ? 'bg-red-700 text-white'
+                          : 'border border-slate-300 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {form.toma_anticoagulantes ? 'SÍ' : 'No'}
+                    </button>
+                  </div>
+
+                  {form.toma_anticoagulantes && (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {ANTICOAGULANT_CHIPS.map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => updateField('anticoagulantes_detalle', chip)}
+                            className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                              form.anticoagulantes_detalle === chip
+                                ? 'border-red-700 bg-red-700 text-white'
+                                : 'border-red-200 bg-white text-red-900 hover:bg-red-100'
+                            }`}
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={form.anticoagulantes_detalle ?? ''}
+                        onChange={(e) =>
+                          updateField(
+                            'anticoagulantes_detalle',
+                            sanitizeClinicalText(e.target.value)
+                          )
+                        }
+                        placeholder="Medicamento y dosis (ej. Aspirina 100mg diaria, Warfarina)"
+                        className="min-h-[44px] w-full rounded-xl border border-red-300 bg-white px-3.5 text-sm text-slate-900 focus:border-red-600 focus:outline-none"
                       />
                     </div>
                   )}

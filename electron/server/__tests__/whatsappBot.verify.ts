@@ -330,7 +330,11 @@ async function runWhatsAppBotVerification(): Promise<void> {
     }
     closeDb();
     resetAuthCache();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Ignore transient Windows temp-dir handle lock
+    }
   }
 }
 
