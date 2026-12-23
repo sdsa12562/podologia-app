@@ -2,10 +2,12 @@ import {
   AlertTriangle,
   ArrowRight,
   CalendarPlus,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Columns2,
   CreditCard,
   Download,
   FileSignature,
@@ -20,15 +22,17 @@ import {
   ShoppingBag,
   Star,
   Stethoscope,
+  Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type {
   InventoryItem,
   Patient,
   PatientDocument,
   PaymentMethod,
+  PhotoComparison,
   PodogramaData,
   ServiceCatalogItem,
   Ticket,
@@ -36,10 +40,12 @@ import type {
   UserRole,
   Visit,
   VisitPayload,
+  VisitPhoto,
 } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
+import { VisitPhotosPanel } from './VisitPhotosPanel';
 import { VoiceDictationButton } from './VoiceDictationButton';
 
 const COMMON_PROCEDURES = [
@@ -52,6 +58,8 @@ const COMMON_PROCEDURES = [
   'Curación y vendaje',
   'Ortonixia / Corrección ungueal',
   'Tratamiento de verruga plantar',
+  'Pedigrafía',
+  'Estudio biomecánico',
   'Hidratación profunda',
 ];
 
@@ -63,6 +71,7 @@ const CONSENT_PROCEDURES = [
   'DESPICULACION O ESPICULOTOMIA',
   'DEBRIDACION',
   'ORTESIOLOGIA Y ANALISIS BIOMECANICO',
+  'PEDIGRAFIA',
   'ORTONIXIA',
   'OTRO (S)',
 ];
@@ -145,6 +154,8 @@ function matchProceduresToServices(
         'verruga',
         'curacion',
         'ortonixia',
+        'pedigrafia',
+        'biomecanico',
       ];
       for (const kw of keywords) {
         if (pNorm.includes(kw)) {
@@ -172,6 +183,118 @@ function getEffectiveServicePrice(svc: ServiceCatalogItem, pat: Patient): number
     }
   }
   return svc.precio_base;
+}
+
+function readImageFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result ?? '');
+      if (file.size <= 1.5 * 1024 * 1024 && /^data:image\/(jpeg|png|webp);base64,/.test(rawUrl)) {
+        resolve(rawUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Archivo de imagen inválido.'));
+      img.onload = () => {
+        const maxDim = 1600;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.88));
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function buildInlineBeforeAfterPng(params: {
+  beforeUrl: string;
+  afterUrl: string;
+  title: string;
+  note?: string;
+}): Promise<string> {
+  const loadImg = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('No se pudo generar la comparativa.'));
+      img.src = src;
+    });
+  const [beforeImg, afterImg] = await Promise.all([
+    loadImg(params.beforeUrl),
+    loadImg(params.afterUrl),
+  ]);
+  const width = 1440;
+  const headerH = 82;
+  const footerH = params.note?.trim() ? 66 : 44;
+  const photoAreaH = 660;
+  const height = headerH + photoAreaH + footerH;
+  const gap = 24;
+  const padX = 28;
+  const halfW = (width - padX * 2 - gap) / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('No se pudo inicializar el lienzo.');
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, width, headerH);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 28px system-ui, -apple-system, Segoe UI, sans-serif';
+  ctx.fillText(params.title || 'Comparativa Antes vs. Después', padX, 46);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 16px system-ui, -apple-system, Segoe UI, sans-serif';
+  ctx.fillText('Cuidando Tus Pies · Podología Clínica', padX, 68);
+
+  const drawPanel = (img: HTMLImageElement, x: number, label: string, pillBg: string, pillText: string) => {
+    const y = headerH + 16;
+    const h = photoAreaH - 32;
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(x, y, halfW, h);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, halfW, h);
+    const scale = Math.min((halfW - 16) / img.width, (h - 16) / img.height);
+    const dw = img.width * scale;
+    const dh = img.height * scale;
+    ctx.drawImage(img, x + (halfW - dw) / 2, y + (h - dh) / 2, dw, dh);
+    ctx.fillStyle = pillBg;
+    ctx.fillRect(x + 16, y + 16, 148, 40);
+    ctx.fillStyle = pillText;
+    ctx.font = 'bold 20px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.fillText(label, x + 32, y + 43);
+  };
+
+  drawPanel(beforeImg, padX, 'ANTES', '#fef3c7', '#92400e');
+  drawPanel(afterImg, padX + halfW + gap, 'DESPUÉS', '#d1fae5', '#065f46');
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, height - footerH, width, footerH);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 18px system-ui, -apple-system, Segoe UI, sans-serif';
+  const footerText = params.note?.trim()
+    ? `Nota: ${params.note.trim()}`
+    : `Generado el ${new Date().toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' })}`;
+  ctx.fillText(footerText, padX, height - Math.round(footerH / 2) + 6);
+  return canvas.toDataURL('image/png');
 }
 
 interface CheckoutCartLine {
@@ -230,6 +353,7 @@ export function VisitFormModal({
   const [consentRiesgos, setConsentRiesgos] = useState(
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
+  const [autorizaFotos, setAutorizaFotos] = useState(true);
   const [patientSigUrl, setPatientSigUrl] = useState<string | null>(null);
   const [profSigUrl, setProfSigUrl] = useState<string | null>(null);
   const [savingConsent, setSavingConsent] = useState(false);
@@ -238,6 +362,10 @@ export function VisitFormModal({
   const [fecha, setFecha] = useState(initialVisit?.fecha ?? getLocalTodayIso());
   const [motivoConsulta, setMotivoConsulta] = useState(initialVisit?.motivo_consulta ?? '');
   const [diagnostico, setDiagnostico] = useState(initialVisit?.diagnostico ?? '');
+  const [pedigrafia, setPedigrafia] = useState(initialVisit?.pedigrafia ?? '');
+  const [estudioBiomecanico, setEstudioBiomecanico] = useState(
+    initialVisit?.estudio_biomecanico ?? ''
+  );
   const [procedimientos, setProcedimientos] = useState<string[]>(
     initialVisit?.procedimientos ?? []
   );
@@ -251,6 +379,28 @@ export function VisitFormModal({
   const [resenaPaciente, setResenaPaciente] = useState(initialVisit?.resena_paciente ?? '');
   const [recomendaciones, setRecomendaciones] = useState(initialVisit?.recomendaciones ?? '');
   const [referenciaMedica, setReferenciaMedica] = useState(initialVisit?.referencia_medica ?? '');
+
+  // Inline Before & After photos during consultation (works both for new and edited consultations)
+  const [stagedBeforePhoto, setStagedBeforePhoto] = useState<{
+    dataUrl: string;
+    filename: string;
+    nota: string;
+  } | null>(null);
+  const [stagedAfterPhoto, setStagedAfterPhoto] = useState<{
+    dataUrl: string;
+    filename: string;
+    nota: string;
+  } | null>(null);
+  const [saveComparisonOnSubmit, setSaveComparisonOnSubmit] = useState(true);
+  const [comparisonTitle, setComparisonTitle] = useState('Comparativa Antes vs. Después');
+  const [comparisonNote, setComparisonNote] = useState('');
+  const [stagedPhotosUploaded, setStagedPhotosUploaded] = useState(false);
+  const [visitPhotosLive, setVisitPhotosLive] = useState<VisitPhoto[]>(initialVisit?.photos ?? []);
+  const [visitComparisonsLive, setVisitComparisonsLive] = useState<PhotoComparison[]>(
+    initialVisit?.comparisons ?? []
+  );
+  const beforeFileRef = useRef<HTMLInputElement | null>(null);
+  const afterFileRef = useRef<HTMLInputElement | null>(null);
 
   // Quick clinical-supply deduction (optional collapsible)
   const [suppliesOpen, setSuppliesOpen] = useState(false);
@@ -326,11 +476,15 @@ export function VisitFormModal({
     (Boolean(patientSigUrl) ||
       motivoConsulta.trim() !== (initialVisit?.motivo_consulta ?? '') ||
       diagnostico.trim() !== (initialVisit?.diagnostico ?? '') ||
+      pedigrafia.trim() !== (initialVisit?.pedigrafia ?? '') ||
+      estudioBiomecanico.trim() !== (initialVisit?.estudio_biomecanico ?? '') ||
       notasEvolucion.trim() !== (initialVisit?.notas_evolucion ?? '') ||
       recomendaciones.trim() !== (initialVisit?.recomendaciones ?? '') ||
       referenciaMedica.trim() !== (initialVisit?.referencia_medica ?? '') ||
       procedimientos.length !== (initialVisit?.procedimientos.length ?? 0) ||
       podograma.markers.length !== (initialVisit?.podograma.markers.length ?? 0) ||
+      Boolean(stagedBeforePhoto) ||
+      Boolean(stagedAfterPhoto) ||
       Object.values(usedSupplies).some((q) => q > 0));
 
   function requestClose() {
@@ -441,8 +595,8 @@ export function VisitFormModal({
         otro_procedimiento_detalle: otroProcDetalle.trim() || undefined,
         procedimiento: procedureSummary,
         riesgos_explicados: consentRiesgos.trim(),
-        autoriza_fotos: true,
-        autoriza_publicidad: true,
+        autoriza_fotos: autorizaFotos,
+        autoriza_publicidad: autorizaFotos,
         firmante_tipo: firmanteTipo,
         firmante_nombre: firmanteNombre.trim(),
         firmante_parentesco: firmanteTipo === 'responsable' ? firmanteParentesco.trim() : undefined,
@@ -570,18 +724,87 @@ export function VisitFormModal({
     setCart(lines);
   }
 
+  async function handlePickStagedPhoto(moment: 'antes' | 'despues', file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file);
+      const entry = { dataUrl, filename: file.name, nota: '' };
+      if (moment === 'antes') setStagedBeforePhoto(entry);
+      else setStagedAfterPhoto(entry);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cargar la fotografía.');
+    }
+  }
+
+  async function uploadStagedBeforeAfter(visitId: number) {
+    if (stagedPhotosUploaded || (!stagedBeforePhoto && !stagedAfterPhoto)) return;
+    let uploadedBefore: VisitPhoto | null = null;
+    let uploadedAfter: VisitPhoto | null = null;
+    const nextPhotos = [...visitPhotosLive];
+    const nextComps = [...visitComparisonsLive];
+
+    try {
+      if (stagedBeforePhoto) {
+        uploadedBefore = await apiClient.uploadVisitPhoto(visitId, {
+          momento: 'antes',
+          dataUrl: stagedBeforePhoto.dataUrl,
+          nota: stagedBeforePhoto.nota.trim() || undefined,
+        });
+        nextPhotos.push(uploadedBefore);
+      }
+      if (stagedAfterPhoto) {
+        uploadedAfter = await apiClient.uploadVisitPhoto(visitId, {
+          momento: 'despues',
+          dataUrl: stagedAfterPhoto.dataUrl,
+          nota: stagedAfterPhoto.nota.trim() || undefined,
+        });
+        nextPhotos.push(uploadedAfter);
+      }
+      if (
+        saveComparisonOnSubmit &&
+        stagedBeforePhoto &&
+        stagedAfterPhoto &&
+        uploadedBefore &&
+        uploadedAfter
+      ) {
+        const compDataUrl = await buildInlineBeforeAfterPng({
+          beforeUrl: stagedBeforePhoto.dataUrl,
+          afterUrl: stagedAfterPhoto.dataUrl,
+          title: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
+          note: comparisonNote.trim() || undefined,
+        });
+        const comp = await apiClient.savePhotoComparison(visitId, {
+          before_photo_id: uploadedBefore.id,
+          after_photo_id: uploadedAfter.id,
+          titulo: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
+          nota: comparisonNote.trim() || undefined,
+          dataUrl: compDataUrl,
+        });
+        nextComps.unshift(comp);
+      }
+      setVisitPhotosLive(nextPhotos);
+      setVisitComparisonsLive(nextComps);
+      setStagedPhotosUploaded(true);
+    } catch {
+      // Non-blocking: consultation already saved
+    }
+  }
+
   async function saveVisitCore(goToCheckout: boolean) {
     setError(null);
 
     if (
       !motivoConsulta.trim() &&
       !diagnostico.trim() &&
+      !pedigrafia.trim() &&
+      !estudioBiomecanico.trim() &&
       procedimientos.length === 0 &&
       podograma.markers.length === 0 &&
       !notasEvolucion.trim()
     ) {
       setError(
-        'Agrega al menos motivo de consulta, diagnóstico, procedimiento, una marca en el podograma o nota de evolución.'
+        'Agrega al menos motivo de consulta, diagnóstico, pedigrafía, estudio biomecánico, procedimiento, una marca en el podograma o nota de evolución.'
       );
       return;
     }
@@ -593,6 +816,8 @@ export function VisitFormModal({
           fecha,
           motivo_consulta: motivoConsulta.trim(),
           diagnostico: diagnostico.trim(),
+          pedigrafia: pedigrafia.trim(),
+          estudio_biomecanico: estudioBiomecanico.trim(),
           procedimientos,
           podograma,
           notas_evolucion: notasEvolucion.trim(),
@@ -606,6 +831,7 @@ export function VisitFormModal({
       if (result) {
         setSavedVisit(result);
         await deductUsedSupplies(result.id);
+        await uploadStagedBeforeAfter(result.id);
       }
 
       if (goToCheckout) {
@@ -1138,18 +1364,44 @@ export function VisitFormModal({
                     </div>
                   </div>
 
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700">
-                    <p className="font-bold text-slate-900">
-                      Declaración y autorizaciones (se aceptan al firmar):
+                  {/* A. Mandatory Clinical Conditions & Informed Consent (NO checkbox — required upon signing) */}
+                  <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-xs leading-relaxed text-slate-800">
+                    <p className="font-extrabold uppercase tracking-wider text-emerald-900">
+                      1. Conocimiento de condiciones clínicas y autorización del tratamiento (obligatorio al firmar)
                     </p>
-                    <p className="mt-1">
-                      Al firmar esta carta, el paciente o responsable declara haber recibido
-                      explicación clara del tratamiento podológico, riesgos y cuidados, y autoriza
-                      la toma de fotografías/video clínico para seguimiento del expediente y
-                      material informativo sin revelar identidad personal. Profesional: Podóloga{' '}
-                      <strong>Dinorah Salas Blancarte</strong>.
+                    <p>
+                      Manifiesto haber recibido información clara, veraz y suficiente por parte de la
+                      Podóloga <strong>Dinorah Salas Blancarte</strong> sobre mi diagnóstico, alcance
+                      de los procedimientos podológicos propuestos, posibles molestias o riesgos,
+                      alternativas y cuidados posteriores en casa.
+                    </p>
+                    <p>
+                      Declaro bajo protesta de decir verdad que no he omitido padecimientos crónicos
+                      (como diabetes, hipertensión, trastornos de coagulación o leucemia), alergias,
+                      cirugías ni medicamentos actuales; entiendo que no seguir las indicaciones
+                      clínicas puede comprometer la evolución, y autorizo libremente la realización
+                      del tratamiento y las medidas clínicas necesarias para mi bienestar.
                     </p>
                   </div>
+
+                  {/* B. Separate Optional Photo Permission (WITH checkbox — check or leave unchecked) */}
+                  <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-700 transition hover:border-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autorizaFotos}
+                      onChange={(e) => setAutorizaFotos(e.target.checked)}
+                      className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                    />
+                    <span>
+                      <strong className="block text-slate-900">
+                        2. Permiso opcional de fotografías clínicas (Antes y Después)
+                      </strong>
+                      Autorizo la toma de fotografías o video clínico únicamente de la zona tratada
+                      para documentar el progreso evolutivo en mi expediente y, de forma discreta y
+                      sin revelar mi identidad, con fines informativos o educativos. (Puedes dejar
+                      esta casilla sin marcar si no deseas autorización fotográfica).
+                    </span>
+                  </label>
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <SignaturePad
@@ -1411,6 +1663,214 @@ export function VisitFormModal({
                   </p>
                 )}
                 <PodogramaEditor value={podograma} onChange={setPodograma} />
+              </div>
+
+              {/* Dedicated Pedigrafía & Estudio Biomecánico Clinical Section */}
+              <div className="space-y-3 rounded-2xl border border-teal-200 bg-teal-50/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Pedigrafía y Estudio Biomecánico
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Registra hallazgos de huella plantar, apoyos, marcha y recomendaciones de
+                      plantillas u ortesis.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Pedigrafía (huella plantar)
+                      </label>
+                      <VoiceDictationButton
+                        onTranscript={(text) => appendDictation(setPedigrafia, text)}
+                      />
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={pedigrafia}
+                      onChange={(e) => setPedigrafia(e.target.value)}
+                      placeholder="Ej. Arco plantar plano/cavo/normal, zonas de hiperpresión metatarsal o calcánea, asimetrías..."
+                      className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Estudio biomecánico
+                      </label>
+                      <VoiceDictationButton
+                        onTranscript={(text) => appendDictation(setEstudioBiomecanico, text)}
+                      />
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={estudioBiomecanico}
+                      onChange={(e) => setEstudioBiomecanico(e.target.value)}
+                      placeholder="Ej. Marcha pronadora/supinadora, alineación retropié valgo/varo, valoración para plantillas ortopédicas..."
+                      className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Before & After Clinical Photos + Comparison directly inside Consultation */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Columns2 className="h-4 w-4 text-emerald-700" />
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Fotos Antes y Después (Comparativa clínica)
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {savedVisit
+                      ? 'Se guardan al instante en esta consulta'
+                      : 'Se guardan automáticamente junto con la consulta'}
+                  </span>
+                </div>
+
+                {savedVisit ? (
+                  <VisitPhotosPanel
+                    visitId={savedVisit.id}
+                    photos={visitPhotosLive}
+                    comparisons={visitComparisonsLive}
+                    onPhotosChanged={setVisitPhotosLive}
+                    onComparisonsChanged={setVisitComparisonsLive}
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    <input
+                      ref={beforeFileRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handlePickStagedPhoto('antes', e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                    <input
+                      ref={afterFileRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handlePickStagedPhoto('despues', e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {/* BEFORE slot */}
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="rounded-lg bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold uppercase text-amber-900">
+                            Antes
+                          </span>
+                          {stagedBeforePhoto && (
+                            <button
+                              type="button"
+                              onClick={() => setStagedBeforePhoto(null)}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                        {stagedBeforePhoto ? (
+                          <img
+                            src={stagedBeforePhoto.dataUrl}
+                            alt="Foto Antes"
+                            className="h-44 w-full rounded-xl object-cover shadow-sm"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => beforeFileRef.current?.click()}
+                            className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-amber-300 bg-white text-xs font-bold text-amber-900 transition hover:bg-amber-50"
+                          >
+                            <Camera className="h-6 w-6 text-amber-600" />
+                            <span>Subir foto ANTES</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* AFTER slot */}
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3">
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold uppercase text-emerald-900">
+                            Después
+                          </span>
+                          {stagedAfterPhoto && (
+                            <button
+                              type="button"
+                              onClick={() => setStagedAfterPhoto(null)}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:underline"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                        {stagedAfterPhoto ? (
+                          <img
+                            src={stagedAfterPhoto.dataUrl}
+                            alt="Foto Después"
+                            className="h-44 w-full rounded-xl object-cover shadow-sm"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => afterFileRef.current?.click()}
+                            className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-300 bg-white text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+                          >
+                            <Camera className="h-6 w-6 text-emerald-600" />
+                            <span>Subir foto DESPUÉS</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {stagedBeforePhoto && stagedAfterPhoto && (
+                      <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs font-extrabold text-emerald-950">
+                          <input
+                            type="checkbox"
+                            checked={saveComparisonOnSubmit}
+                            onChange={(e) => setSaveComparisonOnSubmit(e.target.checked)}
+                            className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
+                          />
+                          <span>
+                            Generar y guardar imagen comparativa lado a lado (Antes vs. Después) al
+                            guardar la consulta
+                          </span>
+                        </label>
+                        {saveComparisonOnSubmit && (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              value={comparisonTitle}
+                              onChange={(e) => setComparisonTitle(e.target.value)}
+                              placeholder="Título de la comparativa"
+                              className="min-h-[38px] rounded-xl border border-emerald-300 bg-white px-3 text-xs font-semibold"
+                            />
+                            <input
+                              type="text"
+                              value={comparisonNote}
+                              onChange={(e) => setComparisonNote(e.target.value)}
+                              placeholder="Nota breve (opcional)"
+                              className="min-h-[38px] rounded-xl border border-emerald-300 bg-white px-3 text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Optional Collapsible Clinical Supplies Deduction */}

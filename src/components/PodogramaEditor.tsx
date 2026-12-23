@@ -40,8 +40,8 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   },
   {
     type: 'creatoderma',
-    label: 'Kreatoderma',
-    shortLabel: 'Kreatoderma',
+    label: 'Kriatoderma',
+    shortLabel: 'Kriatoderma',
     color: '#92400e',
     badgeClass: 'bg-orange-100 text-orange-950 border-orange-300',
   },

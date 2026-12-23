@@ -50,6 +50,8 @@ function readAllSettings() {
     next_auto_backup_date: autoEnabled ? (lastAutoDate === todayIso ? tomorrowIso : todayIso) : '',
     professional_signature_data_url: getSetting('professional_signature_data_url', ''),
     has_github_token: getSetting('github_update_token', '').trim().length > 0,
+    confirmafy_dashboard_url: getSetting('confirmafy_dashboard_url', 'https://app.confirmafy.com'),
+    confirmafy_ical_url: getSetting('confirmafy_ical_url', ''),
   };
 }
 
@@ -100,6 +102,20 @@ router.put('/', (req, res) => {
     const trimmed = body.github_update_token.trim();
     setSetting('github_update_token', trimmed);
     changed.push(trimmed ? 'github_token=configurado' : 'github_token=eliminado');
+  }
+  if (typeof body.confirmafy_dashboard_url === 'string') {
+    const cleaned = body.confirmafy_dashboard_url.trim();
+    if (!cleaned || /^https?:\/\//i.test(cleaned)) {
+      setSetting('confirmafy_dashboard_url', cleaned || 'https://app.confirmafy.com');
+      changed.push('confirmafy_url');
+    }
+  }
+  if (typeof body.confirmafy_ical_url === 'string') {
+    const cleaned = body.confirmafy_ical_url.trim();
+    if (!cleaned || /^https?:\/\//i.test(cleaned)) {
+      setSetting('confirmafy_ical_url', cleaned);
+      changed.push('confirmafy_ical');
+    }
   }
   if (typeof body.custom_footer === 'string') {
     if (!isAdmin) {

@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import http from 'http';
+import https from 'https';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, normalizeSpanish } from '../db';
+import { getDb, getSetting, normalizeSpanish } from '../db';
 import type { AppointmentStatus, AppointmentWithPatient } from '../types';
 
 const router = Router();
@@ -604,6 +606,436 @@ router.delete('/:id', (req, res) => {
   });
 
   res.json({ ok: true });
+});
+
+interface ParsedConfirmafyEvent {
+  fecha_hora: string;
+  summary: string;
+  description: string;
+  phone: string | null;
+  estado: AppointmentStatus;
+}
+
+function fetchTextFromUrl(urlStr: string, redirectsLeft = 4): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const client = parsed.protocol === 'http:' ? http : https;
+    const req = client.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || undefined,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        headers: { 'User-Agent': 'CuidandoTusPies-ConfirmafySync/1.0' },
+        timeout: 15000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            reject(new Error('Demasiadas redirecciones al leer el calendario.'));
+            return;
+          }
+          const next = new URL(res.headers.location, urlStr).toString();
+          fetchTextFromUrl(next, redirectsLeft - 1).then(resolve).catch(reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`El enlace del calendario devolvió error HTTP ${status}.`));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Tiempo de espera agotado al conectar con el calendario.')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function unescapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function parseIcsDateTimeToLocal(rawVal: string): string | null {
+  const clean = rawVal.trim();
+  // Format: YYYYMMDDTHHMMSSZ (UTC)
+  const utcMatch = clean.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/i);
+  if (utcMatch) {
+    const dt = new Date(
+      Date.UTC(
+        Number(utcMatch[1]),
+        Number(utcMatch[2]) - 1,
+        Number(utcMatch[3]),
+        Number(utcMatch[4]),
+        Number(utcMatch[5])
+      )
+    );
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}T${String(dt.getHours()).padStart(2, '0')}:${String(
+      dt.getMinutes()
+    ).padStart(2, '0')}`;
+  }
+  // Format: YYYYMMDDTHHMMSS (floating/local timezone)
+  const localMatch = clean.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/);
+  if (localMatch) {
+    return `${localMatch[1]}-${localMatch[2]}-${localMatch[3]}T${localMatch[4]}:${localMatch[5]}`;
+  }
+  // Format: YYYYMMDD (all-day)
+  const dayMatch = clean.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (dayMatch) {
+    return `${dayMatch[1]}-${dayMatch[2]}-${dayMatch[3]}T09:00`;
+  }
+  return null;
+}
+
+function extractPhoneDigits(text: string): string | null {
+  const m = text.match(/(?:\+?52[\s.-]?)?(\d[\s.-]?){10}/);
+  if (!m) return null;
+  const digits = m[0].replace(/\D/g, '');
+  if (digits.length >= 10) {
+    return digits.slice(-10);
+  }
+  return null;
+}
+
+function inferStatusFromConfirmafyText(summary: string, description: string, icsStatus: string): AppointmentStatus {
+  const combined = normalizeSpanish(`${summary} ${description} ${icsStatus}`);
+  if (combined.includes('cancelad') || combined.includes('cancelled') || combined.includes('rechazad')) {
+    return 'cancelo';
+  }
+  if (combined.includes('no asisti') || combined.includes('no-show') || combined.includes('falto')) {
+    return 'no_asistio';
+  }
+  if (combined.includes('asistio') || combined.includes('atendid')) {
+    return 'asistio';
+  }
+  return 'programada';
+}
+
+function parseIcsContent(icsText: string): ParsedConfirmafyEvent[] {
+  // Unfold RFC 5545 folded lines (CRLF + space/tab)
+  const unfolded = icsText.replace(/\r?\n[ \t]/g, '');
+  const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
+  const events: ParsedConfirmafyEvent[] = [];
+
+  for (const rawBlock of blocks) {
+    const block = rawBlock.split(/END:VEVENT/i)[0] || '';
+    const lines = block.split(/\r?\n/);
+    let dtStart = '';
+    let summary = '';
+    let description = '';
+    let icsStatus = '';
+
+    for (const line of lines) {
+      if (/^DTSTART[;:]/i.test(line)) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) dtStart = line.slice(idx + 1).trim();
+      } else if (/^SUMMARY[;:]/i.test(line)) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) summary = unescapeIcsText(line.slice(idx + 1));
+      } else if (/^DESCRIPTION[;:]/i.test(line)) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) description = unescapeIcsText(line.slice(idx + 1));
+      } else if (/^STATUS[;:]/i.test(line)) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) icsStatus = line.slice(idx + 1).trim();
+      }
+    }
+
+    const fecha_hora = parseIcsDateTimeToLocal(dtStart);
+    if (!fecha_hora || !summary) continue;
+
+    const phone = extractPhoneDigits(`${summary} ${description}`);
+    const estado = inferStatusFromConfirmafyText(summary, description, icsStatus);
+    events.push({ fecha_hora, summary, description, phone, estado });
+  }
+
+  return events;
+}
+
+function parseCsvConfirmafyContent(csvText: string): ParsedConfirmafyEvent[] {
+  const lines = csvText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const events: ParsedConfirmafyEvent[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cols = lines[i].split(/[,;\t]/).map((c) => c.replace(/^"|"$/g, '').trim());
+    // Skip header row if detected
+    if (i === 0 && /fecha|date|paciente|nombre|cliente/i.test(cols.join(' '))) continue;
+
+    // Look for YYYY-MM-DD or DD/MM/YYYY and HH:MM
+    const joined = cols.join(' ');
+    let dateIso = '';
+    const isoM = joined.match(/(\d{4})-(\d{2})-(\d{2})/);
+    const dmyM = joined.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    if (isoM) dateIso = `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+    else if (dmyM) dateIso = `${dmyM[3]}-${dmyM[2]}-${dmyM[1]}`;
+    if (!dateIso) continue;
+
+    const timeM = joined.match(/\b(\d{1,2}):(\d{2})\b/);
+    const hh = timeM ? String(Math.min(23, Number(timeM[1]))).padStart(2, '0') : '10:00';
+    const mm = timeM ? timeM[2] : '00';
+    const fecha_hora = `${dateIso}T${hh}:${mm}`;
+    const phone = extractPhoneDigits(joined);
+    const summary = cols.find((c) => /[a-zA-ZÁÉÍÓÚÑáéíóúñ]{3,}/.test(c)) || 'Cita Confirmafy';
+    const estado = inferStatusFromConfirmafyText(summary, joined, '');
+    events.push({ fecha_hora, summary, description: joined, phone, estado });
+  }
+  return events;
+}
+
+function importConfirmafyEventsIntoDb(
+  events: ParsedConfirmafyEvent[],
+  minDateIso: string
+): { imported: number; updated: number; matchedPatients: number; skippedDuplicates: number; totalParsed: number } {
+  const db = getDb();
+  const patients = db
+    .prepare('SELECT id, apellidos, nombres, telefono FROM patients')
+    .all() as { id: number; apellidos: string; nombres: string; telefono: string | null }[];
+
+  const byPhone = new Map<string, number>();
+  const normalizedPatients = patients.map((p) => {
+    const digits = (p.telefono || '').replace(/\D/g, '');
+    if (digits.length >= 10) {
+      byPhone.set(digits.slice(-10), p.id);
+    }
+    return {
+      id: p.id,
+      full1: normalizeSpanish(`${p.nombres} ${p.apellidos}`),
+      full2: normalizeSpanish(`${p.apellidos} ${p.nombres}`),
+    };
+  });
+
+  function findPatientId(ev: ParsedConfirmafyEvent): number | null {
+    if (ev.phone && byPhone.has(ev.phone)) {
+      return byPhone.get(ev.phone)!;
+    }
+    const normHay = normalizeSpanish(`${ev.summary} ${ev.description}`);
+    for (const np of normalizedPatients) {
+      if (np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))) {
+        return np.id;
+      }
+    }
+    return null;
+  }
+
+  let imported = 0;
+  let updated = 0;
+  let matchedPatients = 0;
+  let skippedDuplicates = 0;
+
+  const insertStmt = db.prepare(`
+    INSERT INTO appointments (patient_id, fecha_hora, origen, estado, motivo, notas)
+    VALUES (@patient_id, @fecha_hora, 'confirmafy', @estado, @motivo, @notas)
+  `);
+  const updateStatusStmt = db.prepare(`
+    UPDATE appointments
+    SET estado = @estado, patient_id = COALESCE(patient_id, @patient_id)
+    WHERE id = @id
+  `);
+
+  const tx = db.transaction(() => {
+    for (const ev of events) {
+      if (ev.fecha_hora.slice(0, 10) < minDateIso) continue;
+      const patientId = findPatientId(ev);
+      if (patientId) matchedPatients++;
+
+      const motivo = ev.summary.slice(0, 160);
+      const notas = [
+        ev.description ? ev.description.slice(0, 400) : '',
+        ev.phone && !patientId ? `Tel. Confirmafy: ${ev.phone}` : '',
+        '[Sincronizado con Confirmafy]',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      // Duplicate check by same fecha_hora + (patient_id or matching motivo)
+      const existing = db
+        .prepare(
+          `SELECT id, estado, patient_id FROM appointments
+           WHERE fecha_hora = ?
+             AND (
+               (? IS NOT NULL AND patient_id = ?)
+               OR LOWER(COALESCE(motivo, '')) = LOWER(?)
+             )
+           LIMIT 1`
+        )
+        .get(ev.fecha_hora, patientId, patientId, motivo) as
+        | { id: number; estado: AppointmentStatus; patient_id: number | null }
+        | undefined;
+
+      if (existing) {
+        if (existing.estado !== ev.estado || (patientId && !existing.patient_id)) {
+          updateStatusStmt.run({
+            id: existing.id,
+            estado: ev.estado,
+            patient_id: patientId,
+          });
+          updated++;
+        } else {
+          skippedDuplicates++;
+        }
+        continue;
+      }
+
+      insertStmt.run({
+        patient_id: patientId,
+        fecha_hora: ev.fecha_hora,
+        estado: ev.estado,
+        motivo,
+        notas,
+      });
+      imported++;
+    }
+  });
+
+  tx();
+  return {
+    imported,
+    updated,
+    matchedPatients,
+    skippedDuplicates,
+    totalParsed: events.length,
+  };
+}
+
+/**
+ * POST /api/appointments/confirmafy/sync
+ * Syncs appointments from a Confirmafy / Google Calendar .ics URL or uploaded .ics / .csv content.
+ */
+router.post('/confirmafy/sync', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawUrl =
+      typeof body.ical_url === 'string' && body.ical_url.trim()
+        ? body.ical_url.trim()
+        : getSetting('confirmafy_ical_url', '').trim();
+    const rawContent = typeof body.content === 'string' ? body.content : '';
+    const format = typeof body.format === 'string' ? body.format.toLowerCase() : 'ics';
+    const daysBack = Math.max(1, Math.min(365, Number(body.days_back) || 30));
+    const minDateIso = addDaysIso(getLocalTodayIso(), -daysBack);
+
+    let textPayload = rawContent;
+    if (!textPayload.trim()) {
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+        res.status(400).json({
+          error:
+            'Ingresa el enlace iCal (.ics) de tu Google Calendar conectado a Confirmafy, o sube un archivo .ics / .csv.',
+        });
+        return;
+      }
+      textPayload = await fetchTextFromUrl(rawUrl);
+    }
+
+    const events =
+      format === 'csv' || (!textPayload.includes('BEGIN:VCALENDAR') && !textPayload.includes('BEGIN:VEVENT'))
+        ? parseCsvConfirmafyContent(textPayload)
+        : parseIcsContent(textPayload);
+
+    const stats = importConfirmafyEventsIntoDb(events, minDateIso);
+
+    logActivity({
+      user: req.user,
+      module: 'appointments',
+      action: 'confirmafy_sync',
+      summary: `Sincronizó Confirmafy: ${stats.imported} nuevas, ${stats.updated} actualizadas (${stats.matchedPatients} vinculadas a expedientes)`,
+      details: stats,
+    });
+
+    res.json({ ok: true, ...stats });
+  } catch (err) {
+    if (err instanceof Error) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+/**
+ * GET /api/appointments/export-ics
+ * Exports upcoming appointments in standard iCalendar (.ics) format with patient phone numbers
+ * formatted so Confirmafy / Google Calendar can send automated WhatsApp reminders.
+ */
+router.get('/export-ics', (_req, res) => {
+  const db = getDb();
+  const fromIso = `${addDaysIso(getLocalTodayIso(), -7)}T00:00`;
+  const rows = db
+    .prepare(
+      `${APPOINTMENT_SELECT_SQL}
+       WHERE a.fecha_hora >= ? AND a.estado != 'cancelo'
+       ORDER BY a.fecha_hora ASC`
+    )
+    .all(fromIso) as AppointmentWithPatient[];
+
+  const escapeIcs = (val: string) =>
+    val.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Cuidando Tus Pies//Podologia Clinica//ES',
+    'CALSCALE:GREGORIAN',
+    'X-WR-CALNAME:Cuidando Tus Pies - Citas',
+  ];
+
+  for (const r of rows) {
+    const startClean = r.fecha_hora.replace(/[-:]/g, '').replace(' ', 'T');
+    if (startClean.length < 13) continue;
+    const dtStart = `${startClean.slice(0, 13)}00`;
+    // Default 45-minute clinical slot
+    const [y, m, d] = r.fecha_hora.slice(0, 10).split('-').map(Number);
+    const [hh, mm] = r.fecha_hora.slice(11, 16).split(':').map(Number);
+    const endDt = new Date(y, m - 1, d, hh, mm + 45);
+    const dtEnd = `${endDt.getFullYear()}${String(endDt.getMonth() + 1).padStart(2, '0')}${String(
+      endDt.getDate()
+    ).padStart(2, '0')}T${String(endDt.getHours()).padStart(2, '0')}${String(
+      endDt.getMinutes()
+    ).padStart(2, '0')}00`;
+
+    const patientName = r.patient_apellidos
+      ? `${r.patient_nombres ?? ''} ${r.patient_apellidos}`.trim()
+      : 'Paciente';
+    const phonePart = r.patient_telefono ? ` - ${r.patient_telefono}` : '';
+    const summary = `${patientName}${phonePart}${r.motivo ? ` (${r.motivo})` : ''}`;
+    const desc = [
+      `Paciente: ${patientName}`,
+      r.patient_telefono ? `WhatsApp: ${r.patient_telefono}` : '',
+      r.motivo ? `Motivo: ${r.motivo}` : '',
+      r.notas ? `Notas: ${r.notas}` : '',
+      'Clinica: Cuidando Tus Pies (Podologia Clinica)',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:cuidandotuspies-appt-${r.id}@podologia.local`);
+    lines.push(`DTSTART:${dtStart}`);
+    lines.push(`DTEND:${dtEnd}`);
+    lines.push(`SUMMARY:${escapeIcs(summary)}`);
+    lines.push(`DESCRIPTION:${escapeIcs(desc)}`);
+    lines.push('END:VEVENT');
+  }
+
+  lines.push('END:VCALENDAR');
+  const icsBody = lines.join('\r\n');
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="citas-cuidando-tus-pies.ics"');
+  res.send(icsBody);
 });
 
 export default router;

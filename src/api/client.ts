@@ -928,4 +928,28 @@ export const apiClient = {
       }
     );
   },
+
+  // --- Confirmafy Agenda Sync & Export ---
+  async syncConfirmafy(payload: {
+    ical_url?: string;
+    content?: string;
+    format?: 'ics' | 'csv';
+    days_back?: number;
+  }): Promise<{
+    ok: boolean;
+    imported: number;
+    updated: number;
+    matchedPatients: number;
+    skippedDuplicates: number;
+    totalParsed: number;
+  }> {
+    return request('/api/appointments/confirmafy/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async fetchAppointmentsIcsBlob(): Promise<Blob> {
+    return fetchAuthenticatedBlob('/api/appointments/export-ics');
+  },
 };

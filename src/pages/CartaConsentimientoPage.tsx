@@ -30,6 +30,7 @@ const CONSENT_PROCEDURES = [
   'DESPICULACION O ESPICULOTOMIA',
   'DEBRIDACION',
   'ORTESIOLOGIA Y ANALISIS BIOMECANICO',
+  'PEDIGRAFIA',
   'ORTONIXIA',
   'OTRO (S)',
 ];
@@ -104,6 +105,7 @@ export function CartaConsentimientoPage({
   const [riesgosExplicados, setRiesgosExplicados] = useState(
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
+  const [autorizaFotos, setAutorizaFotos] = useState(true);
   const [referencias, setReferencias] = useState('');
   const [lastSavedDoc, setLastSavedDoc] = useState<PatientDocument | null>(null);
 
@@ -275,8 +277,8 @@ export function CartaConsentimientoPage({
         masaje_detalle: masajeDetalle.trim() || undefined,
         procedimiento: procedureSummary,
         riesgos_explicados: riesgosExplicados.trim(),
-        autoriza_fotos: true,
-        autoriza_publicidad: true,
+        autoriza_fotos: autorizaFotos,
+        autoriza_publicidad: autorizaFotos,
         firmante_tipo: firmanteTipo,
         firmante_nombre: firmanteNombre.trim(),
         firmante_parentesco: firmanteTipo === 'responsable' ? firmanteParentesco.trim() : undefined,
@@ -760,52 +762,74 @@ export function CartaConsentimientoPage({
               />
             </div>
 
-            {/* Verbatim Legal Clauses from PDF */}
-            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
-              <p>
-                Sé también que de no aceptar los procedimientos antes señalados se deteriorará mi
-                calidad de vida en un futuro y por eso me expone a complicaciones.
-              </p>
-              <p>
-                Soy consciente de la posibilidad de complicaciones que se presenten en casos como
-                este durante el procedimiento señalado, mismo que estoy aceptando, por lo cual estoy
-                de acuerdo que se tomen las medidas necesarias para mi mejoría y/o solución.
-              </p>
-              <p>
-                Se me explicó mi pronóstico y por tal motivo acepto los procedimientos propuestos y
-                el riesgo de los mismos.
-              </p>
-            </div>
-
-            {/* Mandatory Photo / Video Authorizations (accepted upon signature — no checkmarks) */}
-            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-800">
+            {/* SECTION A: Profound Mandatory Informed Consent & Conditions (ALWAYS accepted by signing — NO checkbox) */}
+            <div className="space-y-3 rounded-2xl border-2 border-[#1e4e79]/25 bg-slate-50 p-4 text-xs leading-relaxed text-slate-800">
               <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#1e4e79]">
-                Autorizaciones aceptadas al firmar este documento
+                A. Conocimiento de condiciones, riesgos y autorización del tratamiento (obligatorio al firmar)
               </p>
               <p>
-                <strong>Autorizo recabar evidencias fotográficas o en video</strong> y cedo los
-                derechos para uso exclusivo de evidencia del progreso de mi tratamiento, uso para
-                investigación científica, con fines de docencia o formación.
+                <strong>1. Alcance y comprensión clínica:</strong> Confirmo que la profesional me ha
+                explicado de forma clara, comprensible y suficiente mi diagnóstico, el objetivo y
+                alcance de los procedimientos podológicos marcados, los cuidados posteriores en casa
+                y las consecuencias de no recibir atención oportuna, resolviendo todas mis dudas.
               </p>
               <p>
-                <strong>Autorizo el uso de evidencias fotográficas o en video</strong> para fines de
-                promoción de los servicios prestados en publicidad impresa y/o digital, siempre y
-                cuando sea de manera objetiva, discreta y manteniendo la confidencialidad de mi
-                identidad.
+                <strong>2. Riesgos y autorización del procedimiento:</strong> Soy consciente de la
+                posibilidad de molestias transitorias o complicaciones inherentes a mi estado de
+                salud y a la patología tratada; por tal motivo, otorgo mi consentimiento libre e
+                informado y autorizo a la podóloga tratante a ejecutar los procedimientos propuestos
+                y aplicar las medidas clínicas necesarias para mi seguridad, mejoría y/o solución.
               </p>
+              <p>
+                <strong>3. Responsabilidad y cuidados posteriores:</strong> Me comprometo a seguir
+                estrictamente las indicaciones de higiene, curación, calzado y citas de seguimiento
+                para favorecer la correcta evolución clínica, entendiendo que tengo el derecho de
+                hacer preguntas o revocar mi autorización antes de iniciar cualquier procedimiento.
+              </p>
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-amber-950">
+                <p className="font-bold">
+                  4. Declaración de veracidad del historial médico:
+                </p>
+                <p className="mt-1">
+                  Declaro bajo protesta de decir verdad no haber omitido ningún padecimiento crónico
+                  o enfermedad (como diabetes, hipertensión, leucemia, alteraciones circulatorias,
+                  neuropatías o trastornos de coagulación), alergias, cirugías previas ni consumo de
+                  estimulantes o medicamentos que puedan poner en riesgo el resultado del
+                  procedimiento, y manifiesto encontrarme en condiciones aptas para recibir la
+                  atención.
+                </p>
+              </div>
             </div>
 
-            {/* Verbatim Health Declarations */}
-            <div className="space-y-1.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
-              <p className="font-bold">
-                Declaro no haber omitido ningún padecimiento crónico o alguna enfermedad, consumo de
-                estimulante o medicamento que ponga en riesgo el resultado del procedimiento.
+            {/* SECTION B: Separate Optional Photo / Video Authorization (WITH checkbox — check or leave unchecked) */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-4">
+              <p className="mb-2.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                B. Permiso opcional de fotografías y video clínico
               </p>
-              <p>
-                Declaro no padecer ninguna enfermedad crónica no informada, ni haber consumido algún
-                estimulante o medicamento antes del procedimiento y que mis niveles en general están
-                aptos para el mismo.
-              </p>
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs leading-relaxed text-slate-800 transition hover:border-emerald-400 hover:bg-emerald-50/40">
+                <input
+                  type="checkbox"
+                  checked={autorizaFotos}
+                  onChange={(e) => setAutorizaFotos(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                />
+                <div className="space-y-1">
+                  <p className="font-bold text-slate-900">
+                    Autorizo la toma de evidencias fotográficas o en video clínico (Antes y Después)
+                  </p>
+                  <p className="text-slate-600">
+                    Al marcar esta casilla autorizo recabar fotografías o video únicamente de la
+                    zona tratada para documentar la evolución de mi tratamiento en el expediente
+                    clínico, así como su uso discreto con fines educativos, informativos o de
+                    difusión de servicios manteniendo en todo momento la confidencialidad absoluta de
+                    mi identidad.{' '}
+                    <span className="font-semibold text-slate-700">
+                      (Si no deseas autorizar fotografías, deja esta casilla desmarcada; esto no
+                      impide recibir tu atención clínica).
+                    </span>
+                  </p>
+                </div>
+              </label>
             </div>
 
             {/* Referencias */}

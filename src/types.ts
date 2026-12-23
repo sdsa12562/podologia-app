@@ -194,6 +194,8 @@ export interface Visit {
   resena_paciente: string | null;
   recomendaciones: string | null;
   referencia_medica: string | null;
+  pedigrafia?: string | null;
+  estudio_biomecanico?: string | null;
   created_by: number | null;
   created_by_name: string | null;
   photos: VisitPhoto[];
@@ -211,6 +213,8 @@ export interface VisitPayload {
   resena_paciente: string;
   recomendaciones: string;
   referencia_medica: string;
+  pedigrafia?: string;
+  estudio_biomecanico?: string;
 }
 
 export type DocumentType =
@@ -629,6 +633,8 @@ export interface AppSettings {
   professional_signature_data_url?: string;
   has_github_token?: boolean;
   github_update_token?: string;
+  confirmafy_dashboard_url?: string;
+  confirmafy_ical_url?: string;
 }
 
 export interface UpdateCheckResult {

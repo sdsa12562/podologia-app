@@ -9,18 +9,24 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
+  ExternalLink,
   FolderOpen,
+  Link2,
   MessageCircle,
   Phone,
   RefreshCw,
+  Save,
   Search,
   Star,
   Stethoscope,
   Trash2,
+  Upload,
   UserX,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { openWhatsAppChat } from '../utils/whatsapp';
@@ -120,6 +126,55 @@ function formatTime(fechaHora: string): string {
   return fechaHora;
 }
 
+function openExternal(url: string) {
+  if (window.podologiaAPI?.openExternalUrl) {
+    void window.podologiaAPI.openExternalUrl(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function buildConfirmafyGoogleCalUrl(appt: Appointment): string {
+  const datePart = appt.fecha_hora.slice(0, 10);
+  const timePart = appt.fecha_hora.slice(11, 16) || '10:00';
+  const [y, m, d] = datePart.split('-').map(Number);
+  const [hh, mm] = timePart.split(':').map(Number);
+  const startStr = `${datePart.replace(/-/g, '')}T${timePart.replace(':', '')}00`;
+  const endDt = new Date(y, m - 1, d, hh, mm + 45);
+  const endStr = `${endDt.getFullYear()}${String(endDt.getMonth() + 1).padStart(2, '0')}${String(
+    endDt.getDate()
+  ).padStart(2, '0')}T${String(endDt.getHours()).padStart(2, '0')}${String(
+    endDt.getMinutes()
+  ).padStart(2, '0')}00`;
+
+  const patientName = appt.patient_apellidos
+    ? `${appt.patient_nombres ?? ''} ${appt.patient_apellidos}`.trim()
+    : 'Paciente';
+  const phoneDigits = (appt.patient_telefono || '').replace(/\D/g, '');
+  const phoneForConfirmafy = phoneDigits.length === 10 ? `+52${phoneDigits}` : appt.patient_telefono || '';
+
+  // Confirmafy reads the client's name & WhatsApp number from Google Calendar event title/details
+  const title = `${patientName}${phoneForConfirmafy ? ` ${phoneForConfirmafy}` : ''} - Cuidando Tus Pies`;
+  const details = [
+    `Paciente: ${patientName}`,
+    phoneForConfirmafy ? `WhatsApp: ${phoneForConfirmafy}` : '',
+    appt.motivo ? `Motivo: ${appt.motivo}` : 'Consulta podológica',
+    appt.notas ? `Notas: ${appt.notas}` : '',
+    'Clínica: Cuidando Tus Pies (Podología Clínica)',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: title,
+    dates: `${startStr}/${endStr}`,
+    details,
+    location: 'Cuidando Tus Pies - Independencia y Constitución local 13, Plaza Aztlán',
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
 interface AgendaPageProps {
   currentUser: User;
   onOpenPatient: (patientId: number) => void;
@@ -168,6 +223,129 @@ export function AgendaPage({
   const [presetMotivo, setPresetMotivo] = useState<string | undefined>(undefined);
   const [confirmDeleteAppt, setConfirmDeleteAppt] = useState<Appointment | null>(null);
   const [deletingAppt, setDeletingAppt] = useState(false);
+
+  // Confirmafy integration state
+  const [confirmafyOpen, setConfirmafyOpen] = useState(false);
+  const [confirmafyDashboardUrl, setConfirmafyDashboardUrl] = useState('https://app.confirmafy.com');
+  const [confirmafyIcalUrl, setConfirmafyIcalUrl] = useState('');
+  const [savingConfirmafyCfg, setSavingConfirmafyCfg] = useState(false);
+  const [syncingConfirmafy, setSyncingConfirmafy] = useState(false);
+  const [confirmafyNotice, setConfirmafyNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const confirmafyFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    apiClient
+      .getSettings()
+      .then((res) => {
+        if (res.settings.confirmafy_dashboard_url) {
+          setConfirmafyDashboardUrl(res.settings.confirmafy_dashboard_url);
+        }
+        if (res.settings.confirmafy_ical_url) {
+          setConfirmafyIcalUrl(res.settings.confirmafy_ical_url);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  async function handleSaveConfirmafyConfig() {
+    setSavingConfirmafyCfg(true);
+    setConfirmafyNotice(null);
+    try {
+      const res = await apiClient.updateSettings({
+        confirmafy_dashboard_url: confirmafyDashboardUrl.trim() || 'https://app.confirmafy.com',
+        confirmafy_ical_url: confirmafyIcalUrl.trim(),
+      });
+      setConfirmafyDashboardUrl(
+        res.settings.confirmafy_dashboard_url || 'https://app.confirmafy.com'
+      );
+      setConfirmafyIcalUrl(res.settings.confirmafy_ical_url || '');
+      setConfirmafyNotice({
+        type: 'success',
+        text: 'Enlace de Confirmafy guardado. Ya puedes sincronizar tus citas en 1 clic.',
+      });
+    } catch (err) {
+      setConfirmafyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar la configuración de Confirmafy.',
+      });
+    } finally {
+      setSavingConfirmafyCfg(false);
+    }
+  }
+
+  async function handleSyncConfirmafyUrl() {
+    setSyncingConfirmafy(true);
+    setConfirmafyNotice(null);
+    try {
+      if (confirmafyIcalUrl.trim()) {
+        await apiClient.updateSettings({ confirmafy_ical_url: confirmafyIcalUrl.trim() });
+      }
+      const stats = await apiClient.syncConfirmafy({
+        ical_url: confirmafyIcalUrl.trim() || undefined,
+        days_back: 45,
+      });
+      setConfirmafyNotice({
+        type: 'success',
+        text: `Sincronización completada: ${stats.imported} cita(s) nueva(s), ${stats.updated} actualizada(s), ${stats.matchedPatients} vinculada(s) automáticamente a expedientes.`,
+      });
+      await Promise.all([loadSchedule(), loadRecurrent()]);
+    } catch (err) {
+      setConfirmafyNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo sincronizar con el calendario de Confirmafy.',
+      });
+    } finally {
+      setSyncingConfirmafy(false);
+    }
+  }
+
+  async function handleImportConfirmafyFile(file: File | undefined) {
+    if (!file) return;
+    setSyncingConfirmafy(true);
+    setConfirmafyNotice(null);
+    try {
+      const content = await file.text();
+      const format = file.name.toLowerCase().endsWith('.csv') ? 'csv' : 'ics';
+      const stats = await apiClient.syncConfirmafy({ content, format, days_back: 120 });
+      setConfirmafyNotice({
+        type: 'success',
+        text: `Archivo importado (${file.name}): ${stats.imported} cita(s) nueva(s), ${stats.updated} actualizada(s), ${stats.matchedPatients} paciente(s) vinculado(s).`,
+      });
+      await Promise.all([loadSchedule(), loadRecurrent()]);
+    } catch (err) {
+      setConfirmafyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo importar el archivo.',
+      });
+    } finally {
+      setSyncingConfirmafy(false);
+    }
+  }
+
+  async function handleExportAgendaIcs() {
+    try {
+      const blob = await apiClient.fetchAppointmentsIcsBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `citas-cuidando-tus-pies-${getLocalTodayIso()}.ics`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setConfirmafyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo exportar la agenda .ics.',
+      });
+    }
+  }
 
   const loadSchedule = useCallback(async () => {
     setLoadingSchedule(true);
@@ -334,14 +512,41 @@ export function AgendaPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openNewAppointmentModal()}
-          className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
-        >
-          <CalendarPlus className="h-5 w-5" />
-          <span>Nueva cita</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {confirmafyIcalUrl.trim() && (
+            <button
+              type="button"
+              disabled={syncingConfirmafy}
+              onClick={() => void handleSyncConfirmafyUrl()}
+              className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl border border-teal-300 bg-teal-50 px-4 text-sm font-bold text-teal-900 shadow-sm transition hover:bg-teal-100 disabled:opacity-60"
+              title="Traer citas nuevas y confirmaciones desde el calendario vinculado a Confirmafy"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncingConfirmafy ? 'animate-spin' : ''}`} />
+              <span>{syncingConfirmafy ? 'Sincronizando...' : 'Sincronizar ahora'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmafyNotice(null);
+              setConfirmafyOpen(true);
+            }}
+            className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-sm font-extrabold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+          >
+            <Link2 className="h-4 w-4" />
+            <span>Confirmafy</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openNewAppointmentModal()}
+            className="inline-flex min-h-[50px] items-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+          >
+            <CalendarPlus className="h-5 w-5" />
+            <span>Nueva cita</span>
+          </button>
+        </div>
       </header>
 
       {/* Main Module Tabs */}
@@ -716,6 +921,18 @@ export function AgendaPage({
                                 >
                                   <Stethoscope className="h-3.5 w-3.5" />
                                   <span>Iniciar consulta</span>
+                                </button>
+                              )}
+
+                              {appt.patient_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => openExternal(buildConfirmafyGoogleCalUrl(appt))}
+                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-teal-300 bg-teal-50 px-3 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                                  title="Enviar esta cita con teléfono a Google Calendar para que Confirmafy envíe el recordatorio automático"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>Confirmafy</span>
                                 </button>
                               )}
 
@@ -1114,6 +1331,196 @@ export function AgendaPage({
             setPresetMotivo(undefined);
           }}
         />
+      )}
+
+      {/* Confirmafy Integration & 2-Way Sync Modal */}
+      {confirmafyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Integración con Confirmafy"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmafyOpen(false);
+          }}
+        >
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-100 text-teal-800">
+                  <Link2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900">
+                    Integración con Confirmafy
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Conecta tus citas de Confirmafy y Google Calendar en ambos sentidos
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmafyOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {confirmafyNotice && (
+                <div
+                  className={`rounded-2xl border px-4 py-3 text-xs font-bold ${
+                    confirmafyNotice.type === 'success'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-red-300 bg-red-50 text-red-800'
+                  }`}
+                >
+                  {confirmafyNotice.text}
+                </div>
+              )}
+
+              {/* Quick Launch Panel */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                <div>
+                  <p className="text-sm font-extrabold text-emerald-950">
+                    Abrir panel de Confirmafy
+                  </p>
+                  <p className="text-xs text-emerald-800">
+                    Abre tu agenda y confirmaciones automáticas de WhatsApp en tu navegador.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openExternal(confirmafyDashboardUrl || 'https://app.confirmafy.com')}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>Abrir Confirmafy</span>
+                </button>
+              </div>
+
+              {/* Dashboard URL + iCal Sync Link */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Enlace de tu panel o página de reservas Confirmafy
+                  </label>
+                  <input
+                    type="url"
+                    value={confirmafyDashboardUrl}
+                    onChange={(e) => setConfirmafyDashboardUrl(e.target.value)}
+                    placeholder="https://app.confirmafy.com"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Enlace iCal (.ics) del Google Calendar conectado a Confirmafy
+                  </label>
+                  <input
+                    type="url"
+                    value={confirmafyIcalUrl}
+                    onChange={(e) => setConfirmafyIcalUrl(e.target.value)}
+                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs"
+                  />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                    En Google Calendar (el mismo que vinculaste en Confirmafy):{' '}
+                    <strong>Configuración del calendario → Integrar calendario → Dirección secreta en formato iCal</strong>.
+                    Al sincronizar, vinculamos automáticamente cada cita con el expediente del
+                    paciente por teléfono o nombre.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingConfirmafyCfg}
+                    onClick={() => void handleSaveConfirmafyConfig()}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>{savingConfirmafyCfg ? 'Guardando...' : 'Guardar enlaces'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={syncingConfirmafy || !confirmafyIcalUrl.trim()}
+                    onClick={() => void handleSyncConfirmafyUrl()}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-teal-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${syncingConfirmafy ? 'animate-spin' : ''}`} />
+                    <span>
+                      {syncingConfirmafy ? 'Sincronizando citas...' : 'Sincronizar desde Confirmafy ahora'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Offline / Manual Import & Export */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-extrabold text-slate-900">
+                    Importar archivo (.ics o .csv)
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Sube un calendario exportado de Google Calendar o Confirmafy para cargarlo aquí.
+                  </p>
+                  <input
+                    ref={confirmafyFileInputRef}
+                    type="file"
+                    accept=".ics,.csv,text/calendar,text/csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleImportConfirmafyFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={syncingConfirmafy}
+                    onClick={() => confirmafyFileInputRef.current?.click()}
+                    className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <Upload className="h-4 w-4" />
+                    <span>Importar .ics / .csv</span>
+                  </button>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-extrabold text-slate-900">
+                    Exportar agenda hacia Confirmafy
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Descarga tus citas en formato .ics con teléfonos listos para Google Calendar /
+                    Confirmafy, o usa el botón <strong>Confirmafy</strong> en cada cita individual.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportAgendaIcs()}
+                    className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>Exportar citas (.ics)</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-slate-200 px-6 py-3.5">
+              <button
+                type="button"
+                onClick={() => setConfirmafyOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-900 px-5 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Delete Appointment Confirmation Modal */}

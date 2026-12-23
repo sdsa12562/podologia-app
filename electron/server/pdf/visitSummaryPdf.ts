@@ -40,7 +40,7 @@ const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
   heloma: 'Heloma',
   xerosis: 'Xerosis',
-  creatoderma: 'Kreatoderma',
+  creatoderma: 'Kriatoderma',
   pie_de_atleta: 'Pie de Atleta',
   ampolla: 'Ampolla',
   ulcera: 'Úlcera / Herida',
@@ -203,6 +203,20 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
         bg: '#ffffff',
         border: '#cbd5e1',
         titleColor: '#334155',
+      });
+    }
+
+    if (input.visit.pedigrafia?.trim() || input.visit.estudio_biomecanico?.trim()) {
+      const bioLines = [
+        input.visit.pedigrafia?.trim() ? `Pedigrafía: ${input.visit.pedigrafia.trim()}` : '',
+        input.visit.estudio_biomecanico?.trim()
+          ? `Estudio biomecánico: ${input.visit.estudio_biomecanico.trim()}`
+          : '',
+      ].filter(Boolean);
+      addSectionBox('Pedigrafía y Estudio Biomecánico', bioLines.join('\n'), {
+        bg: '#f0fdfa',
+        border: '#5eead4',
+        titleColor: '#0f766e',
       });
     }
 

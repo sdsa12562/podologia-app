@@ -178,7 +178,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.0.1');
+  const [appVersion, setAppVersion] = useState<string>('1.0.2');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -186,6 +186,7 @@ export function SettingsModal({
   const [showTokenInput, setShowTokenInput] = useState(false);
   const [githubTokenDraft, setGithubTokenDraft] = useState('');
   const [savingToken, setSavingToken] = useState(false);
+  const [quickGuideOpen, setQuickGuideOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -1676,14 +1677,31 @@ export function SettingsModal({
                   <span>Instalar .exe local</span>
                 </button>
 
-                <a
-                  href="./assets/Guia_Rapida_Cuidando_Tus_Pies.pdf"
-                  download="Guia_Rapida_Cuidando_Tus_Pies.pdf"
+                <button
+                  type="button"
+                  onClick={() => setQuickGuideOpen(true)}
                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
                 >
                   <BookOpen className="h-3.5 w-3.5" />
-                  <span>Guía rápida (PDF)</span>
-                </a>
+                  <span>Ver guía rápida</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = 'https://github.com/sdsa12562/podologia-app/releases';
+                    if (window.podologiaAPI?.openExternalUrl) {
+                      void window.podologiaAPI.openExternalUrl(url);
+                    } else {
+                      window.open(url, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100"
+                  title="Abrir página de versiones en GitHub (sdsa12562/podologia-app)"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>GitHub</span>
+                </button>
               </div>
             </div>
 
@@ -1781,16 +1799,17 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* Admin-only optional GitHub Token for private repositories */}
+            {/* Admin-only optional GitHub Token (only needed if repo is private) */}
             {isAdmin && (
               <div className="mt-3 border-t border-slate-200 pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-500">
-                    Conexión GitHub:{' '}
+                    Repositorio vinculado:{' '}
+                    <strong className="font-mono text-slate-700">sdsa12562/podologia-app</strong> ·{' '}
                     <strong className="text-slate-700">
                       {settings.has_github_token
-                        ? 'Token configurado (listo para repositorio privado)'
-                        : 'Sin token (solo repositorios públicos)'}
+                        ? 'Token guardado'
+                        : 'Acceso público directo (sin token)'}
                     </strong>
                   </span>
                   <div className="flex items-center gap-2">
@@ -1853,6 +1872,40 @@ export function SettingsModal({
             Listo
           </button>
         </div>
+
+        {/* In-App Guía Rápida PDF Viewer Overlay (displays directly without forcing download) */}
+        {quickGuideOpen && (
+          <div className="absolute inset-0 z-20 flex flex-col bg-white">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <BookOpen className="h-5 w-5 text-emerald-700" />
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Guía Rápida — Cuidando Tus Pies
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Referencia rápida de 1 página (accesos, fotos desde iPhone, respaldos y atajos)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickGuideOpen(false)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+                <span>Cerrar guía</span>
+              </button>
+            </div>
+            <div className="flex-1 bg-slate-100 p-2">
+              <iframe
+                src="./assets/Guia_Rapida_Cuidando_Tus_Pies.pdf#toolbar=1&view=FitH"
+                title="Guía Rápida Cuidando Tus Pies"
+                className="h-full w-full rounded-xl border border-slate-200 bg-white"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Restore Confirmation Overlay */}
         {pendingRestore && isAdmin && (

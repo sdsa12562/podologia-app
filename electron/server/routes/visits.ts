@@ -291,6 +291,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const resena_paciente = toNullableText(body.resena_paciente);
   const recomendaciones = toNullableText(body.recomendaciones);
   const referencia_medica = toNullableText(body.referencia_medica);
+  const pedigrafia = toNullableText(body.pedigrafia);
+  const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -310,11 +312,13 @@ router.post('/patients/:patientId/visits', (req, res) => {
     !diagnostico &&
     procedimientos.length === 0 &&
     podograma.markers.length === 0 &&
-    !notas_evolucion
+    !notas_evolucion &&
+    !pedigrafia &&
+    !estudio_biomecanico
   ) {
     res.status(400).json({
       error:
-        'Registra al menos un motivo de consulta, diagnóstico, procedimiento, marca en el podograma o nota de evolución.',
+        'Registra al menos un motivo de consulta, diagnóstico, procedimiento, pedigrafía, estudio biomecánico, marca en el podograma o nota de evolución.',
     });
     return;
   }
@@ -327,11 +331,13 @@ router.post('/patients/:patientId/visits', (req, res) => {
         `INSERT INTO visits (
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
-          notas_evolucion, resena_paciente, recomendaciones, referencia_medica, created_by
+          notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
+          pedigrafia, estudio_biomecanico, created_by
         ) VALUES (
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
-          @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica, @created_by
+          @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
+          @pedigrafia, @estudio_biomecanico, @created_by
         )`
       )
       .run({
@@ -346,6 +352,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
         resena_paciente,
         recomendaciones,
         referencia_medica,
+        pedigrafia,
+        estudio_biomecanico,
         created_by: createdBy,
       });
 
@@ -430,6 +438,8 @@ router.put('/visits/:visitId', (req, res) => {
   const resena_paciente = toNullableText(body.resena_paciente);
   const recomendaciones = toNullableText(body.recomendaciones);
   const referencia_medica = toNullableText(body.referencia_medica);
+  const pedigrafia = toNullableText(body.pedigrafia);
+  const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
 
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
@@ -454,7 +464,9 @@ router.put('/visits/:visitId', (req, res) => {
       notas_evolucion = @notas_evolucion,
       resena_paciente = @resena_paciente,
       recomendaciones = @recomendaciones,
-      referencia_medica = @referencia_medica
+      referencia_medica = @referencia_medica,
+      pedigrafia = @pedigrafia,
+      estudio_biomecanico = @estudio_biomecanico
      WHERE id = @id`
   ).run({
     id: visitId,
@@ -467,6 +479,8 @@ router.put('/visits/:visitId', (req, res) => {
     resena_paciente,
     recomendaciones,
     referencia_medica,
+    pedigrafia,
+    estudio_biomecanico,
   });
 
   logActivity({

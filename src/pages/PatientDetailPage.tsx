@@ -1087,6 +1087,15 @@ export function PatientDetailPage({
                         {visit.diagnostico && (
                           <InfoField label="Diagnóstico podológico" value={visit.diagnostico} />
                         )}
+                        {visit.pedigrafia && (
+                          <InfoField label="Pedigrafía" value={visit.pedigrafia} />
+                        )}
+                        {visit.estudio_biomecanico && (
+                          <InfoField
+                            label="Estudio biomecánico"
+                            value={visit.estudio_biomecanico}
+                          />
+                        )}
                         {visit.notas_evolucion && (
                           <InfoField label="Notas de evolución" value={visit.notas_evolucion} />
                         )}

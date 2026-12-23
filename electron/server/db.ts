@@ -420,6 +420,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE tickets ADD COLUMN cancelado_by INTEGER REFERENCES users(id)');
   }
 
+  const visitCols = db.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
+  const visitColNames = new Set(visitCols.map((c) => c.name));
+  if (!visitColNames.has('pedigrafia')) {
+    db.exec('ALTER TABLE visits ADD COLUMN pedigrafia TEXT');
+  }
+  if (!visitColNames.has('estudio_biomecanico')) {
+    db.exec('ALTER TABLE visits ADD COLUMN estudio_biomecanico TEXT');
+  }
+
   // Ensure the titular podologa account displays Dinorah Salas Blancarte
   db.prepare(
     "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
@@ -477,6 +486,8 @@ function seedDefaultServices(db: Database.Database): void {
     { nombre: 'Tratamiento de verruga plantar', precio_base: 450 },
     { nombre: 'Curación y seguimiento', precio_base: 250 },
     { nombre: 'Ortonixia / Corrección ungueal', precio_base: 650 },
+    { nombre: 'Pedigrafía', precio_base: 350 },
+    { nombre: 'Estudio biomecánico', precio_base: 600 },
   ];
 
   const seedTx = db.transaction(() => {
@@ -502,6 +513,8 @@ function seedDefaultSettings(db: Database.Database): void {
     ['last_auto_backup_date', ''],
     ['professional_signature_data_url', ''],
     ['github_update_token', ''],
+    ['confirmafy_dashboard_url', 'https://app.confirmafy.com'],
+    ['confirmafy_ical_url', ''],
   ];
   const tx = db.transaction(() => {
     for (const [k, v] of defaults) {

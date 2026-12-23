@@ -232,16 +232,34 @@ export function ConsentModal({
             />
           </div>
 
-          <label className="flex min-h-[48px] cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+          {/* A. Mandatory Conditions & Treatment Authorization (NO checkbox) */}
+          <div className="space-y-1.5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-xs leading-relaxed text-slate-800">
+            <p className="font-extrabold uppercase tracking-wider text-emerald-900">
+              1. Conocimiento de condiciones clínicas y autorización del tratamiento (obligatorio al firmar)
+            </p>
+            <p>
+              Confirmo haber recibido explicación clara sobre mi valoración podológica, el
+              procedimiento autorizado, posibles riesgos y cuidados posteriores. Declaro no haber
+              omitido padecimientos crónicos, alergias ni medicamentos y autorizo la atención
+              clínica y las medidas necesarias para mi seguridad y mejoría.
+            </p>
+          </div>
+
+          {/* B. Separate Optional Photo Permission (WITH checkbox) */}
+          <label className="flex min-h-[48px] cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 transition hover:border-emerald-300">
             <input
               type="checkbox"
               checked={autorizaFotos}
               onChange={(e) => setAutorizaFotos(e.target.checked)}
-              className="h-5 w-5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+              className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
             />
-            <span className="text-sm font-semibold text-slate-800">
-              Autorizo la toma de fotografías clínicas (antes y después) para control evolutivo del
-              expediente.
+            <span className="text-xs leading-relaxed text-slate-700">
+              <strong className="block text-sm text-slate-900">
+                2. Permiso opcional de fotografías clínicas (Antes y Después)
+              </strong>
+              Autorizo la toma de fotografías clínicas únicamente de la zona tratada para control
+              evolutivo del expediente y fines informativos manteniendo estricta confidencialidad de
+              mi identidad. (Puedes dejarlo sin marcar si no deseas autorizar fotos).
             </span>
           </label>
 

@@ -144,6 +144,8 @@ export interface VisitRecord {
   resena_paciente: string | null;
   recomendaciones: string | null;
   referencia_medica: string | null;
+  pedigrafia?: string | null;
+  estudio_biomecanico?: string | null;
   created_by: number | null;
 }
 

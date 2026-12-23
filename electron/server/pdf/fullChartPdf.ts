@@ -40,7 +40,7 @@ const FINDING_LABELS: Record<string, string> = {
   hiperqueratosis: 'Callo / Hiperqueratosis',
   heloma: 'Heloma',
   xerosis: 'Xerosis',
-  creatoderma: 'Kreatoderma',
+  creatoderma: 'Kriatoderma',
   pie_de_atleta: 'Pie de Atleta',
   ampolla: 'Ampolla',
   ulcera: 'Ulcera / Herida',
@@ -320,6 +320,10 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
 
         const rows: [string, string][] = [];
         if (v.diagnostico?.trim()) rows.push(['Diagnostico', v.diagnostico.trim()]);
+        if (v.pedigrafia?.trim()) rows.push(['Pedigrafia', v.pedigrafia.trim()]);
+        if (v.estudio_biomecanico?.trim()) {
+          rows.push(['Estudio biomecanico', v.estudio_biomecanico.trim()]);
+        }
         if (procs.length > 0) rows.push(['Procedimientos', procs.join(', ')]);
         if (v.notas_evolucion?.trim()) rows.push(['Evolucion', v.notas_evolucion.trim()]);
         if (podo.markers.length > 0) {

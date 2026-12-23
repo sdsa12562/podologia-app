@@ -12,6 +12,7 @@ export const CONSENT_PROCEDURES_LIST = [
   'DESPICULACION O ESPICULOTOMIA',
   'DEBRIDACION',
   'ORTESIOLOGIA Y ANALISIS BIOMECANICO',
+  'PEDIGRAFIA',
   'ORTONIXIA',
   'OTRO (S)',
 ] as const;
@@ -394,63 +395,72 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
       { width: mainW, align: 'justify' }
     );
 
+    // Section A: Profound Mandatory Informed Consent & Conditions (always accepted upon signing — NO checkbox)
+    doc.moveDown(0.32);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.6)
+      .fillColor('#1e4e79')
+      .text(
+        sanitizePdfText('A. CONOCIMIENTO DE CONDICIONES Y AUTORIZACION DEL TRATAMIENTO (ACEPTADO AL FIRMAR)'),
+        mainX,
+        doc.y,
+        { width: mainW }
+      );
+
     const verbatimParagraphs = [
-      'Sé también que de no aceptar los procedimientos antes señalados se deteriorará mi calidad de vida en un futuro y por eso me expone a complicaciones.',
-      'Soy consciente de la posibilidad de complicaciones que se presenten en casos como este durante el procedimiento señalado, mismo que estoy aceptando, por lo cual estoy de acuerdo que se tomen las medidas necesarias para mi mejoría y/o solución.',
-      'Se me explicó mi pronóstico y por tal motivo acepto los procedimientos propuestos y el riesgo de los mismos.',
+      'Comprendo el diagnostico, alcance y pronostico de los procedimientos propuestos, asi como que no realizarlos puede deteriorar mi calidad de vida y exponerme a complicaciones. Soy consciente de los riesgos y posibles complicaciones inherentes, por lo cual otorgo mi consentimiento libre e informado y autorizo a la podologa tratante a ejecutar el tratamiento y tomar las medidas clinicas necesarias para mi mejoria y/o solucion.',
+      'Me comprometo a cumplir las indicaciones de higiene, curacion, calzado y seguimiento en casa, entendiendo mi derecho a resolver dudas o revocar mi consentimiento antes de iniciar cualquier procedimiento.',
     ];
 
+    doc.fillColor('#1e293b').font('Helvetica').fontSize(7.5);
     for (const para of verbatimParagraphs) {
-      doc.moveDown(0.28);
+      doc.moveDown(0.2);
       doc.text(sanitizePdfText(para), mainX, doc.y, { width: mainW, align: 'justify' });
     }
 
-    // Photo & Video Authorizations (mandatory accepted clauses — no checkmarks, accepted by signature)
-    doc.moveDown(0.35);
-    doc
-      .font('Helvetica')
-      .fillColor('#1e293b')
-      .text(
-        sanitizePdfText(
-          'Autorizo recabar evidencias fotográficas o en video y cedo los derechos para uso exclusivo de evidencia del progreso de mi tratamiento, uso para investigación científica, con fines de docencia o formación.'
-        ),
-        mainX,
-        doc.y,
-        { width: mainW, align: 'justify' }
-      );
+    // Health Truthfulness Declarations (part of mandatory conditions)
+    doc.moveDown(0.22);
+    doc.font('Helvetica-Bold').fontSize(7.4).fillColor('#0f172a').text(
+      sanitizePdfText(
+        'Declaro bajo protesta de decir verdad no haber omitido padecimientos cronicos o enfermedades (como diabetes, hipertension, leucemia o trastornos de coagulacion), alergias, cirugias ni consumo de estimulantes o medicamentos que pongan en riesgo el procedimiento, y manifiesto estar apto(a) para el mismo.'
+      ),
+      mainX,
+      doc.y,
+      { width: mainW, align: 'justify' }
+    );
 
-    doc.moveDown(0.25);
-    doc
-      .font('Helvetica')
-      .fillColor('#1e293b')
-      .text(
-        sanitizePdfText(
-          'Autorizo el uso de evidencias fotográficas o en video para fines de promoción de los servicios prestados en publicidad impresa y/o digital, siempre y cuando sea de manera objetiva, discreta y manteniendo la confidencialidad de mi identidad.'
-        ),
-        mainX,
-        doc.y,
-        { width: mainW, align: 'justify' }
-      );
-
-    // Health Truthfulness Declarations (verbatim)
+    // Section B: SEPARATE Optional Photo / Video Authorization (with explicit checkbox decision)
     doc.moveDown(0.3);
-    doc.font('Helvetica-Bold').fontSize(7.8).fillColor('#0f172a').text(
-      sanitizePdfText(
-        'Declaro no haber omitido ningún padecimiento crónico o alguna enfermedad, consumo de estimulante o medicamento que ponga en riesgo el resultado del procedimiento.'
-      ),
-      mainX,
-      doc.y,
-      { width: mainW, align: 'justify' }
+    const photoBoxY = doc.y;
+    const photoDecisionText = input.autorizaFotos
+      ? '[ X ] SI AUTORIZO   |   [   ] NO AUTORIZO'
+      : '[   ] SI AUTORIZO   |   [ X ] NO AUTORIZO';
+    const photoBodyText = sanitizePdfText(
+      'Autorizo recabar evidencias fotograficas o en video clinico (Antes y Despues) unicamente de la zona tratada para documentar el progreso en mi expediente clinico y, de manera discreta sin revelar mi identidad, con fines educativos o informativos.'
     );
-    doc.moveDown(0.2);
-    doc.font('Helvetica').fontSize(7.4).fillColor('#334155').text(
-      sanitizePdfText(
-        'Declaro no padecer ninguna enfermedad crónica no informada, ni haber consumido algún estimulante o medicamento antes del procedimiento y que mis niveles en general están aptos para el mismo.'
-      ),
-      mainX,
-      doc.y,
-      { width: mainW, align: 'justify' }
-    );
+    doc.font('Helvetica').fontSize(7.3);
+    const photoBodyH = doc.heightOfString(photoBodyText, { width: mainW - 12 });
+    const photoBoxH = photoBodyH + 26;
+    doc
+      .roundedRect(mainX, photoBoxY, mainW, photoBoxH, 4)
+      .fillAndStroke(input.autorizaFotos ? '#f0fdf4' : '#f8fafc', input.autorizaFotos ? '#86efac' : '#cbd5e1');
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.4)
+      .fillColor(input.autorizaFotos ? '#065f46' : '#475569')
+      .text(
+        sanitizePdfText(`B. PERMISO OPCIONAL DE FOTOGRAFIAS CLINICAS:   ${photoDecisionText}`),
+        mainX + 6,
+        photoBoxY + 5,
+        { width: mainW - 12 }
+      );
+    doc
+      .font('Helvetica')
+      .fontSize(7.3)
+      .fillColor('#334155')
+      .text(photoBodyText, mainX + 6, photoBoxY + 17, { width: mainW - 12, align: 'justify' });
+    doc.y = photoBoxY + photoBoxH + 2;
 
     if (input.notasAdicionales?.trim()) {
       doc.moveDown(0.25);
