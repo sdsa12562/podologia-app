@@ -43,7 +43,7 @@ export interface VisitSummaryPdfInput {
   podograma: PodogramaData;
   profesionalNombre: string;
   draftedByName?: string | null;
-  estadoClinico?: 'firmada' | 'borrador';
+  estadoClinico?: 'firmada' | 'borrador' | 'historica';
 }
 
 /**
@@ -85,7 +85,11 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       leftX,
       pageWidth,
       subtitle:
-        input.estadoClinico === 'borrador' ? `${docTitle} (Borrador)` : docTitle,
+        input.estadoClinico === 'borrador'
+          ? `${docTitle} (Borrador)`
+          : input.estadoClinico === 'historica'
+            ? `${docTitle} (Histórica)`
+            : docTitle,
       rightTop: dateTimeLabel,
       rightBottom: `Exp. #${input.patient.id}`,
     });

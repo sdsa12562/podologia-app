@@ -855,7 +855,7 @@ async function runPhases456Verification(): Promise<void> {
     const oldDate = getLocalDateOffsetIso(-120);
     const oldVisitRes = await fetch(`${baseUrl}/api/patients/${capPat.id}/visits`, {
       method: 'POST',
-      headers: asisHeaders,
+      headers: podHeaders,
       body: JSON.stringify({
         fecha: oldDate,
         motivo_consulta: 'Consulta anterior',
@@ -888,7 +888,7 @@ async function runPhases456Verification(): Promise<void> {
     for (const vDate of visitDates) {
       const vRes = await fetch(`${baseUrl}/api/patients/${capPat.id}/visits`, {
         method: 'POST',
-        headers: asisHeaders,
+        headers: podHeaders,
         body: JSON.stringify({
           fecha: vDate,
           motivo_consulta: 'Seguimiento podológico',
@@ -964,11 +964,12 @@ async function runPhases456Verification(): Promise<void> {
       'Visit list must include saved comparisons'
     );
 
+    // NOM-004: comparison on a signed visit is protected from deletion (409)
     const delCompRes = await fetch(`${baseUrl}/api/visits/comparisons/${comparison.id}`, {
       method: 'DELETE',
       headers: podHeaders,
     });
-    assert.strictEqual(delCompRes.status, 200);
+    assert.strictEqual(delCompRes.status, 409);
     console.log('[verify-p456] PASS: Name auto-capitalization, Active/Inactive status, Auto Golden VIP & saved comparisons verified.');
 
     // =========================================================================

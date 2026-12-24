@@ -158,7 +158,18 @@ export interface DiabeticFootAssessment {
   integridad_piel?: 'integra' | 'hiperqueratosis_fisuras' | 'lesion_ulcera' | '';
   calzado_adecuado?: 'adecuado' | 'inadecuado' | 'requiere_plantilla' | '';
   riesgo_nivel?: 'bajo' | 'moderado' | 'alto' | '';
+  disposicion_clinica?: string;
   notas?: string;
+}
+
+export interface VisitAmendmentRecord {
+  id: number;
+  visit_id: number;
+  amended_by: number | null;
+  amended_by_name?: string | null;
+  amended_at: string;
+  motivo: string;
+  previous_snapshot_json: string;
 }
 
 export interface VisitRecord {
@@ -185,9 +196,11 @@ export interface VisitRecord {
   lesion_profundidad_cm?: number | null;
   created_by: number | null;
   created_at?: string | null;
-  estado_clinico?: 'firmada' | 'borrador';
+  estado_clinico?: 'firmada' | 'borrador' | 'historica';
   signed_by?: number | null;
   signed_at?: string | null;
+  amended_at?: string | null;
+  amended_by?: number | null;
   anulada?: number;
   anulada_motivo?: string | null;
   anulada_at?: string | null;
@@ -198,7 +211,9 @@ export interface VisitWithDetails extends VisitRecord {
   created_by_name: string | null;
   created_by_role?: UserRole | null;
   signed_by_name?: string | null;
+  amended_by_name?: string | null;
   anulada_by_name?: string | null;
+  amendments?: VisitAmendmentRecord[];
   procedimientos: string[];
   podograma: PodogramaData;
   pie_diabetico?: DiabeticFootAssessment | null;

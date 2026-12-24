@@ -702,6 +702,7 @@ async function runAuditV153Verification(): Promise<void> {
       body: JSON.stringify({
         fecha: isoDaysAgo(0),
         motivo_consulta: 'Control pie diabético con úlcera',
+        referencia_medica: 'Derivado urgente a angiología por sospecha isquémica',
         pie_diabetico: {
           pulsos_pedio_tibial: 'ausentes',
           sensibilidad_monofilamento: 'ausente',

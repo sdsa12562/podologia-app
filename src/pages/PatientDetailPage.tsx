@@ -505,6 +505,10 @@ export function PatientDetailPage({
     try {
       const signed = await apiClient.signVisit(visit.id);
       setVisits((prev) => prev.map((v) => (v.id === signed.id ? signed : v)));
+      if (patient) {
+        const refreshedPatient = await apiClient.getPatient(patient.id);
+        setPatient(refreshedPatient);
+      }
       toast.success('Consulta firmada y validada por la podóloga titular.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo firmar la consulta.');
@@ -1371,6 +1375,8 @@ export function PatientDetailPage({
                 const expanded = expandedVisitIds.has(visit.id);
                 const isVoided = visit.anulada === 1;
                 const isDraft = visit.estado_clinico === 'borrador';
+                const isHistorical = visit.estado_clinico === 'historica';
+                const amendmentsCount = visit.amendments?.length ?? 0;
                 const hasPodograma =
                   visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
                 const linkedTicket =
@@ -1437,6 +1443,19 @@ export function PatientDetailPage({
                             {!isVoided && isDraft && (
                               <span className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-extrabold text-amber-950">
                                 Pendiente firma de Podóloga
+                              </span>
+                            )}
+                            {!isVoided && isHistorical && (
+                              <span className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600">
+                                Registro histórico
+                              </span>
+                            )}
+                            {amendmentsCount > 0 && (
+                              <span
+                                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-extrabold text-indigo-900"
+                                title={`Última enmienda: ${visit.amended_at || ''}`}
+                              >
+                                Enmendada ({amendmentsCount})
                               </span>
                             )}
                             {visit.created_by_name && (
@@ -1752,6 +1771,7 @@ export function PatientDetailPage({
                           visit.pie_diabetico.integridad_piel ||
                           visit.pie_diabetico.calzado_adecuado ||
                           visit.pie_diabetico.riesgo_nivel ||
+                          visit.pie_diabetico.disposicion_clinica ||
                           visit.pie_diabetico.notas) && (
                           <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4">
                             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1857,7 +1877,7 @@ export function PatientDetailPage({
                         visitId={visit.id}
                         photos={visit.photos}
                         comparisons={visit.comparisons ?? []}
-                        canDelete={currentUser.role === 'podologa'}
+                        canDelete={currentUser.role === 'podologa' && isDraft && !isVoided}
                         onPhotosChanged={(nextPhotos) =>
                           handleVisitPhotosChanged(visit.id, nextPhotos)
                         }
@@ -1865,6 +1885,37 @@ export function PatientDetailPage({
                           handleVisitComparisonsChanged(visit.id, nextComparisons)
                         }
                       />
+
+                      {visit.pie_diabetico?.disposicion_clinica && (
+                        <div className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-950">
+                          <p className="font-extrabold uppercase tracking-wider text-red-800">
+                            Disposición clínica urgente (Pie Diabético)
+                          </p>
+                          <p className="mt-0.5 font-semibold">
+                            {visit.pie_diabetico.disposicion_clinica}
+                          </p>
+                        </div>
+                      )}
+
+                      {amendmentsCount > 0 && visit.amendments && (
+                        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4">
+                          <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-900">
+                            Historial de enmiendas NOM-004 ({amendmentsCount})
+                          </p>
+                          <ul className="mt-2 space-y-1.5 text-xs text-indigo-950">
+                            {visit.amendments.map((am) => (
+                              <li
+                                key={am.id}
+                                className="rounded-xl border border-indigo-200/70 bg-white px-3 py-2"
+                              >
+                                <span className="font-bold">{am.amended_at}</span>
+                                {am.amended_by_name ? ` · ${am.amended_by_name}` : ''}:{' '}
+                                <span>{am.motivo}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
                     )}
                     </div>

@@ -21,6 +21,7 @@ import type {
   PodogramaMarker,
   PodogramaView,
   TicketItemRecord,
+  VisitAmendmentRecord,
   VisitPhotoRecord,
   VisitRecord,
   VisitWithDetails,
@@ -228,9 +229,11 @@ function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | nu
   const riesgo = ['bajo', 'moderado', 'alto'].includes(String(raw.riesgo_nivel || ''))
     ? (String(raw.riesgo_nivel) as DiabeticFootAssessment['riesgo_nivel'])
     : '';
+  const disposicion =
+    typeof raw.disposicion_clinica === 'string' ? raw.disposicion_clinica.trim() : '';
   const notas = typeof raw.notas === 'string' ? raw.notas.trim() : '';
 
-  if (!pulsos && !sens && !piel && !calzado && !riesgo && !notas) {
+  if (!pulsos && !sens && !piel && !calzado && !riesgo && !disposicion && !notas) {
     return null;
   }
   return enforceDiabeticFootRiskFloor({
@@ -239,8 +242,23 @@ function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | nu
     integridad_piel: piel,
     calzado_adecuado: calzado,
     riesgo_nivel: riesgo,
+    disposicion_clinica: disposicion || undefined,
     notas: notas || undefined,
   });
+}
+
+function isIschemicUlcerMissingDisposition(
+  pie: DiabeticFootAssessment | null | undefined,
+  referenciaMedica: string | null | undefined
+): boolean {
+  if (!pie) return false;
+  const hasIschemicUlcer =
+    pie.integridad_piel === 'lesion_ulcera' &&
+    (pie.pulsos_pedio_tibial === 'ausentes' || pie.pulsos_pedio_tibial === 'disminuidos');
+  if (!hasIschemicUlcer) return false;
+  const hasRef = Boolean(referenciaMedica && referenciaMedica.trim().length >= 3);
+  const hasDisp = Boolean(pie.disposicion_clinica && pie.disposicion_clinica.trim().length >= 3);
+  return !hasRef && !hasDisp;
 }
 
 function parseStoredDiabeticAssessment(jsonStr: string | null | undefined): DiabeticFootAssessment | null {
@@ -291,10 +309,12 @@ const VISIT_SELECT_SQL = `
          u.nombre_completo AS created_by_name,
          u.role AS created_by_role,
          su.nombre_completo AS signed_by_name,
+         amu.nombre_completo AS amended_by_name,
          au.nombre_completo AS anulada_by_name
   FROM visits v
   LEFT JOIN users u ON u.id = v.created_by
   LEFT JOIN users su ON su.id = v.signed_by
+  LEFT JOIN users amu ON amu.id = v.amended_by
   LEFT JOIN users au ON au.id = v.anulada_by
 `;
 
@@ -302,8 +322,15 @@ type JoinedVisitRow = VisitRecord & {
   created_by_name?: string | null;
   created_by_role?: 'podologa' | 'asistente' | null;
   signed_by_name?: string | null;
+  amended_by_name?: string | null;
   anulada_by_name?: string | null;
 };
+
+function normalizeVisitClinicalState(raw: string | null | undefined): 'firmada' | 'borrador' | 'historica' {
+  if (raw === 'borrador') return 'borrador';
+  if (raw === 'historica') return 'historica';
+  return 'firmada';
+}
 
 function hydrateVisit(visitRow: JoinedVisitRow): VisitWithDetails {
   const db = getDb();
@@ -322,13 +349,25 @@ function hydrateVisit(visitRow: JoinedVisitRow): VisitWithDetails {
     .prepare('SELECT * FROM photo_comparisons WHERE visit_id = ? AND patient_id = ? ORDER BY id DESC')
     .all(visitRow.id, visitRow.patient_id) as PhotoComparisonRecord[];
 
+  const amendments = db
+    .prepare(
+      `SELECT va.*, u.nombre_completo AS amended_by_name
+       FROM visit_amendments va
+       LEFT JOIN users u ON u.id = va.amended_by
+       WHERE va.visit_id = ?
+       ORDER BY va.id DESC`
+    )
+    .all(visitRow.id) as VisitAmendmentRecord[];
+
   return {
     ...visitRow,
     created_by_name: visitRow.created_by_name ?? null,
     created_by_role: visitRow.created_by_role ?? null,
     signed_by_name: visitRow.signed_by_name ?? null,
+    amended_by_name: visitRow.amended_by_name ?? null,
     anulada_by_name: visitRow.anulada_by_name ?? null,
-    estado_clinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
+    amendments,
+    estado_clinico: normalizeVisitClinicalState(visitRow.estado_clinico),
     anulada: visitRow.anulada ? 1 : 0,
     procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
     podograma: parseStoredPodograma(visitRow.podograma_json),
@@ -471,6 +510,17 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const createdBy = req.user?.id ?? null;
   const createdAt = getLocalTimestamp();
   const isPodologa = req.user?.role === 'podologa';
+
+  // Urgent clinical safety check: when signing immediately as podóloga with suspected ischemic ulcer,
+  // require either referencia_medica OR explicit pie_diabetico.disposicion_clinica.
+  if (isPodologa && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica)) {
+    res.status(400).json({
+      error:
+        'Alerta clínica urgente (posible isquemia + úlcera): antes de firmar la consulta debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
+    });
+    return;
+  }
+
   const estadoClinico: 'firmada' | 'borrador' = isPodologa ? 'firmada' : 'borrador';
   const signedBy = isPodologa ? createdBy : null;
   const signedAt = isPodologa ? createdAt : null;
@@ -524,26 +574,33 @@ router.post('/patients/:patientId/visits', (req, res) => {
         signed_at: signedAt,
       });
 
-    db.prepare(
-      'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
-    ).run(patientId);
+    // Only signed/completed consultations trigger consultas_completadas++, Auto-VIP, and appointment 'asistio'.
+    // Unsigned assistant drafts ('borrador') wait until podologa signs them via POST /visits/:visitId/sign.
+    if (estadoClinico === 'firmada') {
+      db.prepare(
+        'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
+      ).run(patientId);
 
-    // Auto-VIP rule: active within 1 year and >= 3 active consultations in the current calendar year
-    const currentYear = new Date().getFullYear();
-    const yearCountRow = db
-      .prepare(
-        'SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0 AND fecha >= ? AND fecha <= ?'
-      )
-      .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
-    if (yearCountRow.cnt >= 3) {
-      db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(patientId);
-    }
+      // Auto-VIP rule: active within 1 year and >= 3 completed consultations in the current calendar year
+      const currentYear = new Date().getFullYear();
+      const yearCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM visits
+           WHERE patient_id = ?
+             AND COALESCE(anulada, 0) = 0
+             AND COALESCE(estado_clinico, 'historica') != 'borrador'
+             AND fecha >= ? AND fecha <= ?`
+        )
+        .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
+      if (yearCountRow.cnt >= 3) {
+        db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(patientId);
+      }
 
-    if (appointment_id !== null) {
-      db.prepare("UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?").run(
-        patientId,
-        appointment_id
-      );
+      if (appointment_id !== null) {
+        db.prepare(
+          "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?"
+        ).run(patientId, appointment_id);
+      }
     }
 
     return Number(info.lastInsertRowid);
@@ -591,8 +648,8 @@ router.put('/visits/:visitId', (req, res) => {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, patient_id, fecha, anulada FROM visits WHERE id = ?')
-    .get(visitId) as { id: number; patient_id: number; fecha: string; anulada: number } | undefined;
+    .prepare('SELECT * FROM visits WHERE id = ?')
+    .get(visitId) as VisitRecord | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
     return;
@@ -603,6 +660,19 @@ router.put('/visits/:visitId', (req, res) => {
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  const existingState = normalizeVisitClinicalState(existing.estado_clinico);
+  const requiresAmendment = existingState !== 'borrador';
+  const enmiendaMotivo =
+    typeof body.enmienda_motivo === 'string' ? body.enmienda_motivo.trim() : '';
+
+  if (requiresAmendment && enmiendaMotivo.length < 3) {
+    res.status(400).json({
+      error:
+        'Por cumplimiento NOM-004, modificar una consulta firmada o histórica requiere indicar el motivo de enmienda (mínimo 3 caracteres).',
+    });
+    return;
+  }
+
   const fecha =
     typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
       ? body.fecha.trim()
@@ -620,6 +690,15 @@ router.put('/visits/:visitId', (req, res) => {
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
   const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
   const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
+
+  if (requiresAmendment && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica)) {
+    res.status(400).json({
+      error:
+        'Alerta clínica urgente (posible isquemia + úlcera): debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
+    });
+    return;
+  }
+
   const parseOptPosNum = (v: unknown, max: number): number | null => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
@@ -648,56 +727,77 @@ router.put('/visits/:visitId', (req, res) => {
     }
   }
 
-  db.prepare(
-    `UPDATE visits SET
-      fecha = @fecha,
-      motivo_consulta = @motivo_consulta,
-      diagnostico = @diagnostico,
-      procedimientos_json = @procedimientos_json,
-      podograma_json = @podograma_json,
-      notas_evolucion = @notas_evolucion,
-      resena_paciente = @resena_paciente,
-      recomendaciones = @recomendaciones,
-      referencia_medica = @referencia_medica,
-      pedigrafia = @pedigrafia,
-      estudio_biomecanico = @estudio_biomecanico,
-      pie_diabetico_json = @pie_diabetico_json,
-      glucosa_capilar = @glucosa_capilar,
-      presion_arterial = @presion_arterial,
-      dolor_eva = @dolor_eva,
-      lesion_largo_cm = @lesion_largo_cm,
-      lesion_ancho_cm = @lesion_ancho_cm,
-      lesion_profundidad_cm = @lesion_profundidad_cm
-     WHERE id = @id`
-  ).run({
-    id: visitId,
-    fecha,
-    motivo_consulta,
-    diagnostico,
-    procedimientos_json: JSON.stringify(procedimientos),
-    podograma_json: JSON.stringify(podograma),
-    notas_evolucion,
-    resena_paciente,
-    recomendaciones,
-    referencia_medica,
-    pedigrafia,
-    estudio_biomecanico,
-    pie_diabetico_json,
-    glucosa_capilar,
-    presion_arterial,
-    dolor_eva,
-    lesion_largo_cm,
-    lesion_ancho_cm,
-    lesion_profundidad_cm,
+  const amendedAt = requiresAmendment ? getLocalTimestamp() : existing.amended_at ?? null;
+  const amendedBy = requiresAmendment ? req.user.id : existing.amended_by ?? null;
+
+  const updateTx = db.transaction(() => {
+    if (requiresAmendment) {
+      db.prepare(
+        `INSERT INTO visit_amendments (visit_id, amended_by, amended_at, motivo, previous_snapshot_json)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(visitId, req.user?.id ?? null, amendedAt, enmiendaMotivo, JSON.stringify(existing));
+    }
+
+    db.prepare(
+      `UPDATE visits SET
+        fecha = @fecha,
+        motivo_consulta = @motivo_consulta,
+        diagnostico = @diagnostico,
+        procedimientos_json = @procedimientos_json,
+        podograma_json = @podograma_json,
+        notas_evolucion = @notas_evolucion,
+        resena_paciente = @resena_paciente,
+        recomendaciones = @recomendaciones,
+        referencia_medica = @referencia_medica,
+        pedigrafia = @pedigrafia,
+        estudio_biomecanico = @estudio_biomecanico,
+        pie_diabetico_json = @pie_diabetico_json,
+        glucosa_capilar = @glucosa_capilar,
+        presion_arterial = @presion_arterial,
+        dolor_eva = @dolor_eva,
+        lesion_largo_cm = @lesion_largo_cm,
+        lesion_ancho_cm = @lesion_ancho_cm,
+        lesion_profundidad_cm = @lesion_profundidad_cm,
+        amended_at = @amended_at,
+        amended_by = @amended_by
+       WHERE id = @id`
+    ).run({
+      id: visitId,
+      fecha,
+      motivo_consulta,
+      diagnostico,
+      procedimientos_json: JSON.stringify(procedimientos),
+      podograma_json: JSON.stringify(podograma),
+      notas_evolucion,
+      resena_paciente,
+      recomendaciones,
+      referencia_medica,
+      pedigrafia,
+      estudio_biomecanico,
+      pie_diabetico_json,
+      glucosa_capilar,
+      presion_arterial,
+      dolor_eva,
+      lesion_largo_cm,
+      lesion_ancho_cm,
+      lesion_profundidad_cm,
+      amended_at: amendedAt,
+      amended_by: amendedBy,
+    });
   });
+
+  updateTx();
 
   logActivity({
     user: req.user,
     module: 'visits',
-    action: 'update',
+    action: requiresAmendment ? 'amend' : 'update',
     entityType: 'visit',
     entityId: visitId,
-    summary: `Editó consulta clínica #${visitId} (${fecha})`,
+    summary: requiresAmendment
+      ? `Enmendó consulta firmada #${visitId} (${fecha}) — Motivo: ${enmiendaMotivo}`
+      : `Editó borrador de consulta #${visitId} (${fecha})`,
+    details: requiresAmendment ? { motivo: enmiendaMotivo } : undefined,
   });
 
   res.json({ visit: getVisitById(visitId) });
@@ -706,6 +806,8 @@ router.put('/visits/:visitId', (req, res) => {
 /**
  * POST /api/visits/:visitId/sign
  * Podóloga-only: validates & signs a draft ('borrador') consultation created by asistente.
+ * Applies completed-visit side effects (consultas_completadas, Auto-VIP, appointment 'asistio')
+ * and enforces urgent ischemic-ulcer clinical disposition before signing.
  */
 router.post('/visits/:visitId/sign', (req, res) => {
   if (req.user?.role !== 'podologa') {
@@ -723,9 +825,20 @@ router.post('/visits/:visitId/sign', (req, res) => {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, patient_id, fecha, estado_clinico, anulada FROM visits WHERE id = ?')
+    .prepare(
+      'SELECT id, patient_id, appointment_id, fecha, estado_clinico, anulada, pie_diabetico_json, referencia_medica FROM visits WHERE id = ?'
+    )
     .get(visitId) as
-    | { id: number; patient_id: number; fecha: string; estado_clinico: string; anulada: number }
+    | {
+        id: number;
+        patient_id: number;
+        appointment_id: number | null;
+        fecha: string;
+        estado_clinico: string;
+        anulada: number;
+        pie_diabetico_json: string | null;
+        referencia_medica: string | null;
+      }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
@@ -736,12 +849,93 @@ router.post('/visits/:visitId/sign', (req, res) => {
     return;
   }
 
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  let pieObj = parseStoredDiabeticAssessment(existing.pie_diabetico_json);
+  let nextRef = existing.referencia_medica;
+  let updatedClinicalFields = false;
+
+  if (typeof body.referencia_medica === 'string' && body.referencia_medica.trim()) {
+    nextRef = body.referencia_medica.trim();
+    updatedClinicalFields = true;
+  }
+  if (typeof body.disposicion_clinica === 'string' && body.disposicion_clinica.trim() && pieObj) {
+    pieObj = { ...pieObj, disposicion_clinica: body.disposicion_clinica.trim() };
+    updatedClinicalFields = true;
+  }
+
+  if (isIschemicUlcerMissingDisposition(pieObj, nextRef)) {
+    res.status(400).json({
+      error:
+        'Alerta clínica urgente (posible isquemia + úlcera): antes de firmar esta consulta debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
+    });
+    return;
+  }
+
+  const wasDraft = existing.estado_clinico === 'borrador';
   const signedAt = getLocalTimestamp();
-  db.prepare(
-    `UPDATE visits
-     SET estado_clinico = 'firmada', signed_by = ?, signed_at = ?
-     WHERE id = ?`
-  ).run(req.user.id, signedAt, visitId);
+
+  const signTx = db.transaction(() => {
+    if (updatedClinicalFields) {
+      db.prepare(
+        `UPDATE visits
+         SET estado_clinico = 'firmada',
+             signed_by = ?,
+             signed_at = ?,
+             referencia_medica = ?,
+             pie_diabetico_json = ?
+         WHERE id = ?`
+      ).run(
+        req.user?.id ?? null,
+        signedAt,
+        nextRef,
+        pieObj ? JSON.stringify(pieObj) : existing.pie_diabetico_json,
+        visitId
+      );
+    } else {
+      db.prepare(
+        `UPDATE visits
+         SET estado_clinico = 'firmada', signed_by = ?, signed_at = ?
+         WHERE id = ?`
+      ).run(req.user?.id ?? null, signedAt, visitId);
+    }
+
+    if (wasDraft) {
+      const activeCnt = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM visits
+           WHERE patient_id = ?
+             AND COALESCE(anulada, 0) = 0
+             AND COALESCE(estado_clinico, 'historica') != 'borrador'`
+        )
+        .get(existing.patient_id) as { cnt: number };
+      db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
+        activeCnt.cnt,
+        existing.patient_id
+      );
+
+      const currentYear = new Date().getFullYear();
+      const yearCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM visits
+           WHERE patient_id = ?
+             AND COALESCE(anulada, 0) = 0
+             AND COALESCE(estado_clinico, 'historica') != 'borrador'
+             AND fecha >= ? AND fecha <= ?`
+        )
+        .get(existing.patient_id, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
+      if (yearCountRow.cnt >= 3) {
+        db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(existing.patient_id);
+      }
+
+      if (existing.appointment_id !== null) {
+        db.prepare(
+          "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?"
+        ).run(existing.patient_id, existing.appointment_id);
+      }
+    }
+  });
+
+  signTx();
 
   logActivity({
     user: req.user,
@@ -806,7 +1000,12 @@ router.post('/visits/:visitId/void', (req, res) => {
     ).run(motivo, anuladaAt, req.user?.id ?? null, visitId);
 
     const activeCnt = db
-      .prepare('SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0')
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM visits
+         WHERE patient_id = ?
+           AND COALESCE(anulada, 0) = 0
+           AND COALESCE(estado_clinico, 'historica') != 'borrador'`
+      )
       .get(existing.patient_id) as { cnt: number };
     db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
       activeCnt.cnt,
@@ -864,10 +1063,10 @@ router.delete('/visits/:visitId', (req, res) => {
     return;
   }
 
-  if (existing.estado_clinico === 'firmada') {
+  if (existing.estado_clinico !== 'borrador') {
     res.status(409).json({
       error:
-        'Por cumplimiento NOM-004, las consultas firmadas no se pueden eliminar permanentemente. Usa "Anular consulta (con motivo)" para conservar el historial médico-legal.',
+        'Por cumplimiento NOM-004, las consultas firmadas o históricas no se pueden eliminar permanentemente. Usa "Anular consulta (con motivo)" para conservar el historial médico-legal.',
     });
     return;
   }
@@ -1082,6 +1281,17 @@ router.delete('/visits/photos/:photoId', (req, res) => {
     return;
   }
 
+  const parentVisit = db
+    .prepare('SELECT estado_clinico, anulada FROM visits WHERE id = ?')
+    .get(photo.visit_id) as { estado_clinico: string; anulada: number } | undefined;
+  if (parentVisit && (parentVisit.estado_clinico !== 'borrador' || parentVisit.anulada === 1)) {
+    res.status(409).json({
+      error:
+        'Por cumplimiento NOM-004, no se pueden eliminar fotografías de una consulta firmada, histórica o anulada.',
+    });
+    return;
+  }
+
   db.prepare('DELETE FROM visit_photos WHERE id = ?').run(photoId);
   safeUnlinkUpload(photo.file_path);
   res.json({ ok: true });
@@ -1126,14 +1336,43 @@ router.post('/visits/:visitId/comparisons', (req, res) => {
   const titulo =
     toNullableText(body.titulo) ?? `Comparativa Antes y Después (${getLocalTodayIso()})`;
   const nota = toNullableText(body.nota);
-  const beforePhotoId =
-    body.before_photo_id && Number.isInteger(Number(body.before_photo_id))
-      ? Number(body.before_photo_id)
-      : null;
-  const afterPhotoId =
-    body.after_photo_id && Number.isInteger(Number(body.after_photo_id))
-      ? Number(body.after_photo_id)
-      : null;
+  let beforePhotoId: number | null = null;
+  if (body.before_photo_id !== undefined && body.before_photo_id !== null && body.before_photo_id !== '') {
+    const parsedBefore = Number(body.before_photo_id);
+    if (!Number.isInteger(parsedBefore) || parsedBefore <= 0) {
+      res.status(400).json({ error: 'Identificador de foto "Antes" inválido.' });
+      return;
+    }
+    const ownedBefore = db
+      .prepare('SELECT id FROM visit_photos WHERE id = ? AND patient_id = ?')
+      .get(parsedBefore, visit.patient_id);
+    if (!ownedBefore) {
+      res.status(400).json({
+        error: 'La fotografía "Antes" seleccionada no pertenece a este paciente o no existe.',
+      });
+      return;
+    }
+    beforePhotoId = parsedBefore;
+  }
+
+  let afterPhotoId: number | null = null;
+  if (body.after_photo_id !== undefined && body.after_photo_id !== null && body.after_photo_id !== '') {
+    const parsedAfter = Number(body.after_photo_id);
+    if (!Number.isInteger(parsedAfter) || parsedAfter <= 0) {
+      res.status(400).json({ error: 'Identificador de foto "Después" inválido.' });
+      return;
+    }
+    const ownedAfter = db
+      .prepare('SELECT id FROM visit_photos WHERE id = ? AND patient_id = ?')
+      .get(parsedAfter, visit.patient_id);
+    if (!ownedAfter) {
+      res.status(400).json({
+        error: 'La fotografía "Después" seleccionada no pertenece a este paciente o no existe.',
+      });
+      return;
+    }
+    afterPhotoId = parsedAfter;
+  }
 
   const filename = `comparativa-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
   const relativePath = path.posix.join(
@@ -1229,6 +1468,16 @@ router.delete('/visits/comparisons/:id', (req, res) => {
     res.status(404).json({ error: 'Comparativa no encontrada.' });
     return;
   }
+  const parentVisit = db
+    .prepare('SELECT estado_clinico, anulada FROM visits WHERE id = ?')
+    .get(comp.visit_id) as { estado_clinico: string; anulada: number } | undefined;
+  if (parentVisit && (parentVisit.estado_clinico !== 'borrador' || parentVisit.anulada === 1)) {
+    res.status(409).json({
+      error:
+        'Por cumplimiento NOM-004, no se pueden eliminar comparativas de una consulta firmada, histórica o anulada.',
+    });
+    return;
+  }
   db.prepare('DELETE FROM photo_comparisons WHERE id = ?').run(id);
   safeUnlinkUpload(comp.file_path);
   res.json({ ok: true });
@@ -1283,7 +1532,7 @@ router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
       podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
       profesionalNombre: signingPodologa,
       draftedByName: draftedBy,
-      estadoClinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
+      estadoClinico: normalizeVisitClinicalState(visitRow.estado_clinico),
     });
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -1407,7 +1656,7 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
       linkedTicket,
       profesionalNombre: signingPodologa,
       draftedByName: draftedBy,
-      estadoClinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
+      estadoClinico: normalizeVisitClinicalState(visitRow.estado_clinico),
     });
 
     res.setHeader('Content-Type', 'application/pdf');

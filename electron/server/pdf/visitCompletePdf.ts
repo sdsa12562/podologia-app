@@ -103,7 +103,7 @@ export interface VisitCompletePdfInput {
   linkedTicket: VisitCompletePdfTicketInfo | null;
   profesionalNombre: string;
   draftedByName?: string | null;
-  estadoClinico?: 'firmada' | 'borrador';
+  estadoClinico?: 'firmada' | 'borrador' | 'historica';
 }
 
 function formatMxn(amount: number): string {
@@ -168,7 +168,9 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       subtitle:
         input.estadoClinico === 'borrador'
           ? 'Resumen Clínico de Consulta (BORRADOR — Pendiente firma)'
-          : 'Resumen Clínico Completo de Consulta',
+          : input.estadoClinico === 'historica'
+            ? 'Resumen Clínico de Consulta (Registro histórico)'
+            : 'Resumen Clínico Completo de Consulta',
       rightTop: visitDateTimeLabel,
       rightBottom: `Consulta #${input.visit.id} · Exp. #${input.patient.id}`,
     });
@@ -176,7 +178,9 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
     // 2. Patient Summary Card
     const p = input.patient;
     const cardY = doc.y;
-    const hasDraftNote = Boolean(input.draftedByName || input.estadoClinico === 'borrador');
+    const hasDraftNote = Boolean(
+      input.draftedByName || input.estadoClinico === 'borrador' || input.estadoClinico === 'historica'
+    );
     const cardH = hasDraftNote ? 60 : 48;
     doc.roundedRect(leftX, cardY, pageWidth, cardH, 6).fillAndStroke('#f8fafc', '#cbd5e1');
     doc
@@ -202,11 +206,19 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       const authLine =
         input.estadoClinico === 'borrador'
           ? `BORRADOR redactado por ${input.draftedByName || 'Asistente'} — Pendiente firma de ${input.profesionalNombre}`
-          : `Redactado por: ${input.draftedByName}   |   Validado y firmado por: ${input.profesionalNombre}${input.visit.signed_at ? ` (${input.visit.signed_at})` : ''}`;
+          : input.estadoClinico === 'historica'
+            ? `Registro clínico histórico${input.draftedByName ? ` (capturado por ${input.draftedByName})` : ''} — Sin firma digital previa`
+            : `Redactado por: ${input.draftedByName}   |   Validado y firmado por: ${input.profesionalNombre}${input.visit.signed_at ? ` (${input.visit.signed_at})` : ''}`;
       doc
         .font('Helvetica-Bold')
         .fontSize(8)
-        .fillColor(input.estadoClinico === 'borrador' ? '#b45309' : '#065f46')
+        .fillColor(
+          input.estadoClinico === 'borrador'
+            ? '#b45309'
+            : input.estadoClinico === 'historica'
+              ? '#475569'
+              : '#065f46'
+        )
         .text(sanitizePdfText(authLine), leftX + 12, cardY + 41, {
           width: pageWidth - 24,
         });

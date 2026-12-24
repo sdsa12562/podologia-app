@@ -383,6 +383,7 @@ export function hasDiabeticFootData(d: DiabeticFootAssessment | null | undefined
       d.integridad_piel ||
       d.calzado_adecuado ||
       d.riesgo_nivel ||
+      (d.disposicion_clinica && d.disposicion_clinica.trim()) ||
       (d.notas && d.notas.trim())
   );
 }

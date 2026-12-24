@@ -626,7 +626,7 @@ function buildPersistentMobileHtml(): string {
               ' Revisa la pantalla de la PC antes de reintentar.';
             const keepOriginal = window.confirm(
               (data.error || 'La PC cambió de paciente/consulta.') +
-                '\n\nPulsa Aceptar para enviar las fotos restantes al destino original (' +
+                '\\n\\nPulsa Aceptar para enviar las fotos restantes al destino original (' +
                 (pinnedDestination ? pinnedDestination.patientName : 'original') +
                 '), o Cancelar para actualizar al nuevo paciente activo.'
             );

@@ -202,6 +202,9 @@ export function VisitFormModal({
   const [resenaPaciente, setResenaPaciente] = useState(initialVisit?.resena_paciente ?? '');
   const [recomendaciones, setRecomendaciones] = useState(initialVisit?.recomendaciones ?? '');
   const [referenciaMedica, setReferenciaMedica] = useState(initialVisit?.referencia_medica ?? '');
+  const [enmiendaMotivo, setEnmiendaMotivo] = useState('');
+  const requiresAmendmentReason =
+    isEditing && Boolean(initialVisit && initialVisit.estado_clinico !== 'borrador');
 
   // Chair-side vitals, EVA pain scale (0-10) & ulcer dimensions (optional)
   const [glucosaCapilarInput, setGlucosaCapilarInput] = useState(
@@ -924,6 +927,26 @@ export function VisitFormModal({
       return;
     }
 
+    if (requiresAmendmentReason && enmiendaMotivo.trim().length < 3) {
+      setError(
+        'Por cumplimiento NOM-004, indica el motivo de enmienda (mínimo 3 caracteres) para guardar cambios en una consulta firmada o histórica.'
+      );
+      return;
+    }
+
+    const iwgdfCheck = evaluateDiabeticFootIwgdf(pieDiabetico);
+    if (
+      isAdmin &&
+      iwgdfCheck.urgentIschemia &&
+      referenciaMedica.trim().length < 3 &&
+      (pieDiabetico.disposicion_clinica ?? '').trim().length < 3
+    ) {
+      setError(
+        'Alerta clínica urgente (úlcera + pulsos alterados): documenta la Disposición Clínica o la Referencia Médica antes de firmar la consulta.'
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       const parsedGlucosa =
@@ -963,6 +986,7 @@ export function VisitFormModal({
           lesion_largo_cm: parsedLargo,
           lesion_ancho_cm: parsedAncho,
           lesion_profundidad_cm: parsedProf,
+          ...(requiresAmendmentReason ? { enmienda_motivo: enmiendaMotivo.trim() } : {}),
         },
         goToCheckout
       );
@@ -2073,16 +2097,57 @@ export function VisitFormModal({
                         return (
                           <div className="space-y-3 border-t border-slate-100 pt-3">
                             {iwgdf.urgentIschemia && (
-                              <div className="flex items-start gap-2.5 rounded-xl border border-red-400 bg-red-50 px-3.5 py-2.5 text-xs font-extrabold text-red-900">
-                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-                                <div>
-                                  <p>
-                                    Derivación médica inmediata recomendada (posible isquemia): coexiste
-                                    lesión/úlcera con pulsos {pieDiabetico.pulsos_pedio_tibial}.
-                                  </p>
-                                  <p className="mt-0.5 font-semibold text-red-800">
-                                    {iwgdf.followUpSuggestion}
-                                  </p>
+                              <div className="space-y-2.5 rounded-xl border-2 border-red-400 bg-red-50 px-3.5 py-3 text-xs text-red-950">
+                                <div className="flex items-start gap-2.5 font-extrabold">
+                                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                                  <div>
+                                    <p>
+                                      Derivación médica inmediata recomendada (posible isquemia):
+                                      coexiste lesión/úlcera con pulsos{' '}
+                                      {pieDiabetico.pulsos_pedio_tibial}.
+                                    </p>
+                                    <p className="mt-0.5 font-semibold text-red-800">
+                                      {iwgdf.followUpSuggestion}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="space-y-1.5 border-t border-red-200 pt-2">
+                                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-red-900">
+                                    Disposición clínica / derivación urgente (obligatoria para firmar si no hay Referencia Médica) *
+                                  </label>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                      'Derivación urgente a angiología / médico tratante',
+                                      'Referido a valoración vascular en urgencias hoy',
+                                      'Paciente informado de riesgo isquémico — rechaza derivación inmediata',
+                                    ].map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() =>
+                                          setPieDiabetico((prev) => ({
+                                            ...prev,
+                                            disposicion_clinica: preset,
+                                          }))
+                                        }
+                                        className="rounded-lg border border-red-300 bg-white px-2.5 py-1 text-[11px] font-bold text-red-900 hover:bg-red-100"
+                                      >
+                                        + {preset}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={pieDiabetico.disposicion_clinica ?? ''}
+                                    onChange={(e) =>
+                                      setPieDiabetico((prev) => ({
+                                        ...prev,
+                                        disposicion_clinica: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Documenta el destino de derivación médica o resultado de la conducta urgente..."
+                                    className="min-h-[38px] w-full rounded-xl border border-red-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-red-600 focus:outline-none"
+                                  />
                                 </div>
                               </div>
                             )}
@@ -3275,6 +3340,27 @@ export function VisitFormModal({
                   className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
                 />
               </div>
+
+              {requiresAmendmentReason && (
+                <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
+                  <label className="mb-1.5 block text-xs font-extrabold uppercase tracking-wider text-amber-950">
+                    Motivo de enmienda NOM-004 (obligatorio para consultas firmadas/históricas) *
+                  </label>
+                  <p className="mb-2 text-xs text-amber-900">
+                    Se conservará una copia íntegra de la versión anterior en el historial de
+                    enmiendas y la firma original permanecerá intacta.
+                  </p>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    value={enmiendaMotivo}
+                    onChange={(e) => setEnmiendaMotivo(e.target.value)}
+                    placeholder="Ej. Aclaración de diagnóstico, corrección de medida de lesión..."
+                    className="min-h-[42px] w-full rounded-xl border border-amber-400 bg-white px-3.5 text-sm font-semibold text-slate-900 focus:border-amber-600 focus:outline-none"
+                  />
+                </div>
+              )}
             </form>
 
             {/* Sticky Pinned Footer for Step 2 */}

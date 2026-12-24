@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 
@@ -147,4 +148,105 @@ export async function verifyFileSha512(
     actualBuf.length === 64 &&
     crypto.timingSafeEqual(expectedBuf, actualBuf);
   return { ok, actual, expected };
+}
+
+export interface AuthenticodeCheckResult {
+  status: string;
+  signerSubject: string;
+  isSigned: boolean;
+  isValid: boolean;
+  error?: string;
+}
+
+export interface AuthenticodePolicyDecision {
+  action: 'allow' | 'block' | 'confirm_unsigned';
+  reason?: string;
+}
+
+/**
+ * Inspects a Windows `.exe` installer via PowerShell `Get-AuthenticodeSignature`.
+ */
+export function checkWindowsAuthenticodeSignature(filePath: string): AuthenticodeCheckResult {
+  if (process.platform !== 'win32') {
+    return { status: 'Unsupported', signerSubject: '', isSigned: false, isValid: false };
+  }
+  try {
+    const safePath = filePath.replace(/'/g, "''");
+    const psCmd =
+      `$sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'; ` +
+      `[PSCustomObject]@{ Status = $sig.Status.ToString(); Subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' } } | ConvertTo-Json -Compress`;
+    const raw = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+      { encoding: 'utf8', timeout: 15000 }
+    ).trim();
+    const parsed = JSON.parse(raw || '{}') as { Status?: string; Subject?: string };
+    const status = String(parsed.Status || 'UnknownError').trim();
+    const signerSubject = String(parsed.Subject || '').trim();
+    const isSigned = status !== 'NotSigned';
+    const isValid = status === 'Valid';
+    return { status, signerSubject, isSigned, isValid };
+  } catch (err) {
+    return {
+      status: 'CheckFailed',
+      signerSubject: '',
+      isSigned: false,
+      isValid: false,
+      error: err instanceof Error ? err.message : 'No se pudo consultar la firma Authenticode.',
+    };
+  }
+}
+
+/**
+ * Evaluates Authenticode signature policy for both GitHub-downloaded and local installers:
+ * - Any present signature whose Status != 'Valid' (tampered / invalid / untrusted) -> BLOCK immediately.
+ * - If `expectedPublisher` is configured -> require a Valid signature whose Subject matches it.
+ * - If unsigned on a local file -> require explicit user confirmation dialog.
+ */
+export function evaluateAuthenticodePolicy(
+  sig: AuthenticodeCheckResult,
+  opts: { expectedPublisher?: string; isLocalFile: boolean }
+): AuthenticodePolicyDecision {
+  if (sig.status === 'Unsupported') {
+    return { action: 'allow' };
+  }
+  if (sig.status === 'CheckFailed') {
+    return {
+      action: 'block',
+      reason: `No se pudo verificar la firma digital Authenticode del instalador: ${sig.error || 'error interno'}.`,
+    };
+  }
+  if (sig.isSigned && !sig.isValid) {
+    return {
+      action: 'block',
+      reason: `La firma digital Authenticode del instalador es inválida o fue alterada (estado: ${sig.status}). Instalación bloqueada por seguridad.`,
+    };
+  }
+
+  const expected = (opts.expectedPublisher || '').trim();
+  if (expected) {
+    if (!sig.isSigned || !sig.isValid) {
+      return {
+        action: 'block',
+        reason: `Este equipo requiere instaladores firmados por "${expected}", pero el archivo no contiene una firma Authenticode válida (estado: ${sig.status}).`,
+      };
+    }
+    if (!sig.signerSubject.toLowerCase().includes(expected.toLowerCase())) {
+      return {
+        action: 'block',
+        reason: `El firmante del instalador ("${sig.signerSubject || 'desconocido'}") no coincide con el editor esperado ("${expected}").`,
+      };
+    }
+    return { action: 'allow' };
+  }
+
+  if (!sig.isSigned && opts.isLocalFile) {
+    return {
+      action: 'confirm_unsigned',
+      reason:
+        'El instalador seleccionado no cuenta con firma digital Authenticode. Solo continúa si descargaste este archivo directamente de una fuente confiable de tu clínica.',
+    };
+  }
+
+  return { action: 'allow' };
 }

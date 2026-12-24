@@ -10,7 +10,12 @@ import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, getSetting, initDb } from './server/db';
 import { closeMobileBridgeServer, ensureLanBridgeServer } from './server/routes/mobileBridge';
 import { runScheduledWhatsAppBotIfNeeded } from './server/services/whatsappBot';
-import { parseLatestYmlSha512, verifyFileSha512 } from './updaterVerify';
+import {
+  checkWindowsAuthenticodeSignature,
+  evaluateAuthenticodePolicy,
+  parseLatestYmlSha512,
+  verifyFileSha512,
+} from './updaterVerify';
 
 const GITHUB_OWNER = 'sdsa12562';
 const GITHUB_REPO = 'podologia-app';
@@ -635,6 +640,23 @@ async function bootstrap(): Promise<void> {
           };
         }
 
+        // Authenticode check: block tampered/invalid signatures and enforce EXPECTED_PUBLISHER when configured
+        const expectedPublisher = (
+          process.env.EXPECTED_PUBLISHER || getSetting('updater_expected_publisher', '')
+        ).trim();
+        const authSig = checkWindowsAuthenticodeSignature(destPath);
+        const authDecision = evaluateAuthenticodePolicy(authSig, {
+          expectedPublisher,
+          isLocalFile: false,
+        });
+        if (authDecision.action === 'block') {
+          fs.rmSync(destPath, { force: true });
+          return {
+            ok: false,
+            error: authDecision.reason || 'La verificación Authenticode bloqueó el instalador.',
+          };
+        }
+
         // Use electron-builder's native NSIS silent-update + auto-relaunch flags:
         // --updated (preserve user data & skip wizard), /S (silent install), --force-run (auto-relaunch updated app!)
         const args = app.isPackaged ? ['--updated', '/S', '--force-run'] : [];
@@ -671,6 +693,52 @@ async function bootstrap(): Promise<void> {
     }
     const exePath = result.filePaths[0];
     try {
+      const stat = fs.statSync(exePath);
+      const magic = Buffer.alloc(2);
+      const fd = fs.openSync(exePath, 'r');
+      try {
+        fs.readSync(fd, magic, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (stat.size < 1024 || magic.toString('ascii') !== 'MZ') {
+        return {
+          ok: false,
+          error: 'El archivo seleccionado no es un instalador ejecutable de Windows (.exe) válido.',
+        };
+      }
+
+      const expectedPublisher = (
+        process.env.EXPECTED_PUBLISHER || getSetting('updater_expected_publisher', '')
+      ).trim();
+      const authSig = checkWindowsAuthenticodeSignature(exePath);
+      const authDecision = evaluateAuthenticodePolicy(authSig, {
+        expectedPublisher,
+        isLocalFile: true,
+      });
+      if (authDecision.action === 'block') {
+        return {
+          ok: false,
+          error: authDecision.reason || 'La firma digital del instalador local es inválida.',
+        };
+      }
+      if (authDecision.action === 'confirm_unsigned') {
+        const confirmRes = await dialog.showMessageBox(mainWindow ?? undefined!, {
+          type: 'warning',
+          buttons: ['Cancelar', 'Instalar de todos modos'],
+          defaultId: 0,
+          cancelId: 0,
+          title: 'Instalador sin firma digital',
+          message: 'Este archivo .exe local no tiene firma digital Authenticode.',
+          detail:
+            authDecision.reason ||
+            'Continúa únicamente si confías en el origen de este instalador.',
+        });
+        if (confirmRes.response !== 1) {
+          return { ok: false, canceled: true };
+        }
+      }
+
       const args = app.isPackaged ? ['--updated', '/S', '--force-run'] : [];
       const child = spawn(exePath, args, {
         detached: true,

@@ -375,6 +375,15 @@ CREATE TABLE IF NOT EXISTS recommendation_templates (
   created_at TEXT DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS visit_amendments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  amended_by INTEGER REFERENCES users(id),
+  amended_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  motivo TEXT NOT NULL,
+  previous_snapshot_json TEXT NOT NULL
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
@@ -423,6 +432,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idempotency_key
   ON tickets (idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_external_uid
   ON appointments (external_uid) WHERE external_uid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_visit_amendments_visit_id
+  ON visit_amendments (visit_id, id DESC);
 `;
 
 export function getDataDir(): string {
@@ -558,6 +569,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!ticketColNames.has('idempotency_key')) {
     db.exec('ALTER TABLE tickets ADD COLUMN idempotency_key TEXT');
   }
+  if (!ticketColNames.has('idempotency_fingerprint')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN idempotency_fingerprint TEXT');
+  }
 
   const apptCols = db.prepare('PRAGMA table_info(appointments)').all() as { name: string }[];
   const apptColNames = new Set(apptCols.map((c) => c.name));
@@ -596,16 +610,21 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!visitColNames.has('created_at')) {
     db.exec('ALTER TABLE visits ADD COLUMN created_at TEXT');
-    db.exec("UPDATE visits SET created_at = fecha || ' 12:00:00' WHERE created_at IS NULL");
   }
   if (!visitColNames.has('estado_clinico')) {
-    db.exec("ALTER TABLE visits ADD COLUMN estado_clinico TEXT NOT NULL DEFAULT 'firmada'");
+    db.exec("ALTER TABLE visits ADD COLUMN estado_clinico TEXT NOT NULL DEFAULT 'historica'");
   }
   if (!visitColNames.has('signed_by')) {
     db.exec('ALTER TABLE visits ADD COLUMN signed_by INTEGER REFERENCES users(id)');
   }
   if (!visitColNames.has('signed_at')) {
     db.exec('ALTER TABLE visits ADD COLUMN signed_at TEXT');
+  }
+  if (!visitColNames.has('amended_at')) {
+    db.exec('ALTER TABLE visits ADD COLUMN amended_at TEXT');
+  }
+  if (!visitColNames.has('amended_by')) {
+    db.exec('ALTER TABLE visits ADD COLUMN amended_by INTEGER REFERENCES users(id)');
   }
   if (!visitColNames.has('anulada')) {
     db.exec('ALTER TABLE visits ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0');
@@ -619,6 +638,19 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('anulada_by')) {
     db.exec('ALTER TABLE visits ADD COLUMN anulada_by INTEGER REFERENCES users(id)');
   }
+
+  // Reconcile any legacy pre-v1.5.3 rows that were previously stamped as 'firmada' without a signer
+  // or given a fabricated 12:00:00 timestamp so legacy records honestly show as 'historica' (date-only).
+  db.exec(
+    `UPDATE visits
+     SET estado_clinico = 'historica'
+     WHERE estado_clinico = 'firmada' AND signed_by IS NULL AND signed_at IS NULL`
+  );
+  db.exec(
+    `UPDATE visits
+     SET created_at = NULL
+     WHERE estado_clinico = 'historica' AND signed_at IS NULL AND created_at = fecha || ' 12:00:00'`
+  );
 
   // Ensure the titular podologa account displays Dinorah Salas Blancarte
   db.prepare(

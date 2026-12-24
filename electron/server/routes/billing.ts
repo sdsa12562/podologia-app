@@ -64,8 +64,8 @@ function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientReco
   const stats = db
     .prepare(
       `SELECT
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
     )
     .get({ id: patient.id, yearStartIso, yearEndIso }) as {
     last_visit_date: string | null;
@@ -380,36 +380,6 @@ router.post('/tickets', async (req, res, next) => {
         ? body.idempotency_key.trim().slice(0, 128)
         : null;
 
-    if (idempotencyKey) {
-      const existingTicketRow = db
-        .prepare(
-          `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
-           FROM tickets t
-           INNER JOIN patients p ON p.id = t.patient_id
-           LEFT JOIN users u ON u.id = t.created_by
-           WHERE t.idempotency_key = ?
-           LIMIT 1`
-        )
-        .get(idempotencyKey) as
-        | (TicketRecord & {
-            patient_apellidos: string;
-            patient_nombres: string;
-            created_by_name?: string | null;
-          })
-        | undefined;
-      if (existingTicketRow) {
-        const existingPat = db
-          .prepare('SELECT * FROM patients WHERE id = ?')
-          .get(existingTicketRow.patient_id) as PatientRecord;
-        res.status(200).json({
-          ticket: hydrateTicket(existingTicketRow),
-          patient: enrichBillingPatient(db, existingPat),
-          idempotent_replay: true,
-        });
-        return;
-      }
-    }
-
     const patientId = Number(body.patient_id);
     if (!Number.isInteger(patientId) || patientId <= 0) {
       res.status(400).json({ error: 'Selecciona un paciente para emitir el cobro.' });
@@ -658,6 +628,75 @@ router.post('/tickets', async (req, res, next) => {
       visitId = parsedVisitId;
     }
 
+    // Deterministic SHA-256 request fingerprint for checkout idempotency safety:
+    // replays with identical payload return 200; mismatched payloads on the same key return 409 Conflict
+    // without leaking another patient's ticket.
+    const idempotencyFingerprint = idempotencyKey
+      ? crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify({
+              patient_id: patientId,
+              visit_id: visitId,
+              items: validatedItems.map((it) => ({
+                item_tipo: it.item_tipo,
+                reference_id: it.reference_id,
+                descripcion: it.descripcion,
+                cantidad: it.cantidad,
+                precio_unitario: it.precio_unitario,
+              })),
+              descuento,
+              uso_recompensa_lealtad: usoRecompensa,
+              monto_pagado: montoPagado,
+              metodo_pago: metodoPago,
+              desglose_pago: desglose,
+            })
+          )
+          .digest('hex')
+      : null;
+
+    if (idempotencyKey) {
+      const existingTicketRow = db
+        .prepare(
+          `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+           FROM tickets t
+           INNER JOIN patients p ON p.id = t.patient_id
+           LEFT JOIN users u ON u.id = t.created_by
+           WHERE t.idempotency_key = ?
+           LIMIT 1`
+        )
+        .get(idempotencyKey) as
+        | (TicketRecord & {
+            idempotency_fingerprint?: string | null;
+            patient_apellidos: string;
+            patient_nombres: string;
+            created_by_name?: string | null;
+          })
+        | undefined;
+      if (existingTicketRow) {
+        const fingerprintMismatch =
+          existingTicketRow.patient_id !== patientId ||
+          (existingTicketRow.idempotency_fingerprint &&
+            existingTicketRow.idempotency_fingerprint !== idempotencyFingerprint);
+        if (fingerprintMismatch) {
+          res.status(409).json({
+            error:
+              'La clave de idempotencia de este cobro ya fue utilizada con un paciente o conceptos diferentes.',
+          });
+          return;
+        }
+        const existingPat = db
+          .prepare('SELECT * FROM patients WHERE id = ?')
+          .get(existingTicketRow.patient_id) as PatientRecord;
+        res.status(200).json({
+          ticket: hydrateTicket(existingTicketRow),
+          patient: enrichBillingPatient(db, existingPat),
+          idempotent_replay: true,
+        });
+        return;
+      }
+    }
+
     // Verify product stock before opening the transaction
     const productRequirements = new Map<number, number>();
     for (const item of validatedItems) {
@@ -702,11 +741,11 @@ router.post('/tickets', async (req, res, next) => {
           `INSERT INTO tickets (
             folio, patient_id, visit_id, fecha, subtotal, descuento,
             uso_recompensa_lealtad, total, monto_pagado, saldo_generado,
-            metodo_pago, desglose_pago_json, pdf_path, created_by, idempotency_key
+            metodo_pago, desglose_pago_json, pdf_path, created_by, idempotency_key, idempotency_fingerprint
           ) VALUES (
             @folio, @patient_id, @visit_id, @fecha, @subtotal, @descuento,
             @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado,
-            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by, @idempotency_key
+            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by, @idempotency_key, @idempotency_fingerprint
           )`
         )
         .run({
@@ -725,6 +764,7 @@ router.post('/tickets', async (req, res, next) => {
           pdf_path: relativePdfPath,
           created_by: req.user?.id ?? null,
           idempotency_key: idempotencyKey,
+          idempotency_fingerprint: idempotencyFingerprint,
         });
 
       const ticketId = Number(info.lastInsertRowid);
@@ -798,6 +838,14 @@ router.post('/tickets', async (req, res, next) => {
             })
           | undefined;
         if (raceRow) {
+          const raceFp = (raceRow as { idempotency_fingerprint?: string | null }).idempotency_fingerprint;
+          if (raceRow.patient_id !== patientId || (raceFp && raceFp !== idempotencyFingerprint)) {
+            res.status(409).json({
+              error:
+                'La clave de idempotencia de este cobro ya fue utilizada con un paciente o conceptos diferentes.',
+            });
+            return;
+          }
           const existingPat = db
             .prepare('SELECT * FROM patients WHERE id = ?')
             .get(raceRow.patient_id) as PatientRecord;

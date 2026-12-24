@@ -225,7 +225,18 @@ export interface DiabeticFootAssessment {
   integridad_piel?: 'integra' | 'hiperqueratosis_fisuras' | 'lesion_ulcera' | '';
   calzado_adecuado?: 'adecuado' | 'inadecuado' | 'requiere_plantilla' | '';
   riesgo_nivel?: 'bajo' | 'moderado' | 'alto' | '';
+  disposicion_clinica?: string;
   notas?: string;
+}
+
+export interface VisitAmendment {
+  id: number;
+  visit_id: number;
+  amended_by: number | null;
+  amended_by_name?: string | null;
+  amended_at: string;
+  motivo: string;
+  previous_snapshot_json: string;
 }
 
 export interface Visit {
@@ -254,10 +265,14 @@ export interface Visit {
   created_by_name: string | null;
   created_by_role?: UserRole | null;
   created_at?: string | null;
-  estado_clinico?: 'firmada' | 'borrador';
+  estado_clinico?: 'firmada' | 'borrador' | 'historica';
   signed_by?: number | null;
   signed_by_name?: string | null;
   signed_at?: string | null;
+  amended_at?: string | null;
+  amended_by?: number | null;
+  amended_by_name?: string | null;
+  amendments?: VisitAmendment[];
   anulada?: number;
   anulada_motivo?: string | null;
   anulada_at?: string | null;
@@ -287,6 +302,7 @@ export interface VisitPayload {
   lesion_largo_cm?: number | null;
   lesion_ancho_cm?: number | null;
   lesion_profundidad_cm?: number | null;
+  enmienda_motivo?: string;
 }
 
 export type DocumentType =

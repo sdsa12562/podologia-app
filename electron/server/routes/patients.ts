@@ -356,8 +356,8 @@ router.get('/', (req, res) => {
   const allMatchingRows = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        ${whereSql}
        ORDER BY ${orderBySql}`
@@ -542,7 +542,9 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
 
     const patient = enrichPatientStatus(row, cutoffs);
     const visits = db
-      .prepare('SELECT * FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0 ORDER BY fecha DESC, id DESC')
+      .prepare(
+        "SELECT * FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0 AND COALESCE(estado_clinico, 'historica') != 'borrador' ORDER BY fecha DESC, id DESC"
+      )
       .all(id) as VisitRecord[];
     const podogramaReports = db
       .prepare('SELECT * FROM podograma_reports WHERE patient_id = ? ORDER BY fecha DESC, id DESC')
@@ -622,8 +624,8 @@ router.get('/:id', (req, res) => {
   const row = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -794,8 +796,8 @@ router.put('/:id', (req, res) => {
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -856,8 +858,8 @@ router.post('/:id/archive', (req, res) => {
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -917,8 +919,8 @@ router.post('/:id/whatsapp-opt-out', (req, res) => {
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )

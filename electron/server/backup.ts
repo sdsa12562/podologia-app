@@ -470,7 +470,7 @@ export function verifyBackupDbIntegrity(dbPath: string): void {
 export async function restoreFromBackupZip(
   zipPath: string,
   dataDir = getDataDir(),
-  options?: { _testFailAfterSwap?: () => void }
+  options?: { _testFailAfterSwap?: () => void; _testFailDuringCleanup?: () => void }
 ): Promise<{
   safetyBackupFilename: string;
 }> {
@@ -581,18 +581,8 @@ export async function restoreFromBackupZip(
           setSetting(key, val);
         }
       }
-
-      // 5. Commit succeeded — now remove .restore-bak safely
-      if (movedDb && fs.existsSync(bakDbPath)) {
-        fs.rmSync(bakDbPath, { force: true });
-      }
-      if (movedUploads && fs.existsSync(bakUploads)) {
-        fs.rmSync(bakUploads, { recursive: true, force: true });
-      }
-
-      return { safetyBackupFilename: safety.filename };
     } catch (swapErr) {
-      // Automatic rollback to original live data on ANY failure
+      // Automatic rollback to original live data on ANY swap/init failure
       console.error('[backup] Restore swap failed; rolling back to original live data:', swapErr);
       try {
         closeDb();
@@ -632,6 +622,32 @@ export async function restoreFromBackupZip(
       }
       throw swapErr;
     }
+
+    // 5. Commit already succeeded — delete .restore-bak artifacts OUTSIDE the rollback catch
+    // in non-fatal try/catch blocks so a Windows file lock can NEVER roll back or erase the live DB.
+    if (options?._testFailDuringCleanup) {
+      try {
+        options._testFailDuringCleanup();
+      } catch (cleanupErr) {
+        console.warn('[backup] Non-fatal warning cleaning .restore-bak after successful restore:', cleanupErr);
+      }
+    }
+    if (movedDb && fs.existsSync(bakDbPath)) {
+      try {
+        fs.rmSync(bakDbPath, { force: true });
+      } catch (cleanupErr) {
+        console.warn('[backup] Non-fatal warning removing podologia.db.restore-bak:', cleanupErr);
+      }
+    }
+    if (movedUploads && fs.existsSync(bakUploads)) {
+      try {
+        fs.rmSync(bakUploads, { recursive: true, force: true });
+      } catch (cleanupErr) {
+        console.warn('[backup] Non-fatal warning removing uploads.restore-bak:', cleanupErr);
+      }
+    }
+
+    return { safetyBackupFilename: safety.filename };
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

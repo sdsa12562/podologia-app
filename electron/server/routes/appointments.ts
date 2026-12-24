@@ -459,7 +459,7 @@ router.put('/:id', (req, res) => {
 
   const db = getDb();
   const existing = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id) as
-    | { id: number; fecha_hora: string; origen: string; estado: AppointmentStatus }
+    | { id: number; patient_id: number | null; fecha_hora: string; origen: string; estado: AppointmentStatus }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la cita solicitada.' });
@@ -482,6 +482,20 @@ router.put('/:id', (req, res) => {
       return;
     }
     patient_id = parsedId;
+  }
+
+  // Prevent cross-patient reassignment if a clinical consultation is already linked to this appointment
+  if (patient_id !== existing.patient_id) {
+    const linkedVisit = db
+      .prepare('SELECT id, patient_id FROM visits WHERE appointment_id = ? LIMIT 1')
+      .get(id) as { id: number; patient_id: number } | undefined;
+    if (linkedVisit && linkedVisit.patient_id !== patient_id) {
+      res.status(409).json({
+        error:
+          'No se puede reasignar esta cita a otro paciente porque ya está vinculada a una consulta clínica registrada.',
+      });
+      return;
+    }
   }
 
   const rawOrigin =
@@ -931,12 +945,14 @@ function importConfirmafyEventsIntoDb(
       }
 
       if (!existing) {
-        // Legacy fallback match by fecha_hora + (patient_id or matching motivo)
+        // Legacy fallback match ONLY against rows without an external_uid so a new/rescheduled UID
+        // can NEVER match or resurrect a previously canceled event that already owns a different UID.
         existing = db
           .prepare(
             `SELECT id, fecha_hora, estado, patient_id, external_uid
              FROM appointments
-             WHERE fecha_hora = ?
+             WHERE external_uid IS NULL
+               AND fecha_hora = ?
                AND (
                  (? IS NOT NULL AND patient_id = ?)
                  OR LOWER(COALESCE(motivo, '')) = LOWER(?)

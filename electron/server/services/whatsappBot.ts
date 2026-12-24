@@ -489,9 +489,9 @@ export function computeWhatsAppQueue(now = new Date()): {
         `SELECT p.id, p.apellidos, p.nombres, p.telefono, p.fecha_registro,
                 p.tiene_diabetes, p.es_recurrente, p.es_vip,
                 p.contador_lealtad, p.recompensa_disponible,
-                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS visits_count,
-                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
-                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS visits_count,
+                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year,
                 (SELECT COUNT(*) FROM appointments a WHERE a.patient_id = p.id AND a.estado = 'programada' AND substr(a.fecha_hora, 1, 10) >= @todayIso) AS upcoming_appts
          FROM patients p
          WHERE COALESCE(p.archivado, 0) = 0

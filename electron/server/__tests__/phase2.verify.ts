@@ -202,6 +202,7 @@ async function runPhase2Verification(): Promise<void> {
         resena_paciente: 'Muy cómoda.',
         recomendaciones: 'Control en 30 días.',
         referencia_medica: '',
+        enmienda_motivo: 'Actualización de diagnóstico post-revisión',
       }),
     });
     assert.strictEqual(updateRes.status, 200);
@@ -260,18 +261,18 @@ async function runPhase2Verification(): Promise<void> {
     assert.strictEqual(listedVisits.visits.length, 1);
     assert.strictEqual(listedVisits.visits[0].photos.length, 2);
 
-    // Delete single photo and ensure file is removed from disk
-    const delPhotoRes = await fetch(`${baseUrl}/api/visits/photos/${afterPhoto.id}`, {
+    // NOM-004: deleting a photo on a signed consultation must be blocked (409) to preserve clinical evidence
+    const delSignedPhotoRes = await fetch(`${baseUrl}/api/visits/photos/${afterPhoto.id}`, {
       method: 'DELETE',
       headers: podHeaders,
     });
-    assert.strictEqual(delPhotoRes.status, 200);
+    assert.strictEqual(delSignedPhotoRes.status, 409, 'Photos on signed visits must be protected from deletion under NOM-004');
     assert.strictEqual(
       fs.existsSync(path.join(tempDir, 'uploads', afterPhoto.file_path)),
-      false,
-      'Deleted photo file must be removed from disk'
+      true,
+      'Protected signed-visit photo must remain on disk'
     );
-    console.log('[verify-p2] PASS: Before/After clinical photos upload, streaming, and cleanup verified.');
+    console.log('[verify-p2] PASS: Before/After clinical photos upload, streaming, and NOM-004 protection verified.');
 
     // 7. Generate digitally signed Informed Consent PDF
     const consentRes = await fetch(`${baseUrl}/api/patients/${patient.id}/documents/consent`, {
