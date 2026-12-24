@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getUploadsDir } from '../db';
+import { getDb, getSetting, getUploadsDir, setSetting } from '../db';
 import { generatePodogramaReportPdf } from '../pdf/podogramaReportPdf';
 import type {
   PatientRecord,
@@ -63,6 +63,52 @@ function toNullableText(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+const CUSTOM_FINDING_RE = /^custom_[a-z0-9_]{1,48}$/;
+
+function isValidFindingType(value: unknown): value is PodogramaFindingType {
+  if (typeof value !== 'string') return false;
+  return VALID_FINDING_TYPES.has(value) || CUSTOM_FINDING_RE.test(value);
+}
+
+interface CustomFindingEntry {
+  type: string;
+  label: string;
+  color: string;
+}
+
+function readCustomFindings(): CustomFindingEntry[] {
+  try {
+    const parsed = JSON.parse(getSetting('podograma_custom_findings_json', '[]'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CustomFindingEntry =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as CustomFindingEntry).type === 'string' &&
+          typeof (item as CustomFindingEntry).label === 'string' &&
+          typeof (item as CustomFindingEntry).color === 'string'
+      )
+      .map((item) => ({
+        type: item.type.trim(),
+        label: item.label.trim(),
+        color: /^#[0-9a-fA-F]{6}$/.test(item.color.trim()) ? item.color.trim() : '#0f766e',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function readHiddenFindings(): string[] {
+  try {
+    const parsed = JSON.parse(getSetting('podograma_hidden_findings_json', '[]'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
 function sanitizePodograma(value: unknown): PodogramaData {
   if (!value || typeof value !== 'object') {
     return { markers: [], observaciones: '' };
@@ -82,7 +128,7 @@ function sanitizePodograma(value: unknown): PodogramaData {
     if (
       !VALID_FEET.has(foot) ||
       !VALID_VIEWS.has(view) ||
-      !VALID_FINDING_TYPES.has(type) ||
+      !isValidFindingType(type) ||
       !Number.isFinite(x) ||
       !Number.isFinite(y)
     ) {
@@ -135,6 +181,109 @@ function hydrateReport(
     podograma,
   };
 }
+
+/**
+ * GET /api/podograma/findings
+ * Returns custom user-added findings and hidden built-in finding keys for Mapa Podal.
+ */
+router.get('/findings', (_req, res) => {
+  res.json({
+    custom_findings: readCustomFindings(),
+    hidden_findings: readHiddenFindings(),
+  });
+});
+
+/**
+ * POST /api/podograma/findings
+ * Adds a new custom hallazgo to the Mapa Podal palette.
+ */
+router.post('/findings', (req, res) => {
+  const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+  const rawColor = typeof req.body?.color === 'string' ? req.body.color.trim() : '#0f766e';
+  if (!rawLabel || rawLabel.length < 2) {
+    res.status(400).json({ error: 'Escribe el nombre del nuevo hallazgo (mínimo 2 caracteres).' });
+    return;
+  }
+  const label = rawLabel.slice(0, 48);
+  const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '#0f766e';
+  const slug = label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  const key = `custom_${slug || 'hallazgo'}_${crypto.randomBytes(2).toString('hex')}`;
+
+  const existing = readCustomFindings();
+  if (existing.some((f) => f.label.toLowerCase() === label.toLowerCase())) {
+    res.status(409).json({ error: `Ya existe un hallazgo llamado "${label}".` });
+    return;
+  }
+  const updated = [...existing, { type: key, label, color }];
+  setSetting('podograma_custom_findings_json', JSON.stringify(updated));
+  logActivity({
+    user: req.user,
+    module: 'podograma',
+    action: 'finding_add',
+    summary: `Agregó hallazgo personalizado en Mapa Podal: ${label}`,
+  });
+  res.status(201).json({
+    finding: { type: key, label, color },
+    custom_findings: updated,
+    hidden_findings: readHiddenFindings(),
+  });
+});
+
+/**
+ * DELETE /api/podograma/findings/:type
+ * Deletes a custom hallazgo or hides a built-in hallazgo from the active palette.
+ */
+router.delete('/findings/:type', (req, res) => {
+  const type = String(req.params.type || '').trim();
+  if (!type) {
+    res.status(400).json({ error: 'Tipo de hallazgo inválido.' });
+    return;
+  }
+  const custom = readCustomFindings();
+  const isCustom = custom.some((f) => f.type === type);
+  if (isCustom) {
+    const nextCustom = custom.filter((f) => f.type !== type);
+    setSetting('podograma_custom_findings_json', JSON.stringify(nextCustom));
+    logActivity({
+      user: req.user,
+      module: 'podograma',
+      action: 'finding_delete',
+      summary: `Eliminó hallazgo personalizado de Mapa Podal (${type})`,
+    });
+    res.json({
+      ok: true,
+      custom_findings: nextCustom,
+      hidden_findings: readHiddenFindings(),
+    });
+    return;
+  }
+
+  if (!VALID_FINDING_TYPES.has(type)) {
+    res.status(404).json({ error: 'Hallazgo no encontrado.' });
+    return;
+  }
+
+  const hidden = readHiddenFindings();
+  const nextHidden = hidden.includes(type) ? hidden : [...hidden, type];
+  setSetting('podograma_hidden_findings_json', JSON.stringify(nextHidden));
+  logActivity({
+    user: req.user,
+    module: 'podograma',
+    action: 'finding_hide',
+    summary: `Ocultó hallazgo del catálogo de Mapa Podal (${type})`,
+  });
+  res.json({
+    ok: true,
+    custom_findings: custom,
+    hidden_findings: nextHidden,
+  });
+});
 
 /**
  * GET /api/podograma/draft/:patientId

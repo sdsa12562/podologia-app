@@ -894,7 +894,7 @@ export function PatientDetailPage({
               setEditingVisit(null);
               setVisitModalOpen(true);
             }}
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-3.5 py-2 text-center text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-3.5 py-2 text-center text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98]"
           >
             <Plus className="h-4 w-4 shrink-0" />
             <span className="truncate">Nueva consulta</span>
@@ -1021,7 +1021,7 @@ export function PatientDetailPage({
               {patient.estado_expediente === 'activo' ? 'Expediente Activo' : 'Expediente Inactivo'}
             </span>
             {patient.es_vip === 1 && (
-              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm">
+              <span className="animate-vip-sheen inline-flex items-center gap-1.5 rounded-xl border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm">
                 <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                 Paciente VIP
                 {patient.precio_congelado_vip !== null
@@ -1483,9 +1483,11 @@ export function PatientDetailPage({
                     </div>
                   </div>
 
-                  {/* Expanded Clinical Details */}
-                  {expanded && (
-                    <div className="animate-accordion-open space-y-5 border-t border-slate-100 px-6 py-5">
+                  {/* Expanded Clinical Details (smooth GPU grid-template-rows accordion) */}
+                  <div className="accordion-grid" data-open={expanded ? 'true' : 'false'}>
+                    <div className="accordion-inner">
+                    {expanded && (
+                      <div className="space-y-5 border-t border-slate-100 px-6 py-5">
                       {visit.procedimientos.length > 0 && (
                         <div>
                           <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -1679,7 +1681,9 @@ export function PatientDetailPage({
                         }
                       />
                     </div>
-                  )}
+                    )}
+                    </div>
+                  </div>
                     </article>
                   </div>
                 );
@@ -1881,22 +1885,26 @@ export function PatientDetailPage({
                       </div>
                     </div>
 
-                    {isExpanded && (
-                      <div className="space-y-4 border-t border-slate-100 px-6 py-5">
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                          {rep.motivo_consulta && (
-                            <InfoField label="Motivo de consulta" value={rep.motivo_consulta} />
-                          )}
-                          {rep.observaciones && (
-                            <InfoField label="Observaciones clínicas" value={rep.observaciones} />
-                          )}
-                          {rep.recomendaciones && (
-                            <InfoField label="Recomendaciones" value={rep.recomendaciones} />
-                          )}
-                        </div>
-                        <PodogramaEditor value={rep.podograma} readOnly />
+                    <div className="accordion-grid" data-open={isExpanded ? 'true' : 'false'}>
+                      <div className="accordion-inner">
+                        {isExpanded && (
+                          <div className="space-y-4 border-t border-slate-100 px-6 py-5">
+                            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                              {rep.motivo_consulta && (
+                                <InfoField label="Motivo de consulta" value={rep.motivo_consulta} />
+                              )}
+                              {rep.observaciones && (
+                                <InfoField label="Observaciones clínicas" value={rep.observaciones} />
+                              )}
+                              {rep.recomendaciones && (
+                                <InfoField label="Recomendaciones" value={rep.recomendaciones} />
+                              )}
+                            </div>
+                            <PodogramaEditor value={rep.podograma} readOnly />
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </article>
                 );
               })}

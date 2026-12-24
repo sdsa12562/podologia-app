@@ -37,9 +37,11 @@ import type {
   PatientSummaryCounts,
   UserRole,
 } from '../types';
+import { getTimeOfDayGreeting } from '../utils/themeEngine';
 
 interface PatientsPageProps {
   currentUserRole: UserRole;
+  currentUserName?: string;
   onOpenPatient: (patientId: number) => void;
   onNavigate?: (nav: ActiveNavSection) => void;
 }
@@ -73,7 +75,12 @@ function formatMxn(amount: number): string {
   }).format(amount);
 }
 
-export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: PatientsPageProps) {
+export function PatientsPage({
+  currentUserRole,
+  currentUserName,
+  onOpenPatient,
+  onNavigate,
+}: PatientsPageProps) {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [summary, setSummary] = useState<PatientSummaryCounts>(INITIAL_SUMMARY);
   const [searchQuery, setSearchQuery] = useState('');
@@ -189,7 +196,10 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
       {/* Header Row */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+            {getTimeOfDayGreeting(currentUserName)}
+          </p>
+          <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Expedientes de Pacientes
           </h2>
           <p className="mt-1 text-sm text-slate-500">
@@ -201,7 +211,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           <button
             type="button"
             onClick={() => setShowImportModal(true)}
-            className="flex min-h-[52px] items-center gap-2 rounded-2xl border border-emerald-300 bg-white px-4 py-3 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 active:scale-[0.99]"
+            className="flex min-h-[52px] items-center gap-2 rounded-2xl border border-emerald-300 bg-white px-4 py-3 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 active:scale-[0.98]"
             title="Importar lista de pacientes desde archivo CSV o Excel"
           >
             <FileSpreadsheet className="h-5 w-5" />
@@ -211,7 +221,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           <button
             type="button"
             onClick={() => setShowNewModal(true)}
-            className="flex min-h-[52px] items-center gap-2.5 rounded-2xl bg-emerald-700 px-6 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99]"
+            className="flex min-h-[52px] items-center gap-2.5 rounded-2xl bg-emerald-700 px-6 py-3 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98]"
           >
             <UserPlus className="h-5 w-5" />
             <span>Nuevo paciente</span>
@@ -563,7 +573,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                 key={patient.id}
                 type="button"
                 onClick={() => onOpenPatient(patient.id)}
-                className={`group flex w-full flex-col justify-between rounded-2xl border bg-white text-left shadow-sm transition hover:border-emerald-500 hover:shadow-md sm:flex-row sm:items-center ${
+                className={`card-hover-lift group flex w-full flex-col justify-between rounded-2xl border bg-white text-left shadow-sm hover:border-emerald-500 hover:shadow-md active:scale-[0.995] sm:flex-row sm:items-center ${
                   density === 'compact' ? 'gap-2 px-4 py-2.5' : 'gap-3 p-4 sm:p-5'
                 } ${
                   isOutOfScope
@@ -603,7 +613,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
                       {isActiveExpediente ? 'Activo' : 'Inactivo'}
                     </span>
                     {isVip && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-amber-950 shadow-sm">
+                      <span className="animate-vip-sheen inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-amber-950 shadow-sm">
                         <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                         VIP
                       </span>

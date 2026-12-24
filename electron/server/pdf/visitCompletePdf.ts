@@ -24,6 +24,7 @@ import {
   drawUnifiedClinicHeader,
   drawUnifiedFooter,
   drawUnifiedSignatureBlock,
+  getCustomFindingsStyleMap,
   PDF_BRAND,
   sanitizePdfText,
 } from './pdfTheme';
@@ -362,9 +363,11 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
           const viewMarkers = input.podograma.markers.filter(
             (m) => m.foot === vw.foot && m.view === vw.view
           );
+          const customStyleMap = getCustomFindingsStyleMap();
           for (const marker of viewMarkers) {
             const globalIdx = input.podograma.markers.findIndex((m) => m.id === marker.id) + 1;
-            const style = FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
+            const style =
+              customStyleMap[marker.type] ?? FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
             const cx = imgX + (marker.x / 100) * imgW;
             const cy = imgY + (marker.y / 100) * imgH;
             const r = cols <= 2 ? 8 : 6.8;
@@ -396,9 +399,11 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       }
 
       // Legend of plotted markers
+      const customStyleMapLegend = getCustomFindingsStyleMap();
       for (let i = 0; i < input.podograma.markers.length; i++) {
         const m = input.podograma.markers[i];
-        const style = FINDING_STYLE[m.type] ?? FINDING_STYLE.otro;
+        const style =
+          customStyleMapLegend[m.type] ?? FINDING_STYLE[m.type] ?? FINDING_STYLE.otro;
         const footStr = m.foot === 'derecho' ? 'PD' : 'PI';
         const line = `#${i + 1} ${style.label} — ${footStr} (${m.view}), ${m.zone}${
           m.note ? `: ${m.note}` : ''

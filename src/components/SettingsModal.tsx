@@ -4,12 +4,18 @@ import {
   Award,
   BookOpen,
   Calendar,
+  Camera,
   CheckCircle2,
+  ClipboardList,
   Database,
   Download,
+  Edit3,
   ExternalLink,
+  FileText,
   FolderOpen,
   HardDrive,
+  Home,
+  Image as ImageIcon,
   KeyRound,
   Lock,
   MessageCircle,
@@ -18,15 +24,18 @@ import {
   Moon,
   Palette,
   PenTool,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
   Sliders,
+  Sparkles,
   Sun,
   Trash2,
   Type,
   Upload,
+  UserCircle2,
   UserPlus,
   Users,
   X,
@@ -37,12 +46,20 @@ import type {
   AccentColor,
   AppSettings,
   BackupFileInfo,
+  DefaultStartPage,
+  LoginBgMode,
+  PdfStyle,
+  RecommendationTemplate,
   StorageStats,
   UpdateCheckResult,
   UpdateProgressEvent,
   User,
 } from '../types';
 import { setDictationEnabled, setLoyaltyThreshold } from '../utils/appPrefs';
+import {
+  compressBackgroundImageDataUrl,
+  cropImageToSquareDataUrl,
+} from '../utils/themeEngine';
 import { SetupGuidesModal } from './SetupGuidesModal';
 import { SignaturePad } from './SignaturePad';
 import { toast } from './ToastProvider';
@@ -55,6 +72,10 @@ interface SettingsModalProps {
   user: User;
   settings: AppSettings;
   initialTab?: SettingsTabId;
+  logoSrc?: string;
+  apiBaseUrl?: string;
+  brandingVersion?: number;
+  onBrandingChanged?: () => void;
   onClose: () => void;
   onSettingsUpdated: (next: AppSettings) => void;
   onUpdateStatusChange?: (hasUpdate: boolean) => void;
@@ -62,7 +83,7 @@ interface SettingsModalProps {
 }
 
 const ACCENT_PRESETS: {
-  value: AccentColor;
+  value: Exclude<AccentColor, 'custom'>;
   label: string;
   desc: string;
   primary: string;
@@ -95,6 +116,53 @@ const ACCENT_PRESETS: {
     desc: 'Botánico y relajante',
     primary: '#355f42',
     soft: '#e1efe4',
+  },
+  {
+    value: 'rose',
+    label: 'Palo de Rosa',
+    desc: 'Cálido y elegante',
+    primary: '#be185d',
+    soft: '#fce7f3',
+  },
+  {
+    value: 'lavender',
+    label: 'Lavanda',
+    desc: 'Suave y moderno',
+    primary: '#6d28d9',
+    soft: '#ede9fe',
+  },
+  {
+    value: 'terracotta',
+    label: 'Terracota / Cálido',
+    desc: 'Tono natural acogedor',
+    primary: '#b45309',
+    soft: '#fef3c7',
+  },
+];
+
+const START_PAGE_OPTIONS: { value: DefaultStartPage; label: string; desc: string }[] = [
+  { value: 'patients', label: 'Expedientes', desc: 'Lista de pacientes' },
+  { value: 'agenda', label: 'Agenda', desc: 'Citas del día' },
+  { value: 'billing', label: 'Cobros', desc: 'Caja y tickets' },
+  { value: 'reports', label: 'Reportes', desc: 'Indicadores clínicos' },
+];
+
+const LOGIN_BG_OPTIONS: { value: LoginBgMode; label: string; desc: string }[] = [
+  { value: 'clean', label: 'Clínico limpio', desc: 'Fondo neutro minimalista' },
+  { value: 'gradient', label: 'Degradado de tu acento', desc: 'Brillo suave del color activo' },
+  { value: 'custom_photo', label: 'Foto personalizada', desc: 'Imagen local difuminada' },
+];
+
+const PDF_STYLE_OPTIONS: { value: PdfStyle; label: string; desc: string }[] = [
+  {
+    value: 'color',
+    label: 'Clínico a color',
+    desc: 'Ideal para WhatsApp y vista en celular',
+  },
+  {
+    value: 'minimal',
+    label: 'Minimalista / Ahorro de tinta',
+    desc: 'Encabezado limpio en escala de grises ideal para impresión',
   },
 ];
 
@@ -140,6 +208,10 @@ export function SettingsModal({
   user,
   settings,
   initialTab,
+  logoSrc,
+  apiBaseUrl = '',
+  brandingVersion = 0,
+  onBrandingChanged,
   onClose,
   onSettingsUpdated,
   onUpdateStatusChange,
@@ -216,10 +288,27 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.4.0');
+  const [appVersion, setAppVersion] = useState<string>('1.5.0');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
     initialTab ?? 'appearance'
   );
+  const [customHexDraft, setCustomHexDraft] = useState<string>(
+    settings.accent_custom_hex || '#059669'
+  );
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingLoginBg, setUploadingLoginBg] = useState(false);
+  const [uploadingAvatarUserId, setUploadingAvatarUserId] = useState<number | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const loginBgInputRef = useRef<HTMLInputElement | null>(null);
+  const myAvatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Editable clinical aftercare recommendation templates
+  const [templates, setTemplates] = useState<RecommendationTemplate[]>([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [editingTemplateId, setEditingTemplateId] = useState<number | null>(null);
+  const [tplTitleDraft, setTplTitleDraft] = useState('');
+  const [tplContentDraft, setTplContentDraft] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -349,6 +438,7 @@ export function SettingsModal({
     setClinicCedulaDraft(settings.clinic_cedula ?? '');
     setConfirmafyDashDraft(settings.confirmafy_dashboard_url || 'https://app.confirmafy.com');
     setConfirmafyIcalDraft(settings.confirmafy_ical_url || '');
+    setCustomHexDraft(settings.accent_custom_hex || '#059669');
   }, [
     settings.custom_footer,
     settings.clinic_address,
@@ -358,6 +448,7 @@ export function SettingsModal({
     settings.clinic_cedula,
     settings.confirmafy_dashboard_url,
     settings.confirmafy_ical_url,
+    settings.accent_custom_hex,
   ]);
 
   useEffect(() => {
@@ -371,11 +462,222 @@ export function SettingsModal({
     setSigDraft(null);
     setResettingUserId(null);
     setResetPasswordDraft('');
+    setEditingTemplateId(null);
+    setTplTitleDraft('');
+    setTplContentDraft('');
     void refreshServerData();
+    void loadRecommendationTemplates();
     if (isAdmin) {
       void loadStaffList();
     }
   }, [open, isAdmin, initialTab]);
+
+  async function loadRecommendationTemplates() {
+    setLoadingTemplates(true);
+    try {
+      const list = await apiClient.listRecommendationTemplates();
+      setTemplates(list);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }
+
+  async function handleClinicLogoUpload(file: File) {
+    if (!isAdmin) return;
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await cropImageToSquareDataUrl(file, {
+        size: 360,
+        circular: true,
+        mime: 'image/png',
+      });
+      const res = await apiClient.uploadClinicLogo(dataUrl);
+      onSettingsUpdated(res.settings);
+      onBrandingChanged?.();
+      setFeedback({
+        type: 'success',
+        text: 'Logotipo de la clínica actualizado en toda la app y en los PDFs.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo subir el logotipo.',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleRestoreClinicLogo() {
+    if (!isAdmin) return;
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.restoreClinicLogo();
+      onSettingsUpdated(res.settings);
+      onBrandingChanged?.();
+      setFeedback({
+        type: 'success',
+        text: 'Logotipo original de Cuidando Tus Pies restaurado.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo restaurar el logotipo.',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleLoginBgUpload(file: File) {
+    setUploadingLoginBg(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await compressBackgroundImageDataUrl(file, 1440);
+      const res = await apiClient.uploadLoginBg(dataUrl);
+      onSettingsUpdated(res.settings);
+      onBrandingChanged?.();
+      setFeedback({
+        type: 'success',
+        text: 'Foto de fondo de inicio y bloqueo actualizada.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo subir la imagen de fondo.',
+      });
+    } finally {
+      setUploadingLoginBg(false);
+    }
+  }
+
+  async function handleDeleteLoginBg() {
+    setUploadingLoginBg(true);
+    setFeedback(null);
+    try {
+      const res = await apiClient.deleteLoginBg();
+      onSettingsUpdated(res.settings);
+      onBrandingChanged?.();
+      setFeedback({
+        type: 'success',
+        text: 'Foto de fondo eliminada. Se restauró el fondo predeterminado.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo eliminar el fondo.',
+      });
+    } finally {
+      setUploadingLoginBg(false);
+    }
+  }
+
+  async function handleAvatarUpload(userId: number, file: File) {
+    setUploadingAvatarUserId(userId);
+    setFeedback(null);
+    try {
+      const dataUrl = await cropImageToSquareDataUrl(file, {
+        size: 256,
+        circular: false,
+        mime: 'image/jpeg',
+      });
+      await apiClient.uploadUserAvatar(userId, dataUrl);
+      onBrandingChanged?.();
+      if (isAdmin) {
+        await loadStaffList();
+      }
+      setFeedback({
+        type: 'success',
+        text: 'Foto de perfil actualizada correctamente.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo subir la foto de perfil.',
+      });
+    } finally {
+      setUploadingAvatarUserId(null);
+    }
+  }
+
+  async function handleAvatarRemove(userId: number) {
+    setUploadingAvatarUserId(userId);
+    setFeedback(null);
+    try {
+      await apiClient.deleteUserAvatar(userId);
+      onBrandingChanged?.();
+      if (isAdmin) {
+        await loadStaffList();
+      }
+      setFeedback({
+        type: 'success',
+        text: 'Foto de perfil eliminada.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo eliminar la foto de perfil.',
+      });
+    } finally {
+      setUploadingAvatarUserId(null);
+    }
+  }
+
+  async function handleSaveRecommendationTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const titulo = tplTitleDraft.trim();
+    const contenido = tplContentDraft.trim();
+    if (!titulo || !contenido) {
+      setFeedback({ type: 'error', text: 'Escribe el título y el contenido de la plantilla.' });
+      return;
+    }
+    setSavingTemplate(true);
+    setFeedback(null);
+    try {
+      if (editingTemplateId !== null) {
+        await apiClient.updateRecommendationTemplate(editingTemplateId, { titulo, contenido });
+        setFeedback({ type: 'success', text: `Plantilla "${titulo}" actualizada.` });
+      } else {
+        await apiClient.createRecommendationTemplate({ titulo, contenido });
+        setFeedback({ type: 'success', text: `Plantilla "${titulo}" creada.` });
+      }
+      setEditingTemplateId(null);
+      setTplTitleDraft('');
+      setTplContentDraft('');
+      await loadRecommendationTemplates();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo guardar la plantilla.',
+      });
+    } finally {
+      setSavingTemplate(false);
+    }
+  }
+
+  async function handleDeleteRecommendationTemplate(tpl: RecommendationTemplate) {
+    if (!isAdmin) return;
+    try {
+      await apiClient.deleteRecommendationTemplate(tpl.id);
+      if (editingTemplateId === tpl.id) {
+        setEditingTemplateId(null);
+        setTplTitleDraft('');
+        setTplContentDraft('');
+      }
+      await loadRecommendationTemplates();
+      setFeedback({ type: 'success', text: `Plantilla "${tpl.titulo}" eliminada.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo eliminar la plantilla.',
+      });
+    }
+  }
 
   async function loadStaffList() {
     setLoadingStaff(true);
@@ -919,7 +1221,10 @@ export function SettingsModal({
           </nav>
 
           {/* Focused Right Panel */}
-          <div className="flex-1 space-y-5 overflow-y-auto p-6">
+          <div
+            key={activeSettingsTab}
+            className="animate-tab-enter flex-1 space-y-5 overflow-y-auto p-6"
+          >
           {feedback?.type === 'error' && (
             <div
               role="alert"
@@ -1046,7 +1351,7 @@ export function SettingsModal({
                           `Acento "${preset.label}" aplicado.`
                         )
                       }
-                      className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border-2 px-3 py-2 text-left transition ${
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border-2 px-3 py-2 text-left transition active:scale-[0.98] ${
                         active
                           ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -1068,6 +1373,36 @@ export function SettingsModal({
                     </button>
                   );
                 })}
+
+                {/* Custom Color Picker tile */}
+                <label
+                  className={`flex min-h-[54px] cursor-pointer items-center gap-2.5 rounded-xl border-2 px-3 py-2 text-left transition ${
+                    settings.accent_color === 'custom'
+                      ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                      : 'border-dashed border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <input
+                    type="color"
+                    value={customHexDraft}
+                    disabled={savingPref}
+                    onChange={(e) => {
+                      const hex = e.target.value;
+                      setCustomHexDraft(hex);
+                      void handleUpdatePreference(
+                        { accent_color: 'custom', accent_custom_hex: hex },
+                        `Color personalizado ${hex.toUpperCase()} aplicado.`
+                      );
+                    }}
+                    className="h-7 w-7 shrink-0 cursor-pointer rounded-full border-0 bg-transparent p-0"
+                  />
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-extrabold">Color personalizado</span>
+                    <span className="block truncate font-mono text-[10px] text-slate-500">
+                      {customHexDraft.toUpperCase()}
+                    </span>
+                  </span>
+                </label>
               </div>
             </section>
 
@@ -1119,54 +1454,249 @@ export function SettingsModal({
             </section>
           </div>
 
-          {/* Section 1C: Dictado por voz (Micrófono) toggle */}
-          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+          {/* Section 1C: Dictado por voz & Animaciones suaves / Reducidas */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                      settings.dictation_enabled !== false
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-slate-200 text-slate-500'
+                    }`}
+                  >
+                    {settings.dictation_enabled !== false ? (
+                      <Mic className="h-5 w-5" />
+                    ) : (
+                      <MicOff className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Dictado por voz (micrófono)</h3>
+                    <p className="text-xs text-slate-500">
+                      Muestra u oculta el botón del micrófono en campos de texto.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => {
+                    const next = settings.dictation_enabled === false;
+                    setDictationEnabled(next);
+                    void handleUpdatePreference(
+                      { dictation_enabled: next },
+                      next
+                        ? 'Botón de micrófono activado en los campos de texto.'
+                        : 'Botón de micrófono desactivado y oculto.'
+                    );
+                  }}
+                  className={`min-h-[40px] rounded-xl px-3.5 text-xs font-extrabold transition active:scale-[0.98] ${
                     settings.dictation_enabled !== false
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-slate-200 text-slate-500'
+                      ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  {settings.dictation_enabled !== false ? (
-                    <Mic className="h-5 w-5" />
-                  ) : (
-                    <MicOff className="h-5 w-5" />
-                  )}
+                  {settings.dictation_enabled !== false ? 'Visible' : 'Oculto'}
+                </button>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Animaciones de interfaz</h3>
+                    <p className="text-xs text-slate-500">
+                      Transiciones suaves 60fps o modo reducido sin movimiento.
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => {
+                    const nextReduced = !settings.reduced_motion;
+                    void handleUpdatePreference(
+                      { reduced_motion: nextReduced },
+                      nextReduced
+                        ? 'Modo de animaciones reducidas activado.'
+                        : 'Animaciones suaves activadas.'
+                    );
+                  }}
+                  className={`min-h-[40px] rounded-xl px-3.5 text-xs font-extrabold transition active:scale-[0.98] ${
+                    !settings.reduced_motion
+                      ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {settings.reduced_motion ? 'Reducidas' : 'Suaves'}
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Section 1D: Pantalla de inicio preferida & Estilo de PDF */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Home className="h-5 w-5 text-emerald-600" />
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Dictado por voz (botón de micrófono)
-                  </h3>
+                  <h3 className="text-base font-bold text-slate-900">Pantalla de inicio preferida</h3>
                   <p className="text-xs text-slate-500">
-                    Muestra u oculta el botón del micrófono en todos los campos de texto de la
-                    aplicación.
+                    Módulo que se abre automáticamente al iniciar sesión.
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={savingPref}
-                onClick={() => {
-                  const next = settings.dictation_enabled === false;
-                  setDictationEnabled(next);
-                  void handleUpdatePreference(
-                    { dictation_enabled: next },
-                    next
-                      ? 'Botón de micrófono activado en los campos de texto.'
-                      : 'Botón de micrófono desactivado y oculto.'
+              <div className="grid grid-cols-2 gap-2">
+                {START_PAGE_OPTIONS.map((opt) => {
+                  const active = (settings.default_start_page ?? 'patients') === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={savingPref}
+                      onClick={() =>
+                        void handleUpdatePreference(
+                          { default_start_page: opt.value },
+                          `Pantalla inicial configurada en "${opt.label}".`
+                        )
+                      }
+                      className={`rounded-xl border-2 px-3 py-2.5 text-left transition active:scale-[0.98] ${
+                        active
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">{opt.label}</span>
+                      <span className="block text-[10px] text-slate-500">{opt.desc}</span>
+                    </button>
                   );
-                }}
-                className={`min-h-[42px] rounded-xl px-4 text-xs font-extrabold transition ${
-                  settings.dictation_enabled !== false
-                    ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {settings.dictation_enabled !== false ? 'Activo (Visible)' : 'Desactivado (Oculto)'}
-              </button>
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <FileText className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Estilo de PDF</h3>
+                  <p className="text-xs text-slate-500">
+                    Aplica a Tickets, Consentimientos, Mapas Podales y Resúmenes.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {PDF_STYLE_OPTIONS.map((opt) => {
+                  const active = (settings.pdf_style ?? 'color') === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={savingPref}
+                      onClick={() =>
+                        void handleUpdatePreference(
+                          { pdf_style: opt.value },
+                          `Estilo de PDF cambiado a "${opt.label}".`
+                        )
+                      }
+                      className={`rounded-xl border-2 px-3.5 py-2.5 text-left transition active:scale-[0.98] ${
+                        active
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">{opt.label}</span>
+                      <span className="block text-[11px] text-slate-500">{opt.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+
+          {/* Section 1E: Fondo de inicio y bloqueo */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ImageIcon className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Fondo de inicio y bloqueo</h3>
+                  <p className="text-xs text-slate-500">
+                    Personaliza la vista de inicio de sesión y la pantalla bloqueada (Ctrl+L).
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={loginBgInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleLoginBgUpload(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingLoginBg}
+                  onClick={() => loginBgInputRef.current?.click()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{uploadingLoginBg ? 'Subiendo...' : 'Subir foto'}</span>
+                </button>
+                {settings.has_login_bg && (
+                  <button
+                    type="button"
+                    disabled={uploadingLoginBg}
+                    onClick={() => void handleDeleteLoginBg()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Restaurar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {LOGIN_BG_OPTIONS.map((opt) => {
+                const active = (settings.login_bg_mode ?? 'gradient') === opt.value;
+                const needsPhoto = opt.value === 'custom_photo' && !settings.has_login_bg;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={savingPref}
+                    onClick={() => {
+                      if (needsPhoto) {
+                        loginBgInputRef.current?.click();
+                        return;
+                      }
+                      void handleUpdatePreference(
+                        { login_bg_mode: opt.value },
+                        `Fondo "${opt.label}" aplicado.`
+                      );
+                    }}
+                    className={`rounded-xl border-2 px-3.5 py-2.5 text-left transition active:scale-[0.98] ${
+                      active
+                        ? 'border-emerald-700 bg-emerald-50 text-emerald-900 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="block text-xs font-extrabold">{opt.label}</span>
+                    <span className="block text-[10px] text-slate-500">
+                      {needsPhoto ? 'Toca para subir una foto local' : opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </section>
           </>
@@ -1227,10 +1757,66 @@ export function SettingsModal({
           </section>
           )}
 
-          {/* TAB 2A: CLÍNICA Y FIRMA — Loyalty Program + Clinic Metadata + Custom Footer */}
+          {/* TAB 2A: CLÍNICA Y FIRMA — Custom Logo (Admin) + Loyalty (Admin-only!) + Clinic Metadata + Templates */}
           {activeSettingsTab === 'clinic' && (
           <>
-          {/* Configurable Loyalty Program Threshold */}
+          {/* Admin-only Custom Clinic Logo */}
+          {isAdmin && (
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={logoSrc || './assets/logo.png'}
+                  alt="Logotipo actual"
+                  className="keep-circle h-16 w-16 shrink-0 rounded-full bg-white object-cover shadow-md ring-2 ring-emerald-200"
+                />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Logotipo de la clínica</h3>
+                  <p className="text-xs text-slate-500">
+                    Se recorta automáticamente en círculo y aparece en la barra lateral, inicio de
+                    sesión y todos los PDFs.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleClinicLogoUpload(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingLogo}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Camera className="h-4 w-4" />
+                  <span>{uploadingLogo ? 'Procesando...' : 'Cambiar logotipo'}</span>
+                </button>
+                {settings.has_custom_logo && (
+                  <button
+                    type="button"
+                    disabled={uploadingLogo}
+                    onClick={() => void handleRestoreClinicLogo()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Restaurar logo original</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+          )}
+
+          {/* Configurable Loyalty Program Threshold — STRICTLY ADMIN ONLY */}
+          {isAdmin && (
           <section className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -1242,11 +1828,9 @@ export function SettingsModal({
                     <h3 className="text-base font-bold text-slate-900">
                       Programa de Lealtad ({settings.loyalty_threshold ?? 6}+1)
                     </h3>
-                    {!isAdmin && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
-                        Solo Administradora
-                      </span>
-                    )}
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
+                      Solo Administradora
+                    </span>
                   </div>
                   <p className="text-xs text-slate-600">
                     Define cuántas consultas pagadas necesita un paciente para obtener su siguiente
@@ -1258,7 +1842,7 @@ export function SettingsModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={!isAdmin || savingPref || (settings.loyalty_threshold ?? 6) <= 2}
+                  disabled={savingPref || (settings.loyalty_threshold ?? 6) <= 2}
                   onClick={() => {
                     const next = Math.max(2, (settings.loyalty_threshold ?? 6) - 1);
                     setLoyaltyThreshold(next);
@@ -1267,7 +1851,7 @@ export function SettingsModal({
                       `Programa de Lealtad actualizado a ${next}+1 (${next + 1}ª consulta gratis).`
                     );
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 active:scale-95 disabled:opacity-40"
                 >
                   −
                 </button>
@@ -1276,7 +1860,7 @@ export function SettingsModal({
                 </span>
                 <button
                   type="button"
-                  disabled={!isAdmin || savingPref || (settings.loyalty_threshold ?? 6) >= 20}
+                  disabled={savingPref || (settings.loyalty_threshold ?? 6) >= 20}
                   onClick={() => {
                     const next = Math.min(20, (settings.loyalty_threshold ?? 6) + 1);
                     setLoyaltyThreshold(next);
@@ -1285,13 +1869,14 @@ export function SettingsModal({
                       `Programa de Lealtad actualizado a ${next}+1 (${next + 1}ª consulta gratis).`
                     );
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 active:scale-95 disabled:opacity-40"
                 >
                   +
                 </button>
               </div>
             </div>
           </section>
+          )}
 
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -1491,6 +2076,121 @@ export function SettingsModal({
                 </div>
               )}
             </form>
+          </section>
+
+          {/* Editable Clinical Aftercare Recommendation Templates */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Mis plantillas de recomendaciones ({templates.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Aparecen como botones rápidos de 1 toque dentro de Nueva Consulta para llenar
+                    recomendaciones en casa.
+                  </p>
+                </div>
+              </div>
+              {loadingTemplates && <span className="text-xs text-slate-400">Cargando...</span>}
+            </div>
+
+            <div className="space-y-2">
+              {templates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-extrabold text-slate-900">{tpl.titulo}</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-slate-600">{tpl.contenido}</p>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTemplateId(tpl.id);
+                          setTplTitleDraft(tpl.titulo);
+                          setTplContentDraft(tpl.contenido);
+                        }}
+                        title="Editar plantilla"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRecommendationTemplate(tpl)}
+                        title="Eliminar plantilla"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {isAdmin && (
+              <form
+                onSubmit={(e) => void handleSaveRecommendationTemplate(e)}
+                className="mt-3 space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3.5"
+              >
+                <p className="text-xs font-extrabold text-emerald-900">
+                  {editingTemplateId !== null
+                    ? 'Editando plantilla seleccionada'
+                    : 'Agregar nueva plantilla de recomendaciones'}
+                </p>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={tplTitleDraft}
+                  onChange={(e) => setTplTitleDraft(e.target.value)}
+                  placeholder="Título corto (ej. Post-Ortonixia, Cuidado de uña encarnada)"
+                  className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={tplContentDraft}
+                  onChange={(e) => setTplContentDraft(e.target.value)}
+                  placeholder="Texto completo que se insertará en Recomendaciones para casa..."
+                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+                <div className="flex justify-end gap-2">
+                  {editingTemplateId !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTemplateId(null);
+                        setTplTitleDraft('');
+                        setTplContentDraft('');
+                      }}
+                      className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancelar edición
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingTemplate || !tplTitleDraft.trim() || !tplContentDraft.trim()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>
+                      {savingTemplate
+                        ? 'Guardando...'
+                        : editingTemplateId !== null
+                        ? 'Actualizar plantilla'
+                        : 'Agregar plantilla'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
           </>
           )}
@@ -2000,6 +2700,64 @@ export function SettingsModal({
               </div>
             </div>
 
+            {/* Own profile photo (avatar) */}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-3">
+                <div className="keep-circle flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-emerald-700 ring-2 ring-emerald-200">
+                  {user.has_avatar ? (
+                    <img
+                      src={`${apiBaseUrl}/api/auth/users/${user.id}/avatar?v=${brandingVersion}`}
+                      alt={user.nombre_completo}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <UserCircle2 className="h-7 w-7" />
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                    Mi foto de perfil ({user.nombre_completo})
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Se muestra en la pantalla de inicio, pantalla bloqueada y barra lateral.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={myAvatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleAvatarUpload(user.id, file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingAvatarUserId === user.id}
+                  onClick={() => myAvatarInputRef.current?.click()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>{uploadingAvatarUserId === user.id ? 'Subiendo...' : 'Subir foto'}</span>
+                </button>
+                {user.has_avatar && (
+                  <button
+                    type="button"
+                    disabled={uploadingAvatarUserId === user.id}
+                    onClick={() => void handleAvatarRemove(user.id)}
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-600 hover:bg-red-50 hover:text-red-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Quitar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* Change own password */}
             <form
               onSubmit={(e) => void handleChangePassword(e)}
@@ -2066,7 +2824,18 @@ export function SettingsModal({
                       className="rounded-xl border border-slate-200 bg-slate-50 p-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
+                        <div className="flex items-center gap-2.5">
+                          <div className="keep-circle flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-emerald-700 ring-1 ring-slate-200">
+                            {member.has_avatar ? (
+                              <img
+                                src={`${apiBaseUrl}/api/auth/users/${member.id}/avatar?v=${brandingVersion}`}
+                                alt={member.nombre_completo}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <UserCircle2 className="h-5 w-5" />
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-extrabold text-slate-900">
                               {member.nombre_completo}
@@ -2096,6 +2865,23 @@ export function SettingsModal({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <label
+                            title="Subir o cambiar foto de perfil"
+                            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            <span>Foto</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) void handleAvatarUpload(member.id, file);
+                              }}
+                            />
+                          </label>
                           <button
                             type="button"
                             onClick={() => {

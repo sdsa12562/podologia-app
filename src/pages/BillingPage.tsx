@@ -1030,7 +1030,7 @@ export function BillingPage({
 
                   <div className="flex flex-wrap gap-2">
                     {selectedPatient.es_vip === 1 && (
-                      <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-1 text-xs font-extrabold text-amber-950 shadow-sm">
+                      <span className="animate-vip-sheen inline-flex items-center gap-1 rounded-lg border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-1 text-xs font-extrabold text-amber-950 shadow-sm">
                         <Star className="h-3.5 w-3.5 fill-amber-700 text-amber-800" />
                         VIP
                         {selectedPatient.precio_congelado_vip !== null
@@ -1232,7 +1232,7 @@ export function BillingPage({
                   return (
                     <div
                       key={svc.id}
-                      className={`flex min-h-[54px] items-center gap-1.5 rounded-2xl border pr-2 transition ${
+                      className={`flex min-h-[54px] items-center gap-1.5 rounded-2xl border pr-2 transition active:scale-[0.98] ${
                         isVipHighlight
                           ? 'border-amber-400 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 shadow-sm hover:border-amber-500 hover:from-amber-200 hover:to-yellow-100'
                           : 'border-slate-200 bg-slate-50 hover:border-emerald-400 hover:bg-emerald-50'
@@ -1380,7 +1380,7 @@ export function BillingPage({
                     return (
                       <div
                         key={line.key}
-                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                        className="animate-cart-item-in flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
                       >
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-xs font-bold text-slate-900">
@@ -1646,7 +1646,9 @@ export function BillingPage({
                 )}
                 <div className="flex justify-between text-lg font-extrabold text-slate-900">
                   <span>Total a cobrar</span>
-                  <span>{formatMxn(total)}</span>
+                  <span key={total} className="animate-total-pulse">
+                    {formatMxn(total)}
+                  </span>
                 </div>
                 {cambio > 0 && (
                   <div className="flex justify-between rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">

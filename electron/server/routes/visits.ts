@@ -132,7 +132,7 @@ function sanitizePodograma(value: unknown): PodogramaData {
     if (
       !VALID_FEET.has(foot) ||
       !VALID_VIEWS.has(view) ||
-      !VALID_FINDING_TYPES.has(type) ||
+      (!VALID_FINDING_TYPES.has(type) && !/^custom_[a-z0-9_]{1,48}$/.test(String(type))) ||
       !Number.isFinite(x) ||
       !Number.isFinite(y)
     ) {

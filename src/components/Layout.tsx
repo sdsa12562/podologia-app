@@ -50,6 +50,8 @@ interface LayoutProps {
   onLogout: () => void;
   badges?: SidebarBadges;
   customFooter?: string;
+  logoSrc?: string;
+  userAvatarSrc?: string | null;
   children: ReactNode;
 }
 
@@ -117,6 +119,8 @@ export function Layout({
   onLogout,
   badges,
   customFooter,
+  logoSrc,
+  userAvatarSrc,
   children,
 }: LayoutProps) {
   const [collapsed, setCollapsed] = useState<boolean>(
@@ -193,7 +197,7 @@ export function Layout({
     >
       {/* Touch-friendly Clinical Sidebar (viewport-locked, collapsible icon-rail, sticky bottom) */}
       <aside
-        className={`sticky flex shrink-0 flex-col border-r border-slate-200 bg-white shadow-sm transition-[width] duration-200 ${
+        className={`sticky flex shrink-0 flex-col border-r border-slate-200 bg-white shadow-sm transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           hasFramelessBar ? 'top-9 h-[calc(100vh-36px)]' : 'top-0 h-screen'
         } ${collapsed ? 'w-20' : 'w-72'}`}
       >
@@ -206,14 +210,14 @@ export function Layout({
           <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between gap-2'}`}>
             <div className="flex min-w-0 items-center gap-3">
               <img
-                src="./assets/logo.png"
+                src={logoSrc || './assets/logo.png'}
                 alt="Cuidando Tus Pies"
-                className={`keep-circle shrink-0 rounded-full object-cover shadow-sm ring-2 ring-emerald-200 ${
+                className={`keep-circle shrink-0 rounded-full object-cover shadow-sm ring-2 ring-emerald-200 transition-all duration-200 ${
                   collapsed ? 'h-10 w-10' : 'h-11 w-11'
                 }`}
               />
               {!collapsed && (
-                <div className="min-w-0">
+                <div className="min-w-0 animate-tab-enter">
                   <h1 className="truncate text-base font-extrabold tracking-tight text-slate-900">
                     Cuidando Tus Pies
                   </h1>
@@ -319,10 +323,10 @@ export function Layout({
                           onClick={() => onSelectNav(item.key)}
                           title={item.label}
                           aria-label={item.label}
-                          className={`relative mx-auto flex h-12 w-12 items-center justify-center rounded-xl transition ${
+                          className={`relative mx-auto flex h-12 w-12 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.96] ${
                             active
                               ? 'bg-emerald-700 text-white shadow-sm'
-                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                              : 'text-slate-600 hover:scale-105 hover:bg-slate-100 hover:text-slate-900'
                           }`}
                         >
                           <Icon className="h-5 w-5" />
@@ -342,10 +346,10 @@ export function Layout({
                         key={item.key}
                         type="button"
                         onClick={() => onSelectNav(item.key)}
-                        className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-sm font-semibold transition ${
+                        className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-sm font-semibold transition-all duration-150 active:scale-[0.98] ${
                           active
                             ? 'bg-emerald-700 text-white shadow-sm'
-                            : 'text-slate-700 hover:bg-slate-100'
+                            : 'text-slate-700 hover:translate-x-[2px] hover:bg-slate-100'
                         }`}
                       >
                         <span className="flex min-w-0 items-center gap-3">
@@ -381,9 +385,15 @@ export function Layout({
             <div className="flex flex-col items-center gap-2">
               <div
                 title={`${user.nombre_completo} · ${roleLabel}`}
-                className="keep-circle flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-800"
+                className="keep-circle flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-emerald-800 ring-2 ring-emerald-200/70"
               >
-                {isAdmin ? (
+                {userAvatarSrc ? (
+                  <img
+                    src={userAvatarSrc}
+                    alt={user.nombre_completo}
+                    className="h-full w-full object-cover"
+                  />
+                ) : isAdmin ? (
                   <ShieldCheck className="h-5 w-5" />
                 ) : (
                   <UserCircle2 className="h-5 w-5" />
@@ -442,8 +452,14 @@ export function Layout({
               )}
 
               <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3">
-                <div className="keep-circle flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
-                  {isAdmin ? (
+                <div className="keep-circle flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-emerald-800 ring-2 ring-emerald-200/70">
+                  {userAvatarSrc ? (
+                    <img
+                      src={userAvatarSrc}
+                      alt={user.nombre_completo}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : isAdmin ? (
                     <ShieldCheck className="h-5 w-5" />
                   ) : (
                     <UserCircle2 className="h-5 w-5" />

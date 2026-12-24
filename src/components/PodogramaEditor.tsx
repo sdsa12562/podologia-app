@@ -1,12 +1,15 @@
-import { RotateCcw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { apiClient } from '../api/client';
 import type {
+  CustomPodogramaFinding,
   PodogramaData,
   PodogramaFindingType,
   PodogramaFoot,
   PodogramaMarker,
   PodogramaView,
 } from '../types';
+import { toast } from './ToastProvider';
 import { VoiceDictationButton } from './VoiceDictationButton';
 
 export interface FindingToolMeta {
@@ -15,6 +18,7 @@ export interface FindingToolMeta {
   shortLabel: string;
   color: string;
   badgeClass: string;
+  isCustom?: boolean;
 }
 
 export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
@@ -172,16 +176,9 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
     color: '#0369a1',
     badgeClass: 'bg-sky-200 text-sky-950 border-sky-400',
   },
-  {
-    type: 'otro',
-    label: 'Otro hallazgo',
-    shortLabel: 'Otro',
-    color: '#475569',
-    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
-  },
 ];
 
-const LEGACY_FINDING_META: Partial<Record<PodogramaFindingType, FindingToolMeta>> = {
+const LEGACY_FINDING_META: Record<string, FindingToolMeta> = {
   fisura: {
     type: 'fisura',
     label: 'Fisura / Grieta',
@@ -196,14 +193,70 @@ const LEGACY_FINDING_META: Partial<Record<PodogramaFindingType, FindingToolMeta>
     color: '#2563eb',
     badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
   },
+  otro: {
+    type: 'otro',
+    label: 'Hallazgo clínico',
+    shortLabel: 'Hallazgo',
+    color: '#475569',
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+  },
 };
 
+const NEW_FINDING_SWATCHES = [
+  '#0f766e',
+  '#be185d',
+  '#7c3aed',
+  '#dc2626',
+  '#ea580c',
+  '#d97706',
+  '#16a34a',
+  '#0284c7',
+  '#4f46e5',
+  '#334155',
+];
+
+// Shared runtime cache for custom & hidden hallazgos across all PodogramaEditor instances
+let cachedCustomFindings: CustomPodogramaFinding[] = [];
+let cachedHiddenFindings: string[] = [];
+let hasFetchedFindingsConfig = false;
+const findingsListeners = new Set<() => void>();
+
+function notifyFindingsListeners() {
+  for (const fn of findingsListeners) {
+    fn();
+  }
+}
+
+async function ensureFindingsConfigLoaded() {
+  if (hasFetchedFindingsConfig) return;
+  hasFetchedFindingsConfig = true;
+  try {
+    const cfg = await apiClient.getPodogramaFindingsConfig();
+    cachedCustomFindings = cfg.custom_findings ?? [];
+    cachedHiddenFindings = cfg.hidden_findings ?? [];
+    notifyFindingsListeners();
+  } catch {
+    hasFetchedFindingsConfig = false;
+  }
+}
+
+function customFindingToMeta(f: CustomPodogramaFinding): FindingToolMeta {
+  return {
+    type: f.type,
+    label: f.label,
+    shortLabel: f.label,
+    color: f.color,
+    badgeClass: 'bg-slate-100 text-slate-900 border-slate-300',
+    isCustom: true,
+  };
+}
+
 export function getFindingMeta(type: PodogramaFindingType): FindingToolMeta {
-  return (
-    PODOLOGIA_FINDING_TOOLS.find((t) => t.type === type) ??
-    LEGACY_FINDING_META[type] ??
-    PODOLOGIA_FINDING_TOOLS[PODOLOGIA_FINDING_TOOLS.length - 1]
-  );
+  const builtIn = PODOLOGIA_FINDING_TOOLS.find((t) => t.type === type);
+  if (builtIn) return builtIn;
+  const custom = cachedCustomFindings.find((c) => c.type === type);
+  if (custom) return customFindingToMeta(custom);
+  return LEGACY_FINDING_META[String(type)] ?? LEGACY_FINDING_META.otro;
 }
 
 export function getFootImageSrc(foot: PodogramaFoot, view: PodogramaView): string {
@@ -258,10 +311,12 @@ interface FootCanvasCardProps {
   view: PodogramaView;
   markers: PodogramaMarker[];
   allMarkers: PodogramaMarker[];
+  selectedMarkerId?: string | null;
   readOnly?: boolean;
   large?: boolean;
   onPlaceMarker?: (foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number) => void;
   onRemoveMarker?: (markerId: string) => void;
+  onSelectMarker?: (markerId: string) => void;
 }
 
 export function FootCanvasCard({
@@ -269,10 +324,12 @@ export function FootCanvasCard({
   view,
   markers,
   allMarkers,
+  selectedMarkerId,
   readOnly = false,
   large = false,
   onPlaceMarker,
   onRemoveMarker,
+  onSelectMarker,
 }: FootCanvasCardProps) {
   const heading = `${foot === 'derecho' ? 'PIE DERECHO' : 'PIE IZQUIERDO'} · ${
     view === 'dorsal' ? 'DORSAL' : 'PLANTAR'
@@ -310,6 +367,7 @@ export function FootCanvasCard({
         {markers.map((marker) => {
           const globalIndex = allMarkers.findIndex((m) => m.id === marker.id) + 1;
           const meta = getFindingMeta(marker.type);
+          const isSelected = selectedMarkerId === marker.id;
           return (
             <button
               key={marker.id}
@@ -318,6 +376,8 @@ export function FootCanvasCard({
                 e.stopPropagation();
                 if (!readOnly && onRemoveMarker) {
                   onRemoveMarker(marker.id);
+                } else if (onSelectMarker) {
+                  onSelectMarker(marker.id);
                 }
               }}
               style={{
@@ -325,11 +385,19 @@ export function FootCanvasCard({
                 top: `${marker.y}%`,
                 backgroundColor: meta.color,
               }}
-              className={`group keep-circle absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition-transform duration-150 hover:z-[60] focus-visible:z-[60] hover:scale-125 ${
+              className={`group keep-circle animate-pin-pop absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-extrabold text-white shadow-md transition-transform duration-150 hover:z-[60] focus-visible:z-[60] hover:scale-125 ${
                 large ? 'h-8 w-8 text-xs' : 'h-6 w-6 text-[10px]'
               } ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
             >
-              <span>{globalIndex}</span>
+              {/* Subtle pulsing ring on currently selected / most recently placed marker */}
+              {isSelected && (
+                <span
+                  aria-hidden="true"
+                  style={{ borderColor: meta.color }}
+                  className="keep-circle animate-pin-pulse pointer-events-none absolute -inset-1 rounded-full border-2"
+                />
+              )}
+              <span className="relative z-10">{globalIndex}</span>
               {/* Subtle animated hover tooltip — always overlaps every other pinpoint */}
               <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                 #{globalIndex} · {meta.shortLabel}
@@ -371,13 +439,67 @@ export function PodogramaEditor({
   readOnly = false,
   layoutMode = 'grid',
 }: PodogramaEditorProps) {
+  const [, setConfigTick] = useState(0);
   const [selectedTool, setSelectedTool] = useState<PodogramaFindingType>('hiperqueratosis');
   const [activeViewIdx, setActiveViewIdx] = useState(0); // PI dorsal default (PI + PI, PD + PD)
+  const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
+
+  // Add-hallazgo modal state
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [newFindingLabel, setNewFindingLabel] = useState('');
+  const [newFindingColor, setNewFindingColor] = useState('#0f766e');
+  const [savingFinding, setSavingFinding] = useState(false);
+
+  // Right-click context menu on hallazgo chips
+  const [contextMenu, setContextMenu] = useState<{
+    tool: FindingToolMeta;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const onUpdate = () => setConfigTick((t) => t + 1);
+    findingsListeners.add(onUpdate);
+    void ensureFindingsConfigLoaded();
+    return () => {
+      findingsListeners.delete(onUpdate);
+    };
+  }, []);
+
+  // Dismiss right-click context menu on click or Escape
+  useEffect(() => {
+    if (!contextMenu) return;
+    function handleClose() {
+      setContextMenu(null);
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setContextMenu(null);
+    }
+    window.addEventListener('click', handleClose);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [contextMenu]);
+
+  const activeTools: FindingToolMeta[] = [
+    ...PODOLOGIA_FINDING_TOOLS.filter((t) => !cachedHiddenFindings.includes(String(t.type))),
+    ...cachedCustomFindings.map(customFindingToMeta),
+  ];
+
+  // Keep selectedTool valid if the active one was deleted
+  useEffect(() => {
+    if (activeTools.length > 0 && !activeTools.some((t) => t.type === selectedTool)) {
+      setSelectedTool(activeTools[0].type);
+    }
+  }, [activeTools.length, selectedTool]);
 
   function handlePlaceMarker(foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number) {
     if (!onChange) return;
+    const newId = `mk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newMarker: PodogramaMarker = {
-      id: `mk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: newId,
       foot,
       view,
       x: xPct,
@@ -385,6 +507,7 @@ export function PodogramaEditor({
       type: selectedTool,
       zone: inferFootZoneName(foot, view, xPct, yPct),
     };
+    setSelectedMarkerId(newId);
     onChange({
       ...value,
       markers: [...value.markers, newMarker],
@@ -393,6 +516,7 @@ export function PodogramaEditor({
 
   function handleRemoveMarker(markerId: string) {
     if (!onChange) return;
+    if (selectedMarkerId === markerId) setSelectedMarkerId(null);
     onChange({
       ...value,
       markers: value.markers.filter((m) => m.id !== markerId),
@@ -409,7 +533,48 @@ export function PodogramaEditor({
 
   function handleClearAll() {
     if (!onChange) return;
+    setSelectedMarkerId(null);
     onChange({ ...value, markers: [] });
+  }
+
+  async function handleAddCustomFinding(e: React.FormEvent) {
+    e.preventDefault();
+    const label = newFindingLabel.trim();
+    if (label.length < 2) {
+      toast.warning('Escribe el nombre del hallazgo (mínimo 2 caracteres).');
+      return;
+    }
+    setSavingFinding(true);
+    try {
+      const res = await apiClient.addCustomPodogramaFinding({
+        label,
+        color: newFindingColor,
+      });
+      cachedCustomFindings = res.custom_findings;
+      cachedHiddenFindings = res.hidden_findings;
+      notifyFindingsListeners();
+      setSelectedTool(res.finding.type);
+      setNewFindingLabel('');
+      setAddModalOpen(false);
+      toast.success(`Hallazgo "${res.finding.label}" agregado.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo agregar el hallazgo.');
+    } finally {
+      setSavingFinding(false);
+    }
+  }
+
+  async function handleDeleteFindingTool(tool: FindingToolMeta) {
+    setContextMenu(null);
+    try {
+      const res = await apiClient.deletePodogramaFinding(String(tool.type));
+      cachedCustomFindings = res.custom_findings;
+      cachedHiddenFindings = res.hidden_findings;
+      notifyFindingsListeners();
+      toast.info(`Hallazgo "${tool.shortLabel}" eliminado del selector.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo eliminar el hallazgo.');
+    }
   }
 
   const activeTab = VIEW_TABS[activeViewIdx] ?? VIEW_TABS[0];
@@ -420,13 +585,16 @@ export function PodogramaEditor({
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              1. Elige el hallazgo y toca el punto exacto en el pie
+              1. Elige el hallazgo y toca el punto exacto en el pie{' '}
+              <span className="font-normal normal-case text-slate-400">
+                (clic derecho en un hallazgo para eliminarlo)
+              </span>
             </p>
             {value.markers.length > 0 && (
               <button
                 type="button"
                 onClick={handleClearAll}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 active:scale-[0.98]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Limpiar marcas ({value.markers.length})</span>
@@ -435,27 +603,167 @@ export function PodogramaEditor({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {PODOLOGIA_FINDING_TOOLS.map((tool) => {
+            {activeTools.map((tool) => {
               const active = selectedTool === tool.type;
               return (
                 <button
                   key={tool.type}
                   type="button"
                   onClick={() => setSelectedTool(tool.type)}
-                  className={`inline-flex min-h-[42px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({ tool, x: e.clientX, y: e.clientY });
+                  }}
+                  title={`${tool.label} — Clic derecho para eliminar`}
+                  className={`inline-flex min-h-[42px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold transition active:scale-[0.97] ${
                     active
                       ? 'border-emerald-900 bg-emerald-900 text-white shadow-sm'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                   }`}
                 >
                   <span
-                    className="h-3 w-3 shrink-0 rounded-full border border-white/70"
+                    className="keep-circle h-3 w-3 shrink-0 rounded-full border border-white/70"
                     style={{ backgroundColor: tool.color }}
                   />
                   <span>{tool.shortLabel}</span>
                 </button>
               );
             })}
+
+            {/* "+" button to add a custom hallazgo */}
+            <button
+              type="button"
+              onClick={() => {
+                setNewFindingLabel('');
+                setNewFindingColor('#0f766e');
+                setAddModalOpen(true);
+              }}
+              title="Agregar nuevo hallazgo personalizado"
+              aria-label="Agregar nuevo hallazgo"
+              className="keep-circle inline-flex h-[42px] w-[42px] items-center justify-center rounded-full border-2 border-dashed border-emerald-400 bg-emerald-50/70 text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-100 active:scale-95"
+            >
+              <Plus className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Right-click context menu to delete a hallazgo */}
+      {contextMenu && (
+        <div
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 220),
+            top: Math.min(contextMenu.y, window.innerHeight - 90),
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="animate-modal-pop fixed z-[90] min-w-[200px] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+        >
+          <div className="flex items-center gap-2 border-b border-slate-100 px-2.5 py-1.5 text-[11px] font-bold text-slate-500">
+            <span
+              className="keep-circle h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: contextMenu.tool.color }}
+            />
+            <span className="truncate">{contextMenu.tool.shortLabel}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDeleteFindingTool(contextMenu.tool)}
+            className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold text-red-700 transition hover:bg-red-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Eliminar hallazgo</span>
+          </button>
+        </div>
+      )}
+
+      {/* Mini modal to create a custom hallazgo */}
+      {addModalOpen && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setAddModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h4 className="text-base font-extrabold text-slate-900">Agregar hallazgo</h4>
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleAddCustomFinding(e)} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Nombre del hallazgo
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={48}
+                  value={newFindingLabel}
+                  onChange={(e) => setNewFindingLabel(e.target.value)}
+                  placeholder="Ej. Fascitis plantar, Onicauxis, Talalgia..."
+                  className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                  Color del marcador
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {NEW_FINDING_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      onClick={() => setNewFindingColor(swatch)}
+                      style={{ backgroundColor: swatch }}
+                      className={`keep-circle h-7 w-7 rounded-full border-2 transition active:scale-90 ${
+                        newFindingColor.toLowerCase() === swatch
+                          ? 'scale-110 border-slate-900 ring-2 ring-emerald-200'
+                          : 'border-white shadow-sm'
+                      }`}
+                      aria-label={`Color ${swatch}`}
+                    />
+                  ))}
+                  <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600">
+                    <input
+                      type="color"
+                      value={newFindingColor}
+                      onChange={(e) => setNewFindingColor(e.target.value)}
+                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span>Otro</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingFinding || newFindingLabel.trim().length < 2}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{savingFinding ? 'Agregando...' : 'Agregar'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -481,7 +789,7 @@ export function PodogramaEditor({
                       key={tab.label}
                       type="button"
                       onClick={() => setActiveViewIdx(idx)}
-                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition ${
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition active:scale-[0.98] ${
                         isSelected
                           ? 'border-sky-800 bg-sky-800 text-white shadow-sm'
                           : 'border-sky-200 bg-white text-slate-700 hover:bg-sky-50'
@@ -490,7 +798,7 @@ export function PodogramaEditor({
                       <span>{tab.label}</span>
                       {count > 0 && (
                         <span
-                          className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
+                          className={`keep-circle flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
                             isSelected ? 'bg-white text-sky-900' : 'bg-sky-100 text-sky-900'
                           }`}
                         >
@@ -519,7 +827,7 @@ export function PodogramaEditor({
                       key={tab.label}
                       type="button"
                       onClick={() => setActiveViewIdx(idx)}
-                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition ${
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-extrabold transition active:scale-[0.98] ${
                         isSelected
                           ? 'border-emerald-900 bg-emerald-900 text-white shadow-sm'
                           : 'border-emerald-200 bg-white text-slate-700 hover:bg-emerald-50'
@@ -528,7 +836,7 @@ export function PodogramaEditor({
                       <span>{tab.label}</span>
                       {count > 0 && (
                         <span
-                          className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
+                          className={`keep-circle flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold ${
                             isSelected ? 'bg-white text-emerald-900' : 'bg-emerald-100 text-emerald-900'
                           }`}
                         >
@@ -542,7 +850,7 @@ export function PodogramaEditor({
             </div>
           </div>
 
-          <div className="flex justify-center">
+          <div key={`${activeTab.foot}-${activeTab.view}`} className="animate-tab-enter flex justify-center">
             <div className="w-full max-w-md">
               <FootCanvasCard
                 foot={activeTab.foot}
@@ -551,10 +859,12 @@ export function PodogramaEditor({
                   (m) => m.foot === activeTab.foot && m.view === activeTab.view
                 )}
                 allMarkers={value.markers}
+                selectedMarkerId={selectedMarkerId}
                 readOnly={false}
                 large
                 onPlaceMarker={handlePlaceMarker}
                 onRemoveMarker={handleRemoveMarker}
+                onSelectMarker={setSelectedMarkerId}
               />
             </div>
           </div>
@@ -568,9 +878,11 @@ export function PodogramaEditor({
               view={view}
               markers={value.markers.filter((m) => m.foot === foot && m.view === view)}
               allMarkers={value.markers}
+              selectedMarkerId={selectedMarkerId}
               readOnly={readOnly}
               onPlaceMarker={handlePlaceMarker}
               onRemoveMarker={handleRemoveMarker}
+              onSelectMarker={setSelectedMarkerId}
             />
           ))}
         </div>
@@ -586,10 +898,17 @@ export function PodogramaEditor({
             {value.markers.map((marker, idx) => {
               const meta = getFindingMeta(marker.type);
               const shortFoot = marker.foot === 'derecho' ? 'PD' : 'PI';
+              const isSelected = selectedMarkerId === marker.id;
               return (
                 <div
                   key={marker.id}
-                  className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                  onMouseEnter={() => setSelectedMarkerId(marker.id)}
+                  onClick={() => setSelectedMarkerId(marker.id)}
+                  className={`flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 transition ${
+                    isSelected
+                      ? 'bg-emerald-50/70 ring-1 ring-emerald-300'
+                      : 'bg-slate-50 hover:bg-slate-100/80'
+                  }`}
                 >
                   <span
                     className="keep-circle flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
@@ -621,9 +940,12 @@ export function PodogramaEditor({
                       />
                       <button
                         type="button"
-                        onClick={() => handleRemoveMarker(marker.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveMarker(marker.id);
+                        }}
                         title="Quitar marca"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 transition hover:bg-red-50 active:scale-95"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>

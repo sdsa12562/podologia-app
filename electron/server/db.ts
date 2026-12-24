@@ -366,6 +366,15 @@ CREATE TABLE IF NOT EXISTS orthotic_orders (
   created_at TEXT DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS recommendation_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  titulo TEXT NOT NULL,
+  contenido TEXT NOT NULL,
+  orden INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
@@ -465,6 +474,7 @@ export function initDb(dataDir: string): Database.Database {
     seedDefaultUsers(db);
     seedDefaultServices(db);
     seedDefaultSettings(db);
+    seedDefaultRecommendationTemplates(db);
   } catch (err) {
     try {
       db.close();
@@ -516,6 +526,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   const userColNames = new Set(userCols.map((c) => c.name));
   if (!userColNames.has('token_version')) {
     db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userColNames.has('avatar_path')) {
+    db.exec('ALTER TABLE users ADD COLUMN avatar_path TEXT');
   }
 
   const svcCols = db.prepare('PRAGMA table_info(services_catalog)').all() as { name: string }[];
@@ -646,6 +659,15 @@ function seedDefaultSettings(db: Database.Database): void {
     ['font_size', 'normal'],
     ['border_style', 'rounded'],
     ['accent_color', 'emerald'],
+    ['accent_custom_hex', '#047857'],
+    ['reduced_motion', '0'],
+    ['default_start_page', 'patients'],
+    ['login_bg_mode', 'clean'],
+    ['login_bg_image_path', ''],
+    ['pdf_style', 'color'],
+    ['custom_logo_path', ''],
+    ['podograma_custom_findings_json', '[]'],
+    ['podograma_hidden_findings_json', '[]'],
     ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
     ['auto_backup_enabled', '1'],
     ['auto_backup_retention', '7'],
@@ -689,6 +711,60 @@ function seedDefaultSettings(db: Database.Database): void {
     for (const [k, v] of defaults) {
       insert.run(k, v);
     }
+  });
+  tx();
+}
+
+function seedDefaultRecommendationTemplates(db: Database.Database): void {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM recommendation_templates').get() as {
+    count: number;
+  };
+  if (row.count > 0) return;
+
+  const defaults = [
+    {
+      titulo: 'Quiropodia general',
+      contenido:
+        'Lavar los pies diariamente con agua tibia y jabón neutro, secar cuidadosamente entre los dedos, aplicar crema hidratante en talones (evitando espacios interdigitales) y usar calzado cómodo y ventilado.',
+      orden: 1,
+    },
+    {
+      titulo: 'Pie diabético',
+      contenido:
+        'Revisar diariamente plantas y espacios entre dedos con espejo, nunca caminar descalzo, evitar agua caliente o bolsas térmicas, usar calcetín sin costura y acudir a valoración inmediata ante enrojecimiento, ampolla o lesión.',
+      orden: 2,
+    },
+    {
+      titulo: 'Uña encarnada / Espiculotomía',
+      contenido:
+        'Mantener la zona limpia y seca, aplicar antiséptico indicado 2 veces al día durante 5 días, evitar calzado apretado o en punta, no manipular la lámina ungueal en casa y acudir a revisión en 7–10 días.',
+      orden: 3,
+    },
+    {
+      titulo: 'Onicomicosis (Hongos)',
+      contenido:
+        'Aplicar el antimicótico tópico diariamente sobre uña limpia y seca, desinfectar calzado con spray o talco antimicótico, usar calcetín de algodón limpio cada día y mantener citas mensuales de fresado.',
+      orden: 4,
+    },
+    {
+      titulo: 'Hiperkeratosis / Helomas',
+      contenido:
+        'Hidratar diariamente con crema con urea al 15–20% por la noche, evitar parches callicidas con ácido y utilizar calzado con plantilla acolchada o descarga según indicación.',
+      orden: 5,
+    },
+    {
+      titulo: 'Ortonixia / Corrección ungueal',
+      contenido:
+        'No jalar ni cortar el dispositivo corrector, secar muy bien después del baño, evitar golpes frontales con calzado ajustado y acudir a control de ajuste en 4 semanas.',
+      orden: 6,
+    },
+  ];
+
+  const insert = db.prepare(
+    'INSERT INTO recommendation_templates (titulo, contenido, orden) VALUES (@titulo, @contenido, @orden)'
+  );
+  const tx = db.transaction(() => {
+    for (const tpl of defaults) insert.run(tpl);
   });
   tx();
 }

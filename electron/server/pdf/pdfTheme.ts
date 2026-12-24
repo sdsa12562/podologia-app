@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type PDFKit from 'pdfkit';
-import { getSetting } from '../db';
+import { getSetting, getUploadsDir } from '../db';
 
 export const PDF_BRAND = {
   primary: '#047857',
@@ -27,7 +27,44 @@ export function sanitizePdfText(value: string): string {
     .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
 }
 
+export function isMinimalPdfStyle(): boolean {
+  return getSetting('pdf_style', 'color') === 'minimal';
+}
+
+export function getCustomFindingsStyleMap(): Record<string, { label: string; color: string }> {
+  const result: Record<string, { label: string; color: string }> = {};
+  try {
+    const raw = getSetting('podograma_custom_findings_json', '[]');
+    const parsed = JSON.parse(raw) as Array<{ type?: string; label?: string; color?: string }>;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item?.type && item?.label) {
+          result[item.type] = {
+            label: String(item.label),
+            color: typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : '#047857',
+          };
+        }
+      }
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return result;
+}
+
 export function resolveClinicLogoPath(): string | null {
+  try {
+    const customRel = getSetting('custom_logo_path', '').trim();
+    if (customRel) {
+      const uploadsDir = path.resolve(getUploadsDir());
+      const customAbs = path.resolve(uploadsDir, customRel);
+      if (customAbs.startsWith(uploadsDir) && fs.existsSync(customAbs)) {
+        return customAbs;
+      }
+    }
+  } catch {
+    // fallback to bundled logo
+  }
   const candidates = [
     path.resolve(__dirname, '..', '..', '..', 'dist', 'assets', 'logo.png'),
     path.resolve(__dirname, '..', '..', '..', 'public', 'assets', 'logo.png'),
@@ -104,44 +141,56 @@ export function drawUnifiedClinicHeader(
   const topY = opts.topY ?? 30;
   const headerH = 62;
   const rightBoxW = 148;
+  const minimal = isMinimalPdfStyle();
 
   doc.save();
-  // Main emerald header card
-  doc.roundedRect(opts.leftX, topY, opts.pageWidth, headerH, 8).fill(PDF_BRAND.primary);
-  // Subtle teal right-hand metadata block
-  doc
-    .roundedRect(opts.leftX + opts.pageWidth - rightBoxW, topY, rightBoxW, headerH, 8)
-    .fill(PDF_BRAND.teal);
-  doc
-    .rect(opts.leftX + opts.pageWidth - rightBoxW, topY, 12, headerH)
-    .fill(PDF_BRAND.teal);
+  if (minimal) {
+    // Ink-saving minimalist monochrome header for printing
+    doc.roundedRect(opts.leftX, topY, opts.pageWidth, headerH, 6).fillAndStroke('#ffffff', '#334155');
+    doc
+      .moveTo(opts.leftX + opts.pageWidth - rightBoxW, topY + 8)
+      .lineTo(opts.leftX + opts.pageWidth - rightBoxW, topY + headerH - 8)
+      .strokeColor('#cbd5e1')
+      .lineWidth(0.8)
+      .stroke();
+  } else {
+    // Main emerald header card
+    doc.roundedRect(opts.leftX, topY, opts.pageWidth, headerH, 8).fill(PDF_BRAND.primary);
+    // Subtle teal right-hand metadata block
+    doc
+      .roundedRect(opts.leftX + opts.pageWidth - rightBoxW, topY, rightBoxW, headerH, 8)
+      .fill(PDF_BRAND.teal);
+    doc
+      .rect(opts.leftX + opts.pageWidth - rightBoxW, topY, 12, headerH)
+      .fill(PDF_BRAND.teal);
+  }
 
   const hasLogo = drawCircularClinicLogo(
     doc,
     opts.leftX + 34,
     topY + headerH / 2,
     23,
-    '#a7f3d0',
-    1.5
+    minimal ? '#94a3b8' : '#a7f3d0',
+    minimal ? 1.0 : 1.5
   );
   const titleX = hasLogo ? opts.leftX + 68 : opts.leftX + 16;
   const titleMaxW = opts.pageWidth - rightBoxW - (titleX - opts.leftX) - 10;
 
   doc
-    .fillColor('#ffffff')
+    .fillColor(minimal ? '#0f172a' : '#ffffff')
     .font('Helvetica-Bold')
     .fontSize(15)
     .text(sanitizePdfText('CUIDANDO TUS PIES'), titleX, topY + 13, { width: titleMaxW });
 
   doc
-    .fillColor('#d1fae5')
+    .fillColor(minimal ? '#475569' : '#d1fae5')
     .font('Helvetica-Bold')
     .fontSize(8.5)
     .text(sanitizePdfText(opts.subtitle.toUpperCase()), titleX, topY + 34, { width: titleMaxW });
 
   // Right metadata block (folio / date)
   doc
-    .fillColor('#ffffff')
+    .fillColor(minimal ? '#0f172a' : '#ffffff')
     .font('Helvetica-Bold')
     .fontSize(9.5)
     .text(sanitizePdfText(opts.rightTop), opts.leftX + opts.pageWidth - rightBoxW + 10, topY + 16, {
@@ -151,7 +200,7 @@ export function drawUnifiedClinicHeader(
 
   if (opts.rightBottom) {
     doc
-      .fillColor('#ccfbf1')
+      .fillColor(minimal ? '#475569' : '#ccfbf1')
       .font('Helvetica')
       .fontSize(8.3)
       .text(

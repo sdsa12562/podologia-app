@@ -283,7 +283,7 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
 
               <div className="overflow-x-auto pb-2">
                 <div className="flex h-56 min-w-full w-max items-end gap-2 pt-4">
-                  {data.monthly_new_patients.map((bucket) => {
+                  {data.monthly_new_patients.map((bucket, idx) => {
                     const pct = Math.max(6, Math.round((bucket.count / maxMonthlyCount) * 100));
                     const [shortMonth, fullYear] = bucket.label.split(' ');
                     const axisLabel =
@@ -292,16 +292,19 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
                         : shortMonth;
                     return (
                       <div
-                        key={bucket.month}
+                        key={`${months}-${bucket.month}`}
                         className="flex min-w-[48px] flex-1 shrink-0 flex-col items-center justify-end gap-1.5"
                       >
                         <span className="text-xs font-extrabold text-slate-800">{bucket.count}</span>
                         <div className="flex h-36 w-full items-end justify-center">
                           <div
-                            className={`w-full max-w-[44px] rounded-t-xl transition-all ${
+                            className={`animate-bar-grow-y w-full max-w-[44px] rounded-t-xl transition-all ${
                               bucket.count > 0 ? 'bg-emerald-600' : 'bg-slate-200'
                             }`}
-                            style={{ height: `${bucket.count > 0 ? pct : 6}%` }}
+                            style={{
+                              height: `${bucket.count > 0 ? pct : 6}%`,
+                              animationDelay: `${Math.min(idx * 20, 320)}ms`,
+                            }}
                             title={`${bucket.label}: ${bucket.count} paciente(s) nuevo(s)`}
                           />
                         </div>
@@ -342,7 +345,7 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
                   {data.top_treatments.map((item, index) => {
                     const widthPct = Math.max(8, Math.round((item.count / maxTreatmentCount) * 100));
                     return (
-                      <div key={item.name} className="space-y-1">
+                      <div key={`${months}-${item.name}`} className="space-y-1">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="truncate font-bold text-slate-800">
                             {index + 1}. {item.name}
@@ -353,8 +356,11 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
                         </div>
                         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                           <div
-                            className="h-full rounded-full bg-emerald-600"
-                            style={{ width: `${widthPct}%` }}
+                            className="animate-bar-grow-x h-full rounded-full bg-emerald-600"
+                            style={{
+                              width: `${widthPct}%`,
+                              animationDelay: `${Math.min(index * 25, 250)}ms`,
+                            }}
                           />
                         </div>
                       </div>

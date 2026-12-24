@@ -11,16 +11,134 @@ import {
   listLocalBackups,
   restoreFromBackupZip,
 } from '../backup';
-import { getDb, getSetting, setSetting } from '../db';
+import { getDb, getSetting, getUploadsDir, setSetting } from '../db';
 
 const router = Router();
-router.use(requireAuth);
 
 const VALID_THEMES = new Set(['light', 'dark']);
 const VALID_FONT_SIZES = new Set(['small', 'normal', 'large', 'xlarge']);
 const VALID_BORDER_STYLES = new Set(['rounded', 'square']);
-const VALID_ACCENT_COLORS = new Set(['emerald', 'turquoise', 'blue', 'sage']);
+const VALID_ACCENT_COLORS = new Set([
+  'emerald',
+  'turquoise',
+  'blue',
+  'sage',
+  'rose',
+  'lavender',
+  'terracotta',
+  'custom',
+]);
+const VALID_START_PAGES = new Set(['patients', 'agenda', 'billing', 'reports']);
+const VALID_LOGIN_BG_MODES = new Set(['clean', 'gradient', 'custom_photo']);
+const VALID_PDF_STYLES = new Set(['color', 'minimal']);
 const VALID_BACKUP_MODES = new Set(['smart', 'full', 'db_only']);
+
+const BRANDING_MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+};
+
+const BRANDING_EXT_TO_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+function resolveBrandingFile(relPath: string): string | null {
+  const cleaned = (relPath || '').trim();
+  if (!cleaned) return null;
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const abs = path.resolve(uploadsRoot, cleaned);
+  if (!abs.startsWith(uploadsRoot + path.sep)) return null;
+  return fs.existsSync(abs) ? abs : null;
+}
+
+function saveBrandingImage(
+  baseName: string,
+  dataUrl: string,
+  maxBytes: number
+): { relativePath: string } {
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    throw new Error('Formato de imagen inválido. Usa PNG, JPG o WEBP.');
+  }
+  const ext = BRANDING_MIME_TO_EXT[match[1].toLowerCase()];
+  if (!ext) {
+    throw new Error('Formato de imagen no soportado.');
+  }
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    throw new Error(
+      `La imagen excede el tamaño máximo permitido (${Math.round(maxBytes / (1024 * 1024))} MB).`
+    );
+  }
+  const dir = path.join(getUploadsDir(), 'branding');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const oldExt of ['.png', '.jpg', '.jpeg', '.webp']) {
+    const oldFile = path.join(dir, `${baseName}${oldExt}`);
+    if (fs.existsSync(oldFile)) {
+      try {
+        fs.unlinkSync(oldFile);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+  const filename = `${baseName}${ext}`;
+  fs.writeFileSync(path.join(dir, filename), buffer);
+  return { relativePath: path.join('branding', filename).replace(/\\/g, '/') };
+}
+
+/**
+ * PUBLIC branding endpoints (safe visual-only config for LoginPage & Splash before auth)
+ */
+router.get('/branding', (_req, res) => {
+  const customLogo = resolveBrandingFile(getSetting('custom_logo_path', ''));
+  const customLoginBg = resolveBrandingFile(getSetting('login_bg_image_path', ''));
+  res.json({
+    theme: getSetting('theme', 'light'),
+    accent_color: getSetting('accent_color', 'emerald'),
+    accent_custom_hex: getSetting('accent_custom_hex', '#059669'),
+    border_style: getSetting('border_style', 'rounded'),
+    reduced_motion: getSetting('reduced_motion', '0') === '1',
+    login_bg_mode: getSetting('login_bg_mode', 'gradient'),
+    has_custom_logo: Boolean(customLogo),
+    has_login_bg: Boolean(customLoginBg),
+    custom_footer: getSetting(
+      'custom_footer',
+      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
+    ),
+  });
+});
+
+router.get('/branding/logo', (_req, res) => {
+  const abs = resolveBrandingFile(getSetting('custom_logo_path', ''));
+  if (!abs) {
+    res.status(404).end();
+    return;
+  }
+  const ext = path.extname(abs).toLowerCase();
+  res.setHeader('Content-Type', BRANDING_EXT_TO_MIME[ext] ?? 'image/png');
+  res.setHeader('Cache-Control', 'no-cache');
+  fs.createReadStream(abs).pipe(res);
+});
+
+router.get('/branding/login-bg', (_req, res) => {
+  const abs = resolveBrandingFile(getSetting('login_bg_image_path', ''));
+  if (!abs) {
+    res.status(404).end();
+    return;
+  }
+  const ext = path.extname(abs).toLowerCase();
+  res.setHeader('Content-Type', BRANDING_EXT_TO_MIME[ext] ?? 'image/jpeg');
+  res.setHeader('Cache-Control', 'no-cache');
+  fs.createReadStream(abs).pipe(res);
+});
+
+router.use(requireAuth);
 
 function getLocalDateIso(offsetDays = 0): string {
   const d = new Date();
@@ -39,7 +157,29 @@ function readAllSettings() {
     theme: getSetting('theme', 'light') as 'light' | 'dark',
     font_size: getSetting('font_size', 'normal') as 'small' | 'normal' | 'large' | 'xlarge',
     border_style: getSetting('border_style', 'rounded') as 'rounded' | 'square',
-    accent_color: getSetting('accent_color', 'emerald') as 'emerald' | 'turquoise' | 'blue' | 'sage',
+    accent_color: getSetting('accent_color', 'emerald') as
+      | 'emerald'
+      | 'turquoise'
+      | 'blue'
+      | 'sage'
+      | 'rose'
+      | 'lavender'
+      | 'terracotta'
+      | 'custom',
+    accent_custom_hex: getSetting('accent_custom_hex', '#059669'),
+    reduced_motion: getSetting('reduced_motion', '0') === '1',
+    default_start_page: getSetting('default_start_page', 'patients') as
+      | 'patients'
+      | 'agenda'
+      | 'billing'
+      | 'reports',
+    login_bg_mode: getSetting('login_bg_mode', 'gradient') as
+      | 'clean'
+      | 'gradient'
+      | 'custom_photo',
+    has_login_bg: Boolean(resolveBrandingFile(getSetting('login_bg_image_path', ''))),
+    has_custom_logo: Boolean(resolveBrandingFile(getSetting('custom_logo_path', ''))),
+    pdf_style: getSetting('pdf_style', 'color') as 'color' | 'minimal',
     custom_footer: getSetting(
       'custom_footer',
       'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
@@ -105,6 +245,36 @@ router.put('/', (req, res) => {
   if (typeof body.accent_color === 'string' && VALID_ACCENT_COLORS.has(body.accent_color)) {
     setSetting('accent_color', body.accent_color);
     changed.push(`acento=${body.accent_color}`);
+  }
+  if (
+    typeof body.accent_custom_hex === 'string' &&
+    /^#[0-9a-fA-F]{6}$/.test(body.accent_custom_hex.trim())
+  ) {
+    setSetting('accent_custom_hex', body.accent_custom_hex.trim().toLowerCase());
+    changed.push(`color_custom=${body.accent_custom_hex.trim().toLowerCase()}`);
+  }
+  if (body.reduced_motion !== undefined) {
+    const rm = body.reduced_motion === true || body.reduced_motion === '1';
+    setSetting('reduced_motion', rm ? '1' : '0');
+    changed.push(`animaciones=${rm ? 'reducidas' : 'suaves'}`);
+  }
+  if (
+    typeof body.default_start_page === 'string' &&
+    VALID_START_PAGES.has(body.default_start_page)
+  ) {
+    setSetting('default_start_page', body.default_start_page);
+    changed.push(`inicio=${body.default_start_page}`);
+  }
+  if (
+    typeof body.login_bg_mode === 'string' &&
+    VALID_LOGIN_BG_MODES.has(body.login_bg_mode)
+  ) {
+    setSetting('login_bg_mode', body.login_bg_mode);
+    changed.push(`fondo_inicio=${body.login_bg_mode}`);
+  }
+  if (typeof body.pdf_style === 'string' && VALID_PDF_STYLES.has(body.pdf_style)) {
+    setSetting('pdf_style', body.pdf_style);
+    changed.push(`estilo_pdf=${body.pdf_style}`);
   }
   if (body.dictation_enabled !== undefined) {
     const enabled = body.dictation_enabled === true || body.dictation_enabled === '1';
@@ -433,6 +603,219 @@ router.post('/restore', async (req, res, next) => {
     }
     next(err);
   }
+});
+
+/**
+ * POST /api/settings/clinic-logo (Admin-only)
+ * Uploads a custom circular clinic logo reflected in Sidebar, Login, Splash & all PDFs.
+ */
+router.post('/clinic-logo', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede cambiar el logotipo de la clínica.',
+    });
+    return;
+  }
+  const dataUrl = typeof req.body?.data_url === 'string' ? req.body.data_url.trim() : '';
+  if (!dataUrl) {
+    res.status(400).json({ error: 'Selecciona una imagen de logotipo (PNG, JPG o WEBP).' });
+    return;
+  }
+  try {
+    const { relativePath } = saveBrandingImage('clinic-logo', dataUrl, 4 * 1024 * 1024);
+    setSetting('custom_logo_path', relativePath);
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'clinic_logo_update',
+      summary: 'Actualizó el logotipo personalizado de la clínica',
+    });
+    res.json({ ok: true, settings: readAllSettings() });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'No se pudo guardar el logotipo.',
+    });
+  }
+});
+
+/**
+ * DELETE /api/settings/clinic-logo (Admin-only)
+ * Restores the original bundled Cuidando Tus Pies logo.
+ */
+router.delete('/clinic-logo', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede restaurar el logotipo original.',
+    });
+    return;
+  }
+  const abs = resolveBrandingFile(getSetting('custom_logo_path', ''));
+  if (abs) {
+    try {
+      fs.unlinkSync(abs);
+    } catch {
+      // ignore
+    }
+  }
+  setSetting('custom_logo_path', '');
+  logActivity({
+    user: req.user,
+    module: 'auth',
+    action: 'clinic_logo_restore',
+    summary: 'Restauró el logotipo original de la clínica',
+  });
+  res.json({ ok: true, settings: readAllSettings() });
+});
+
+/**
+ * POST /api/settings/login-bg
+ * Uploads a custom background image for LoginPage and ScreenLockOverlay.
+ */
+router.post('/login-bg', (req, res) => {
+  const dataUrl = typeof req.body?.data_url === 'string' ? req.body.data_url.trim() : '';
+  if (!dataUrl) {
+    res.status(400).json({ error: 'Selecciona una imagen de fondo (PNG, JPG o WEBP).' });
+    return;
+  }
+  try {
+    const { relativePath } = saveBrandingImage('login-bg', dataUrl, 6 * 1024 * 1024);
+    setSetting('login_bg_image_path', relativePath);
+    setSetting('login_bg_mode', 'custom_photo');
+    logActivity({
+      user: req.user,
+      module: 'auth',
+      action: 'login_bg_update',
+      summary: 'Actualizó la foto de fondo de inicio y bloqueo',
+    });
+    res.json({ ok: true, settings: readAllSettings() });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'No se pudo guardar la imagen de fondo.',
+    });
+  }
+});
+
+/**
+ * DELETE /api/settings/login-bg
+ * Removes custom login background photo and switches back to accent gradient.
+ */
+router.delete('/login-bg', (req, res) => {
+  const abs = resolveBrandingFile(getSetting('login_bg_image_path', ''));
+  if (abs) {
+    try {
+      fs.unlinkSync(abs);
+    } catch {
+      // ignore
+    }
+  }
+  setSetting('login_bg_image_path', '');
+  if (getSetting('login_bg_mode', 'gradient') === 'custom_photo') {
+    setSetting('login_bg_mode', 'gradient');
+  }
+  res.json({ ok: true, settings: readAllSettings() });
+});
+
+/**
+ * Clinical Aftercare Recommendation Templates CRUD
+ */
+router.get('/recommendation-templates', (_req, res) => {
+  const db = getDb();
+  const templates = db
+    .prepare(
+      `SELECT id, titulo, contenido, orden, created_at
+       FROM recommendation_templates
+       ORDER BY orden ASC, id ASC`
+    )
+    .all();
+  res.json({ templates });
+});
+
+router.post('/recommendation-templates', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede crear plantillas de recomendaciones.',
+    });
+    return;
+  }
+  const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
+  const contenido = typeof req.body?.contenido === 'string' ? req.body.contenido.trim() : '';
+  if (!titulo || !contenido) {
+    res.status(400).json({ error: 'Escribe el título y el contenido de la plantilla.' });
+    return;
+  }
+  const db = getDb();
+  const maxRow = db
+    .prepare('SELECT COALESCE(MAX(orden), 0) AS max_orden FROM recommendation_templates')
+    .get() as { max_orden: number };
+  const info = db
+    .prepare(
+      `INSERT INTO recommendation_templates (titulo, contenido, orden)
+       VALUES (?, ?, ?)`
+    )
+    .run(titulo.slice(0, 80), contenido.slice(0, 2000), (maxRow?.max_orden ?? 0) + 1);
+  const template = db
+    .prepare('SELECT id, titulo, contenido, orden, created_at FROM recommendation_templates WHERE id = ?')
+    .get(Number(info.lastInsertRowid));
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'template_create',
+    summary: `Creó plantilla de recomendaciones: ${titulo}`,
+  });
+  res.status(201).json({ template });
+});
+
+router.put('/recommendation-templates/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar plantillas de recomendaciones.',
+    });
+    return;
+  }
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador de plantilla inválido.' });
+    return;
+  }
+  const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
+  const contenido = typeof req.body?.contenido === 'string' ? req.body.contenido.trim() : '';
+  if (!titulo || !contenido) {
+    res.status(400).json({ error: 'Escribe el título y el contenido de la plantilla.' });
+    return;
+  }
+  const db = getDb();
+  const info = db
+    .prepare('UPDATE recommendation_templates SET titulo = ?, contenido = ? WHERE id = ?')
+    .run(titulo.slice(0, 80), contenido.slice(0, 2000), id);
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Plantilla no encontrada.' });
+    return;
+  }
+  const template = db
+    .prepare('SELECT id, titulo, contenido, orden, created_at FROM recommendation_templates WHERE id = ?')
+    .get(id);
+  res.json({ template });
+});
+
+router.delete('/recommendation-templates/:id', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede eliminar plantillas de recomendaciones.',
+    });
+    return;
+  }
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identificador de plantilla inválido.' });
+    return;
+  }
+  const db = getDb();
+  const info = db.prepare('DELETE FROM recommendation_templates WHERE id = ?').run(id);
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Plantilla no encontrada.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 export default router;

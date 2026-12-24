@@ -488,7 +488,220 @@ async function runRiskAssessmentVerification(): Promise<void> {
     });
     assert.strictEqual(podDel.status, 200);
     console.log('[risk-verify] PASS: Admin-only delete RBAC verified.');
-    console.log('[risk-verify] ALL FACTOR DE RIESGO & CLINICAL V1.3.0 CHECKS PASSED!');
+
+    // 7. v1.5.0 Verification: Custom Hallazgos (+ & right-click delete), Personalization, Branding, Avatars & Templates
+    const customFindingAdd = await fetch(`${baseUrl}/api/podograma/findings`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ label: 'Fascitis plantar', color: '#be185d' }),
+    });
+    assert.strictEqual(customFindingAdd.status, 201);
+    const createdFindingJson = (await customFindingAdd.json()) as {
+      finding: { type: string; label: string; color: string };
+      custom_findings: Array<{ type: string; label: string; color: string }>;
+    };
+    assert.ok(createdFindingJson.finding.type.startsWith('custom_'));
+    assert.strictEqual(createdFindingJson.finding.label, 'Fascitis plantar');
+
+    // Save a draft with the custom hallazgo and ensure sanitizePodograma preserves it
+    const draftCustomRes = await fetch(`${baseUrl}/api/podograma/draft/${patient.id}`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({
+        fecha: isoDaysAgo(0),
+        motivo_consulta: 'Control fascitis',
+        dolor_nivel: 4,
+        podograma: {
+          markers: [
+            {
+              id: 'mk-custom-1',
+              foot: 'derecho',
+              view: 'plantar',
+              x: 48,
+              y: 72,
+              type: createdFindingJson.finding.type,
+              zone: 'Talón / Calcáneo',
+            },
+          ],
+          observaciones: 'Hallazgo personalizado de prueba',
+        },
+      }),
+    });
+    assert.strictEqual(draftCustomRes.status, 200);
+    const draftGetRes = await fetch(`${baseUrl}/api/podograma/draft/${patient.id}`, {
+      headers: podHeaders,
+    });
+    const draftGetJson = (await draftGetRes.json()) as {
+      draft: { podograma: { markers: Array<{ type: string }> } };
+    };
+    assert.strictEqual(draftGetJson.draft.podograma.markers.length, 1);
+    assert.strictEqual(draftGetJson.draft.podograma.markers[0].type, createdFindingJson.finding.type);
+
+    // Delete custom finding & hide a built-in finding
+    const delCustomRes = await fetch(
+      `${baseUrl}/api/podograma/findings/${encodeURIComponent(createdFindingJson.finding.type)}`,
+      { method: 'DELETE', headers: podHeaders }
+    );
+    assert.strictEqual(delCustomRes.status, 200);
+    const hideBuiltInRes = await fetch(`${baseUrl}/api/podograma/findings/ampolla`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(hideBuiltInRes.status, 200);
+    const findingsCfgJson = (await hideBuiltInRes.json()) as {
+      custom_findings: unknown[];
+      hidden_findings: string[];
+    };
+    assert.strictEqual(findingsCfgJson.custom_findings.length, 0);
+    assert.ok(findingsCfgJson.hidden_findings.includes('ampolla'));
+    console.log('[risk-verify] PASS: Custom hallazgos (+ add, sanitize persistence, right-click delete) verified.');
+
+    // Personalization settings + public branding + minimal PDF style
+    const persRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({
+        accent_color: 'custom',
+        accent_custom_hex: '#be185d',
+        reduced_motion: true,
+        default_start_page: 'agenda',
+        login_bg_mode: 'clean',
+        pdf_style: 'minimal',
+      }),
+    });
+    assert.strictEqual(persRes.status, 200);
+    const persJson = (await persRes.json()) as {
+      settings: {
+        accent_color: string;
+        accent_custom_hex: string;
+        reduced_motion: boolean;
+        default_start_page: string;
+        login_bg_mode: string;
+        pdf_style: string;
+      };
+    };
+    assert.strictEqual(persJson.settings.accent_color, 'custom');
+    assert.strictEqual(persJson.settings.accent_custom_hex, '#be185d');
+    assert.strictEqual(persJson.settings.reduced_motion, true);
+    assert.strictEqual(persJson.settings.default_start_page, 'agenda');
+    assert.strictEqual(persJson.settings.login_bg_mode, 'clean');
+    assert.strictEqual(persJson.settings.pdf_style, 'minimal');
+
+    // Public branding endpoint works WITHOUT auth header
+    const pubBrandRes = await fetch(`${baseUrl}/api/settings/branding`);
+    assert.strictEqual(pubBrandRes.status, 200);
+    const pubBrandJson = (await pubBrandRes.json()) as {
+      accent_color: string;
+      accent_custom_hex: string;
+      reduced_motion: boolean;
+      login_bg_mode: string;
+      has_custom_logo: boolean;
+    };
+    assert.strictEqual(pubBrandJson.accent_color, 'custom');
+    assert.strictEqual(pubBrandJson.accent_custom_hex, '#be185d');
+    assert.strictEqual(pubBrandJson.reduced_motion, true);
+    assert.strictEqual(pubBrandJson.login_bg_mode, 'clean');
+
+    // Custom clinic logo upload (Admin-only!) + serve + restore
+    const asisLogoDenied = await fetch(`${baseUrl}/api/settings/clinic-logo`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({ data_url: tinyPngDataUrl }),
+    });
+    assert.strictEqual(asisLogoDenied.status, 403);
+
+    const podLogoOk = await fetch(`${baseUrl}/api/settings/clinic-logo`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ data_url: tinyPngDataUrl }),
+    });
+    assert.strictEqual(podLogoOk.status, 200);
+    const logoFetchRes = await fetch(`${baseUrl}/api/settings/branding/logo`);
+    assert.strictEqual(logoFetchRes.status, 200);
+
+    // Generate a PDF while pdf_style === 'minimal' & custom logo active to ensure zero PDF crashes
+    const minPdfRes = await fetch(`${baseUrl}/api/visits/${visit.id}/complete-pdf`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(minPdfRes.status, 200);
+    const minPdfBuf = Buffer.from(await minPdfRes.arrayBuffer());
+    assert.strictEqual(minPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    const restoreLogoRes = await fetch(`${baseUrl}/api/settings/clinic-logo`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(restoreLogoRes.status, 200);
+
+    // Staff avatar upload/serve/delete (self works, assistant cannot overwrite admin)
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: podHeaders });
+    const meJson = (await meRes.json()) as { user: { id: number } };
+    const asisAvatarDenied = await fetch(`${baseUrl}/api/auth/users/${meJson.user.id}/avatar`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({ data_url: tinyPngDataUrl }),
+    });
+    assert.strictEqual(asisAvatarDenied.status, 403);
+
+    const podAvatarOk = await fetch(`${baseUrl}/api/auth/users/${meJson.user.id}/avatar`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ data_url: tinyPngDataUrl }),
+    });
+    assert.strictEqual(podAvatarOk.status, 200);
+    const avatarServeRes = await fetch(`${baseUrl}/api/auth/users/${meJson.user.id}/avatar`);
+    assert.strictEqual(avatarServeRes.status, 200);
+    const avatarDelRes = await fetch(`${baseUrl}/api/auth/users/${meJson.user.id}/avatar`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(avatarDelRes.status, 200);
+
+    // Recommendation templates seeded defaults + Admin-only CRUD
+    const tplListRes = await fetch(`${baseUrl}/api/settings/recommendation-templates`, {
+      headers: asisHeaders,
+    });
+    assert.strictEqual(tplListRes.status, 200);
+    const tplListJson = (await tplListRes.json()) as { templates: Array<{ id: number; titulo: string }> };
+    assert.ok(tplListJson.templates.length >= 6, 'Default podiatry recommendation templates must be seeded');
+
+    const asisTplDenied = await fetch(`${baseUrl}/api/settings/recommendation-templates`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({ titulo: 'Prueba', contenido: 'No permitido' }),
+    });
+    assert.strictEqual(asisTplDenied.status, 403);
+
+    const podTplCreate = await fetch(`${baseUrl}/api/settings/recommendation-templates`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        titulo: 'Post-Ortonixia',
+        contenido: 'Evitar calzado muy estrecho durante 48 horas y revisar tensión de banda.',
+      }),
+    });
+    assert.strictEqual(podTplCreate.status, 201);
+    const podTplJson = (await podTplCreate.json()) as { template: { id: number; titulo: string } };
+    const podTplUpdate = await fetch(
+      `${baseUrl}/api/settings/recommendation-templates/${podTplJson.template.id}`,
+      {
+        method: 'PUT',
+        headers: podHeaders,
+        body: JSON.stringify({
+          titulo: 'Post-Ortonixia Actualizada',
+          contenido: 'Revisar en 15 días y evitar humedad excesiva.',
+        }),
+      }
+    );
+    assert.strictEqual(podTplUpdate.status, 200);
+    const podTplDel = await fetch(
+      `${baseUrl}/api/settings/recommendation-templates/${podTplJson.template.id}`,
+      { method: 'DELETE', headers: podHeaders }
+    );
+    assert.strictEqual(podTplDel.status, 200);
+
+    console.log('[risk-verify] PASS: v1.5.0 Personalization, Branding, Avatars, Minimal PDF & Recommendation Templates verified.');
+    console.log('[risk-verify] ALL FACTOR DE RIESGO & CLINICAL V1.5.0 CHECKS PASSED!');
   } finally {
     closeMobileBridgeServer();
     if (serverHandle) {

@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
 import { logActivity } from '../audit';
 import {
   extractBearerToken,
@@ -6,7 +8,7 @@ import {
   requireAuth,
   revokeSessionToken,
 } from '../auth';
-import { getDb, hashPassword, verifyPassword } from '../db';
+import { getDb, getUploadsDir, hashPassword, verifyPassword } from '../db';
 import type { PublicUser, UserRecord } from '../types';
 
 const router = Router();
@@ -64,22 +66,173 @@ function checkDefaultPasswordsStillActive(): boolean {
   return false;
 }
 
+function resolveUserAvatarAbs(avatarPath: string | null | undefined): string | null {
+  if (!avatarPath) return null;
+  try {
+    const uploadsDir = path.resolve(getUploadsDir());
+    const full = path.resolve(uploadsDir, avatarPath);
+    if (full.startsWith(uploadsDir) && fs.existsSync(full)) return full;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 /**
  * Returns active clinical profiles (without secrets) so the touch-friendly login screen
  * can display 1-tap profile buttons for Podologa and Asistente.
  */
 router.get('/users', (_req, res) => {
   const db = getDb();
-  const users = db
+  const rows = db
     .prepare(
-      `SELECT id, username, role, nombre_completo, activo
+      `SELECT id, username, role, nombre_completo, activo, avatar_path
        FROM users
        WHERE activo = 1
        ORDER BY CASE role WHEN 'podologa' THEN 0 ELSE 1 END, id ASC`
     )
-    .all() as PublicUser[];
+    .all() as (PublicUser & { avatar_path?: string | null })[];
+
+  const users: PublicUser[] = rows.map((r) => ({
+    id: r.id,
+    username: r.username,
+    role: r.role,
+    nombre_completo: r.nombre_completo,
+    activo: r.activo,
+    has_avatar: Boolean(resolveUserAvatarAbs(r.avatar_path)),
+  }));
 
   res.json({ users });
+});
+
+/**
+ * Public avatar image endpoint for login/lock/sidebar user cards.
+ */
+router.get('/users/:id/avatar', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).end();
+    return;
+  }
+  const db = getDb();
+  const row = db.prepare('SELECT avatar_path FROM users WHERE id = ?').get(id) as
+    | { avatar_path?: string | null }
+    | undefined;
+  const full = resolveUserAvatarAbs(row?.avatar_path);
+  if (!full) {
+    res.status(404).end();
+    return;
+  }
+  const ext = path.extname(full).toLowerCase();
+  res.setHeader('Content-Type', ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png');
+  res.setHeader('Cache-Control', 'no-cache');
+  fs.createReadStream(full).pipe(res);
+});
+
+/**
+ * Authenticated: upload or replace a staff member's profile photo (self or Admin).
+ */
+router.post('/users/:id/avatar', requireAuth, (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Identificador de usuario inválido.' });
+    return;
+  }
+  const isAdmin = req.user?.role === 'podologa';
+  if (!isAdmin && req.user?.id !== targetId) {
+    res.status(403).json({ error: 'Solo puedes actualizar tu propia foto de perfil.' });
+    return;
+  }
+
+  const rawDataUrl =
+    typeof req.body?.data_url === 'string'
+      ? req.body.data_url
+      : typeof req.body?.dataUrl === 'string'
+        ? req.body.dataUrl
+        : '';
+  const dataUrl = rawDataUrl.trim();
+  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match) {
+    res.status(400).json({ error: 'Selecciona una imagen válida (PNG o JPG).' });
+    return;
+  }
+
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length > 5 * 1024 * 1024) {
+    res.status(400).json({ error: 'La foto de perfil no debe superar los 5 MB.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT id, username, avatar_path FROM users WHERE id = ?').get(targetId) as
+    | { id: number; username: string; avatar_path?: string | null }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+
+  const avatarsDir = path.join(getUploadsDir(), 'avatars');
+  fs.mkdirSync(avatarsDir, { recursive: true });
+  const ext = match[1] === 'png' ? 'png' : 'jpg';
+  const relPath = path.join('avatars', `user-${targetId}.${ext}`);
+  const absPath = path.join(getUploadsDir(), relPath);
+
+  const oldAbs = resolveUserAvatarAbs(existing.avatar_path);
+  if (oldAbs && oldAbs !== absPath) {
+    try {
+      fs.unlinkSync(oldAbs);
+    } catch {
+      // ignore
+    }
+  }
+
+  fs.writeFileSync(absPath, buf);
+  db.prepare('UPDATE users SET avatar_path = ? WHERE id = ?').run(relPath, targetId);
+
+  logActivity({
+    user: req.user,
+    module: 'auth',
+    action: 'avatar_update',
+    entityType: 'user',
+    entityId: targetId,
+    summary: `Actualizó la foto de perfil de @${existing.username}`,
+  });
+
+  res.json({ ok: true, has_avatar: true });
+});
+
+router.delete('/users/:id/avatar', requireAuth, (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Identificador de usuario inválido.' });
+    return;
+  }
+  const isAdmin = req.user?.role === 'podologa';
+  if (!isAdmin && req.user?.id !== targetId) {
+    res.status(403).json({ error: 'Solo puedes quitar tu propia foto de perfil.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT id, avatar_path FROM users WHERE id = ?').get(targetId) as
+    | { id: number; avatar_path?: string | null }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+
+  const oldAbs = resolveUserAvatarAbs(existing.avatar_path);
+  if (oldAbs) {
+    try {
+      fs.unlinkSync(oldAbs);
+    } catch {
+      // ignore
+    }
+  }
+  db.prepare('UPDATE users SET avatar_path = NULL WHERE id = ?').run(targetId);
+  res.json({ ok: true, has_avatar: false });
 });
 
 router.post('/login', (req, res) => {
@@ -131,6 +284,7 @@ router.post('/login', (req, res) => {
     role: user.role,
     nombre_completo: user.nombre_completo,
     activo: user.activo,
+    has_avatar: Boolean(resolveUserAvatarAbs(user.avatar_path)),
     ...(user.role === 'podologa'
       ? { using_default_passwords: checkDefaultPasswordsStillActive() }
       : {}),
@@ -149,9 +303,14 @@ router.post('/login', (req, res) => {
 
 router.get('/me', requireAuth, (req, res) => {
   const isAdmin = req.user?.role === 'podologa';
+  const db = getDb();
+  const row = db.prepare('SELECT avatar_path FROM users WHERE id = ?').get(req.user!.id) as
+    | { avatar_path?: string | null }
+    | undefined;
   res.json({
     user: {
       ...req.user,
+      has_avatar: Boolean(resolveUserAvatarAbs(row?.avatar_path)),
       ...(isAdmin ? { using_default_passwords: checkDefaultPasswordsStillActive() } : {}),
     },
   });
@@ -282,13 +441,21 @@ router.get('/staff', requireAuth, (req, res) => {
     return;
   }
   const db = getDb();
-  const users = db
+  const rows = db
     .prepare(
-      `SELECT id, username, role, nombre_completo, activo
+      `SELECT id, username, role, nombre_completo, activo, avatar_path
        FROM users
        ORDER BY CASE role WHEN 'podologa' THEN 0 ELSE 1 END, id ASC`
     )
-    .all() as PublicUser[];
+    .all() as Array<PublicUser & { avatar_path?: string | null }>;
+  const users: PublicUser[] = rows.map((u) => ({
+    id: u.id,
+    username: u.username,
+    role: u.role,
+    nombre_completo: u.nombre_completo,
+    activo: u.activo,
+    has_avatar: Boolean(resolveUserAvatarAbs(u.avatar_path)),
+  }));
   res.json({ users });
 });
 

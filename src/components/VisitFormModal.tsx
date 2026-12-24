@@ -41,6 +41,7 @@ import type {
   PaymentMethod,
   PhotoComparison,
   PodogramaData,
+  RecommendationTemplate,
   RiskAssessmentRecord,
   ServiceCatalogItem,
   Ticket,
@@ -559,8 +560,11 @@ export function VisitFormModal({
   const [savedProfSigUrl, setSavedProfSigUrl] = useState<string | null>(null);
   const [useManualProfSig, setUseManualProfSig] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [recommendationTemplates, setRecommendationTemplates] = useState<RecommendationTemplate[]>(
+    []
+  );
 
-  // Auto-load saved professional signature, clinical supplies, services & products
+  // Auto-load saved professional signature, clinical supplies, services, products & recommendation templates
   useEffect(() => {
     let active = true;
     apiClient
@@ -577,8 +581,9 @@ export function VisitFormModal({
       apiClient.listServices(false),
       apiClient.listInventory({ tipo: 'insumo_clinico' }),
       apiClient.listInventory({ tipo: 'producto_venta' }),
+      apiClient.listRecommendationTemplates().catch(() => [] as RecommendationTemplate[]),
     ])
-      .then(([svcs, ins, prods]) => {
+      .then(([svcs, ins, prods, tpls]) => {
         if (!active) return;
         setServicesCatalog(svcs);
         if (initialVisit?.procedimientos?.length) {
@@ -587,6 +592,7 @@ export function VisitFormModal({
         }
         setClinicalSupplies(ins.items);
         setRetailProducts(prods.items);
+        setRecommendationTemplates(tpls);
       })
       .catch(() => undefined);
 
@@ -1580,7 +1586,7 @@ export function VisitFormModal({
         {/* STEP 1: FACTOR DE RIESGO (First timers & every 6 months prior to consentimiento) */}
         {step === 'risk' && !isEditing && (
           <>
-            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+            <div key="step-risk" className="animate-step-enter flex-1 space-y-5 overflow-y-auto p-6">
               {error && (
                 <div
                   role="alert"
@@ -1648,7 +1654,7 @@ export function VisitFormModal({
         {/* STEP 2: INTEGRATED CARTA DE CONSENTIMIENTO */}
         {step === 'consent' && !isEditing && (
           <>
-            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+            <div key="step-consent" className="animate-step-enter flex-1 space-y-5 overflow-y-auto p-6">
               {error && (
                 <div
                   role="alert"
@@ -2008,12 +2014,13 @@ export function VisitFormModal({
         {step === 'diagnosis' && (
           <>
             <form
+              key="step-diagnosis"
               id="visit-diagnosis-form"
               onSubmit={(e) => {
                 e.preventDefault();
                 void saveVisitCore(false);
               }}
-              className="flex-1 space-y-6 overflow-y-auto p-6"
+              className="animate-step-enter flex-1 space-y-6 overflow-y-auto p-6"
             >
               {hasSafetyFlag && (
                 <div className="flex items-start gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
@@ -3345,6 +3352,25 @@ export function VisitFormModal({
                       onTranscript={(text) => appendDictation(setRecomendaciones, text)}
                     />
                   </div>
+                  {recommendationTemplates.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-1.5">
+                      {recommendationTemplates.map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() =>
+                            setRecomendaciones((prev) =>
+                              prev.trim() ? `${prev.trim()}\n• ${tpl.contenido}` : tpl.contenido
+                            )
+                          }
+                          title={tpl.contenido}
+                          className="rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-bold text-emerald-900 transition hover:bg-emerald-100 active:scale-[0.97]"
+                        >
+                          + {tpl.titulo}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <textarea
                     rows={3}
                     value={recomendaciones}
@@ -3432,7 +3458,7 @@ export function VisitFormModal({
         {/* STEP 3: INTEGRATED CHECKOUT LINKED TO visit_id */}
         {step === 'checkout' && (
           <>
-            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+            <div key="step-checkout" className="animate-step-enter flex-1 space-y-5 overflow-y-auto p-6">
               {error && (
                 <div
                   role="alert"
@@ -3539,7 +3565,7 @@ export function VisitFormModal({
                         return (
                           <div
                             key={line.key}
-                            className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs"
+                            className="animate-cart-item-in flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs"
                           >
                             <div className="min-w-0 flex-1">
                               <p className="truncate font-bold text-slate-900">{line.descripcion}</p>
@@ -3706,7 +3732,9 @@ export function VisitFormModal({
                     )}
                     <div className="flex justify-between text-base font-extrabold text-slate-900">
                       <span>Total</span>
-                      <span>{formatMxn(total)}</span>
+                      <span key={total} className="animate-total-pulse">
+                        {formatMxn(total)}
+                      </span>
                     </div>
                     {cambio > 0 && (
                       <div className="flex justify-between font-bold text-emerald-700">
@@ -3759,7 +3787,7 @@ export function VisitFormModal({
         {/* STEP 4: NEXT APPOINTMENT 1-TAP + WHATSAPP CLOSING BUNDLE */}
         {step === 'done' && (
           <>
-            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+            <div key="step-done" className="animate-step-enter flex-1 space-y-5 overflow-y-auto p-6">
               {error && (
                 <div
                   role="alert"

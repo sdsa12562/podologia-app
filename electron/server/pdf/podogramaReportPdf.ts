@@ -8,7 +8,12 @@ import type {
   PodogramaFoot,
   PodogramaView,
 } from '../types';
-import { drawUnifiedClinicHeader, drawUnifiedFooter, PDF_BRAND } from './pdfTheme';
+import {
+  drawUnifiedClinicHeader,
+  drawUnifiedFooter,
+  getCustomFindingsStyleMap,
+  PDF_BRAND,
+} from './pdfTheme';
 
 export interface PodogramaReportPdfInput {
   outputPath: string;
@@ -260,9 +265,11 @@ export function generatePodogramaReportPdf(input: PodogramaReportPdfInput): Prom
       const viewMarkers = input.podograma.markers.filter(
         (m) => m.foot === v.foot && m.view === v.view
       );
+      const customStyleMap = getCustomFindingsStyleMap();
       for (const marker of viewMarkers) {
         const globalIdx = input.podograma.markers.findIndex((m) => m.id === marker.id) + 1;
-        const style = FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
+        const style =
+          customStyleMap[marker.type] ?? FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
         const cx = imgX + (marker.x / 100) * imgW;
         const cy = imgY + (marker.y / 100) * imgH;
         const r = cols === 2 ? 8.5 : 7;
@@ -301,11 +308,13 @@ export function generatePodogramaReportPdf(input: PodogramaReportPdfInput): Prom
         .text(sanitizePdfText(`HALLAZGOS MARCADOS (${input.podograma.markers.length})`), leftX);
       doc.moveDown(0.25);
 
+      const customStyleMapLegend = getCustomFindingsStyleMap();
       input.podograma.markers.forEach((marker, i) => {
         if (doc.y > doc.page.height - 95) {
           doc.addPage();
         }
-        const style = FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
+        const style =
+          customStyleMapLegend[marker.type] ?? FINDING_STYLE[marker.type] ?? FINDING_STYLE.otro;
         const shortFoot = marker.foot === 'derecho' ? 'PD' : 'PI';
         const lineY = doc.y;
         const desc = `${style.label} · ${shortFoot} ${marker.view} (${marker.zone})${

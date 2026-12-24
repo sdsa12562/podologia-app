@@ -17,14 +17,20 @@ import { OcrScannerPage } from './pages/OcrScannerPage';
 import { PatientDetailPage } from './pages/PatientDetailPage';
 import { PatientsPage } from './pages/PatientsPage';
 import { ReportsPage } from './pages/ReportsPage';
-import type { AppSettings, User } from './types';
+import type { AppSettings, PublicBranding, User } from './types';
 import { setDictationEnabled, setLoyaltyThreshold } from './utils/appPrefs';
+import { applyAccentPalette } from './utils/themeEngine';
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   font_size: 'normal',
   border_style: 'rounded',
   accent_color: 'emerald',
+  accent_custom_hex: '#059669',
+  reduced_motion: false,
+  default_start_page: 'patients',
+  login_bg_mode: 'gradient',
+  pdf_style: 'color',
   custom_footer: 'Cuidando Tus Pies · Podología Clínica',
   auto_backup_enabled: true,
   auto_backup_retention: 7,
@@ -50,7 +56,8 @@ function applyUiSettings(settings: AppSettings) {
   document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   document.documentElement.dataset.fontSize = settings.font_size;
   document.documentElement.dataset.borderStyle = settings.border_style || 'rounded';
-  document.documentElement.dataset.accent = settings.accent_color || 'emerald';
+  document.documentElement.dataset.reducedMotion = settings.reduced_motion ? 'true' : 'false';
+  applyAccentPalette(settings.accent_color || 'emerald', settings.accent_custom_hex || '#059669');
   setDictationEnabled(settings.dictation_enabled !== false);
   if (typeof settings.loyalty_threshold === 'number') {
     setLoyaltyThreshold(settings.loyalty_threshold);
@@ -64,6 +71,11 @@ function applyUiSettings(settings: AppSettings) {
         font_size: settings.font_size,
         border_style: settings.border_style || 'rounded',
         accent_color: settings.accent_color || 'emerald',
+        accent_custom_hex: settings.accent_custom_hex || '#059669',
+        reduced_motion: Boolean(settings.reduced_motion),
+        default_start_page: settings.default_start_page || 'patients',
+        login_bg_mode: settings.login_bg_mode || 'gradient',
+        pdf_style: settings.pdf_style || 'color',
         custom_footer: settings.custom_footer,
         idle_lock_minutes: settings.idle_lock_minutes ?? 15,
         dictation_enabled: settings.dictation_enabled !== false,
@@ -102,6 +114,10 @@ export function App() {
   const [consentPresetPatient, setConsentPresetPatient] = useState<PatientPreset | null>(null);
   const [billingPresetPatient, setBillingPresetPatient] = useState<PatientPreset | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadCachedSettings());
+  const [publicBranding, setPublicBranding] = useState<PublicBranding | null>(null);
+  const [apiBaseUrl, setApiBaseUrl] = useState('');
+  const [brandingVersion, setBrandingVersion] = useState(0);
+  const [appliedStartPageForUserId, setAppliedStartPageForUserId] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'appearance' | 'clinic' | 'backups' | 'security' | 'system'
@@ -119,6 +135,35 @@ export function App() {
   useEffect(() => {
     applyUiSettings(settings);
   }, [settings]);
+
+  // Preload public branding & API base URL so LoginPage & Splash reflect custom logo, accent & bg
+  const refreshPublicBranding = useCallback(async () => {
+    try {
+      const [base, branding] = await Promise.all([
+        apiClient.resolveAssetUrl(''),
+        apiClient.getPublicBranding(),
+      ]);
+      setApiBaseUrl(base);
+      setPublicBranding(branding);
+      setSettings((prev) => ({
+        ...prev,
+        theme: branding.theme,
+        accent_color: branding.accent_color,
+        accent_custom_hex: branding.accent_custom_hex,
+        border_style: branding.border_style,
+        reduced_motion: branding.reduced_motion,
+        login_bg_mode: branding.login_bg_mode,
+        has_custom_logo: branding.has_custom_logo,
+        has_login_bg: branding.has_login_bg,
+      }));
+    } catch {
+      // ignore offline preload failure
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPublicBranding();
+  }, [refreshPublicBranding]);
 
   // Global Ctrl+K (Quick-Jump Search) & Ctrl+L (1-Click Screen Lock) shortcuts
   useEffect(() => {
@@ -218,6 +263,11 @@ export function App() {
       .then((res) => {
         if (active) {
           setSettings(res.settings);
+          if (appliedStartPageForUserId !== user.id) {
+            const preferred = res.settings.default_start_page || 'patients';
+            setActiveNav(preferred);
+            setAppliedStartPageForUserId(user.id);
+          }
         }
       })
       .catch(() => {
@@ -226,7 +276,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, appliedStartPageForUserId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setSplashMinDone(true), 420);
@@ -274,8 +324,10 @@ export function App() {
     setBillingPresetPatient(null);
     setQuickSearchOpen(false);
     setScreenLocked(false);
+    setAppliedStartPageForUserId(null);
     setActiveNav('patients');
     setUser(null);
+    void refreshPublicBranding();
   }
 
   function handleSelectNav(nav: ActiveNavSection) {
@@ -334,6 +386,19 @@ export function App() {
     setActiveNav('billing');
   }
 
+  const hasCustomLogo = settings.has_custom_logo ?? publicBranding?.has_custom_logo ?? false;
+  const logoSrc = hasCustomLogo
+    ? `${apiBaseUrl}/api/settings/branding/logo?v=${brandingVersion}`
+    : './assets/logo.png';
+  const hasLoginBg = settings.has_login_bg ?? publicBranding?.has_login_bg ?? false;
+  const loginBgSrc = hasLoginBg
+    ? `${apiBaseUrl}/api/settings/branding/login-bg?v=${brandingVersion}`
+    : null;
+  const userAvatarSrc =
+    user && user.has_avatar
+      ? `${apiBaseUrl}/api/auth/users/${user.id}/avatar?v=${brandingVersion}`
+      : null;
+
   if (checkingSession || !splashMinDone) {
     return (
       <>
@@ -345,7 +410,7 @@ export function App() {
           />
           <div className="relative z-10 flex flex-col items-center">
             <img
-              src="./assets/logo.png"
+              src={logoSrc}
               alt="Cuidando Tus Pies"
               className="keep-circle h-24 w-24 rounded-full bg-white object-cover shadow-xl ring-4 ring-emerald-200/80"
             />
@@ -371,7 +436,14 @@ export function App() {
     return (
       <>
         <TitleBar />
-        <LoginPage onLoginSuccess={(loggedInUser) => setUser(loggedInUser)} />
+        <LoginPage
+          onLoginSuccess={(loggedInUser) => setUser(loggedInUser)}
+          branding={publicBranding}
+          logoSrc={logoSrc}
+          loginBgSrc={loginBgSrc}
+          apiBaseUrl={apiBaseUrl}
+          brandingVersion={brandingVersion}
+        />
         <ToastViewport />
       </>
     );
@@ -396,8 +468,13 @@ export function App() {
         onLogout={() => void handleLogout()}
         badges={sidebarBadges}
         customFooter={settings.custom_footer}
+        logoSrc={logoSrc}
+        userAvatarSrc={userAvatarSrc}
       >
-        <div key={dataVersion}>
+        <div
+          key={`${activeNav}-${selectedPatientId ?? 'root'}-${dataVersion}`}
+          className="animate-page-enter"
+        >
           {activeNav === 'mapa_podal' ? (
             <MapaPodalPage
               currentUser={user}
@@ -460,6 +537,7 @@ export function App() {
           ) : (
             <PatientsPage
               currentUserRole={user.role}
+              currentUserName={user.nombre_completo}
               onOpenPatient={handleOpenPatient}
               onNavigate={handleSelectNav}
             />
@@ -480,6 +558,17 @@ export function App() {
         initialTab={settingsInitialTab}
         user={user}
         settings={settings}
+        logoSrc={logoSrc}
+        apiBaseUrl={apiBaseUrl}
+        brandingVersion={brandingVersion}
+        onBrandingChanged={() => {
+          setBrandingVersion((v) => v + 1);
+          void refreshPublicBranding();
+          apiClient
+            .getCurrentUser()
+            .then((fresh) => setUser(fresh))
+            .catch(() => undefined);
+        }}
         onClose={() => {
           setSettingsOpen(false);
           // Refresh user metadata (e.g., clears default-password warning once changed)
@@ -495,12 +584,18 @@ export function App() {
         onDataRestored={() => {
           setSelectedPatientId(null);
           setDataVersion((v) => v + 1);
+          setBrandingVersion((v) => v + 1);
+          void refreshPublicBranding();
         }}
       />
 
       {screenLocked && (
         <ScreenLockOverlay
           user={user}
+          logoSrc={logoSrc}
+          userAvatarSrc={userAvatarSrc}
+          loginBgMode={settings.login_bg_mode ?? 'gradient'}
+          loginBgSrc={loginBgSrc}
           onUnlock={() => setScreenLocked(false)}
           onLogout={() => void handleLogout()}
         />

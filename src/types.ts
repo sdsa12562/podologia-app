@@ -6,6 +6,7 @@ export interface User {
   role: UserRole;
   nombre_completo: string;
   activo?: number;
+  has_avatar?: boolean;
   using_default_passwords?: boolean;
 }
 
@@ -163,7 +164,19 @@ export type PodogramaFindingType =
   | 'melanoniquia'
   | 'lunar_plantar'
   | 'espolon'
-  | 'otro';
+  | 'otro'
+  | (string & {});
+
+export interface CustomPodogramaFinding {
+  type: string;
+  label: string;
+  color: string;
+}
+
+export interface PodogramaFindingsConfig {
+  custom_findings: CustomPodogramaFinding[];
+  hidden_findings: string[];
+}
 
 export interface PodogramaMarker {
   id: string;
@@ -665,13 +678,52 @@ export interface PodogramaDraft {
   updated_at: string;
 }
 
-export type AccentColor = 'emerald' | 'turquoise' | 'blue' | 'sage';
+export type AccentColor =
+  | 'emerald'
+  | 'turquoise'
+  | 'blue'
+  | 'sage'
+  | 'rose'
+  | 'lavender'
+  | 'terracotta'
+  | 'custom';
+
+export type DefaultStartPage = 'patients' | 'agenda' | 'billing' | 'reports';
+export type LoginBgMode = 'clean' | 'gradient' | 'custom_photo';
+export type PdfStyle = 'color' | 'minimal';
+
+export interface RecommendationTemplate {
+  id: number;
+  titulo: string;
+  contenido: string;
+  orden: number;
+  created_at: string;
+}
+
+export interface PublicBranding {
+  theme: 'light' | 'dark';
+  accent_color: AccentColor;
+  accent_custom_hex: string;
+  border_style: 'rounded' | 'square';
+  reduced_motion: boolean;
+  login_bg_mode: LoginBgMode;
+  has_custom_logo: boolean;
+  has_login_bg: boolean;
+  custom_footer: string;
+}
 
 export interface AppSettings {
   theme: 'light' | 'dark';
   font_size: 'small' | 'normal' | 'large' | 'xlarge';
   border_style?: 'rounded' | 'square';
   accent_color?: AccentColor;
+  accent_custom_hex?: string;
+  reduced_motion?: boolean;
+  default_start_page?: DefaultStartPage;
+  login_bg_mode?: LoginBgMode;
+  has_login_bg?: boolean;
+  has_custom_logo?: boolean;
+  pdf_style?: PdfStyle;
   custom_footer: string;
   auto_backup_enabled: boolean;
   auto_backup_retention: number;

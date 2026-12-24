@@ -4,6 +4,7 @@ import {
   drawUnifiedClinicHeader,
   drawUnifiedFooter,
   drawUnifiedSignatureBlock,
+  getCustomFindingsStyleMap,
   PDF_BRAND,
   sanitizePdfText,
 } from './pdfTheme';
@@ -350,10 +351,11 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
             leftX
           );
         if (podo.markers.length > 0) {
+          const customMap = getCustomFindingsStyleMap();
           const summary = podo.markers
             .map((m) => {
               const ft = m.foot === 'derecho' ? 'PD' : 'PI';
-              return `${FINDING_LABELS[m.type] || m.type} [${ft} ${m.view}, ${m.zone}]`;
+              return `${customMap[m.type]?.label || FINDING_LABELS[m.type] || m.type} [${ft} ${m.view}, ${m.zone}]`;
             })
             .join('; ');
           doc
@@ -448,12 +450,13 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
         if (procs.length > 0) rows.push(['Procedimientos', procs.join(', ')]);
         if (v.notas_evolucion?.trim()) rows.push(['Evolucion', v.notas_evolucion.trim()]);
         if (podo.markers.length > 0) {
+          const customMap = getCustomFindingsStyleMap();
           rows.push([
             'Mapa Podal',
             podo.markers
               .map(
                 (m) =>
-                  `${FINDING_LABELS[m.type] || m.type} (${m.foot === 'derecho' ? 'PD' : 'PI'} ${m.view}, ${m.zone})`
+                  `${customMap[m.type]?.label || FINDING_LABELS[m.type] || m.type} (${m.foot === 'derecho' ? 'PD' : 'PI'} ${m.view}, ${m.zone})`
               )
               .join('; '),
           ]);

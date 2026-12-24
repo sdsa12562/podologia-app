@@ -294,6 +294,60 @@ html[data-accent='sage'] {
   --acc-dark-text-mid: #99c6a4;
 }
 
+html[data-accent='rose'] {
+  --acc-50: #fdf2f8;
+  --acc-100: #fce7f3;
+  --acc-200: #fbcfe8;
+  --acc-300: #f9a8d4;
+  --acc-400: #f472b6;
+  --acc-500: #db2777;
+  --acc-600: #be185d;
+  --acc-700: #9d174d;
+  --acc-800: #831843;
+  --acc-900: #500724;
+  --acc-dark-50: rgba(131, 24, 67, 0.42);
+  --acc-dark-100: rgba(157, 23, 77, 0.55);
+  --acc-dark-border: rgba(244, 114, 182, 0.45);
+  --acc-dark-text-strong: #fbcfe8;
+  --acc-dark-text-mid: #f9a8d4;
+}
+
+html[data-accent='lavender'] {
+  --acc-50: #f5f3ff;
+  --acc-100: #ede9fe;
+  --acc-200: #ddd6fe;
+  --acc-300: #c4b5fd;
+  --acc-400: #a78bfa;
+  --acc-500: #7c3aed;
+  --acc-600: #6d28d9;
+  --acc-700: #5b21b6;
+  --acc-800: #4c1d95;
+  --acc-900: #2e1065;
+  --acc-dark-50: rgba(76, 29, 149, 0.44);
+  --acc-dark-100: rgba(91, 33, 182, 0.56);
+  --acc-dark-border: rgba(167, 139, 250, 0.48);
+  --acc-dark-text-strong: #ddd6fe;
+  --acc-dark-text-mid: #c4b5fd;
+}
+
+html[data-accent='terracotta'] {
+  --acc-50: #fffbeb;
+  --acc-100: #fef3c7;
+  --acc-200: #fde68a;
+  --acc-300: #fcd34d;
+  --acc-400: #f59e0b;
+  --acc-500: #d97706;
+  --acc-600: #b45309;
+  --acc-700: #92400e;
+  --acc-800: #78350f;
+  --acc-900: #451a03;
+  --acc-dark-50: rgba(120, 53, 15, 0.44);
+  --acc-dark-100: rgba(146, 64, 14, 0.56);
+  --acc-dark-border: rgba(251, 191, 36, 0.48);
+  --acc-dark-text-strong: #fde68a;
+  --acc-dark-text-mid: #fcd34d;
+}
+
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50,
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/70,
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/50,
@@ -720,7 +774,302 @@ html.dark .animate-section-shine::after {
   .animate-accordion-open,
   .animate-modal-pop,
   .animate-section-shine,
-  .animate-section-shine::after {
+  .animate-section-shine::after,
+  .animate-page-enter,
+  .animate-step-enter,
+  .animate-pin-pop,
+  .animate-pin-pulse,
+  .animate-cart-item-in,
+  .animate-total-pulse,
+  .animate-bar-grow-y,
+  .animate-bar-grow-x,
+  .toast-slide-in,
+  .toast-slide-out,
+  .toast-timer-bar,
+  .animate-card-stagger,
+  .animate-shake,
+  .animate-vip-sheen::after {
     animation: none !important;
+    transition: none !important;
   }
+}
+
+/* ============================================================================
+   Cohesive 60fps Clinical Motion & Micro-Animation System (v1.5.0)
+   GPU-accelerated transform/opacity, 150-240ms cubic-bezier(0.16, 1, 0.3, 1)
+   ============================================================================ */
+@keyframes ctpPageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ctpStepEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) translateX(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) translateX(0);
+  }
+}
+
+@keyframes ctpPinPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.16);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes ctpPinPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes ctpCartItemIn {
+  0% {
+    opacity: 0;
+    transform: translateX(10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ctpTotalPulse {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ctpBarGrowY {
+  0% {
+    opacity: 0.45;
+    transform: scaleY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes ctpBarGrowX {
+  0% {
+    opacity: 0.5;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes ctpToastOut {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(24px) scale(0.96);
+  }
+}
+
+@keyframes ctpToastTimer {
+  0% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes ctpCardStagger {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ctpShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-7px);
+  }
+  40% {
+    transform: translateX(6px);
+  }
+  60% {
+    transform: translateX(-4px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes ctpVipSheen {
+  0%,
+  72% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  82% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.animate-page-enter {
+  animation: ctpPageEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-step-enter {
+  animation: ctpStepEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-pin-pop {
+  animation: ctpPinPop 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-pin-pulse {
+  animation: ctpPinPulse 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-cart-item-in {
+  animation: ctpCartItemIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-total-pulse {
+  animation: ctpTotalPulse 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-bar-grow-y {
+  transform-origin: bottom center;
+  animation: ctpBarGrowY 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-bar-grow-x {
+  transform-origin: left center;
+  animation: ctpBarGrowX 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.toast-slide-out {
+  animation: ctpToastOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.toast-timer-bar {
+  transform-origin: left center;
+  animation: ctpToastTimer var(--toast-duration, 4000ms) linear forwards;
+}
+
+.animate-card-stagger {
+  animation: ctpCardStagger 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-shake {
+  animation: ctpShake 260ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+/* Tasteful subtle metallic sheen on golden VIP pills */
+.animate-vip-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.animate-vip-sheen::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.65) 50%,
+    transparent 100%
+  );
+  animation: ctpVipSheen 5.5s ease-in-out infinite;
+}
+
+/* Smooth GPU accordion expand/collapse via grid-template-rows */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 210ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 180ms ease;
+}
+
+.accordion-grid[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.accordion-grid > .accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Tactile hover lift on patient cards & press feel on action controls */
+.card-hover-lift {
+  transition:
+    transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 170ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 170ms ease;
+}
+
+.card-hover-lift:hover {
+  transform: translateY(-1.5px);
+}
+
+/* User toggle: "Animaciones suaves / Reducidas" in Configuración -> Apariencia */
+html[data-reduced-motion='true'] *,
+html[data-reduced-motion='true'] *::before,
+html[data-reduced-motion='true'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
 }

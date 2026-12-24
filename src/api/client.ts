@@ -12,6 +12,7 @@ import type {
   ConsentPayload,
   CreatePodogramaReportPayload,
   CreateTicketPayload,
+  CustomPodogramaFinding,
   DebtPayment,
   DocumentSearchResult,
   DocumentType,
@@ -38,7 +39,10 @@ import type {
   PhotoComparison,
   PhotoMoment,
   PodogramaDraft,
+  PodogramaFindingsConfig,
   PodogramaReport,
+  PublicBranding,
+  RecommendationTemplate,
   RecurrentDueResponse,
   RiskAssessmentRecord,
   FactorDeRiesgoData,
@@ -1179,5 +1183,117 @@ export const apiClient = {
 
   async deleteOrthoticOrder(id: number): Promise<void> {
     await request(`/api/orthotics/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Branding, Logos, Avatars, Templates & Custom Hallazgos (v1.5.0) ---
+  async resolveAssetUrl(apiPath: string): Promise<string> {
+    const base = await getApiBaseUrl();
+    return `${base}${apiPath}`;
+  },
+
+  async getPublicBranding(): Promise<PublicBranding> {
+    return request<PublicBranding>('/api/settings/branding');
+  },
+
+  async uploadClinicLogo(dataUrl: string): Promise<{ ok: boolean; settings: AppSettings }> {
+    return request<{ ok: boolean; settings: AppSettings }>('/api/settings/clinic-logo', {
+      method: 'POST',
+      body: JSON.stringify({ data_url: dataUrl }),
+    });
+  },
+
+  async restoreClinicLogo(): Promise<{ ok: boolean; settings: AppSettings }> {
+    return request<{ ok: boolean; settings: AppSettings }>('/api/settings/clinic-logo', {
+      method: 'DELETE',
+    });
+  },
+
+  async uploadLoginBg(dataUrl: string): Promise<{ ok: boolean; settings: AppSettings }> {
+    return request<{ ok: boolean; settings: AppSettings }>('/api/settings/login-bg', {
+      method: 'POST',
+      body: JSON.stringify({ data_url: dataUrl }),
+    });
+  },
+
+  async deleteLoginBg(): Promise<{ ok: boolean; settings: AppSettings }> {
+    return request<{ ok: boolean; settings: AppSettings }>('/api/settings/login-bg', {
+      method: 'DELETE',
+    });
+  },
+
+  async uploadUserAvatar(userId: number, dataUrl: string): Promise<{ ok: boolean; has_avatar: boolean }> {
+    return request<{ ok: boolean; has_avatar: boolean }>(`/api/auth/users/${userId}/avatar`, {
+      method: 'POST',
+      body: JSON.stringify({ data_url: dataUrl }),
+    });
+  },
+
+  async deleteUserAvatar(userId: number): Promise<{ ok: boolean; has_avatar: boolean }> {
+    return request<{ ok: boolean; has_avatar: boolean }>(`/api/auth/users/${userId}/avatar`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listRecommendationTemplates(): Promise<RecommendationTemplate[]> {
+    const data = await request<{ templates: RecommendationTemplate[] }>(
+      '/api/settings/recommendation-templates'
+    );
+    return data.templates;
+  },
+
+  async createRecommendationTemplate(payload: {
+    titulo: string;
+    contenido: string;
+  }): Promise<RecommendationTemplate> {
+    const data = await request<{ template: RecommendationTemplate }>(
+      '/api/settings/recommendation-templates',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.template;
+  },
+
+  async updateRecommendationTemplate(
+    id: number,
+    payload: { titulo: string; contenido: string }
+  ): Promise<RecommendationTemplate> {
+    const data = await request<{ template: RecommendationTemplate }>(
+      `/api/settings/recommendation-templates/${id}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.template;
+  },
+
+  async deleteRecommendationTemplate(id: number): Promise<void> {
+    await request(`/api/settings/recommendation-templates/${id}`, { method: 'DELETE' });
+  },
+
+  async getPodogramaFindingsConfig(): Promise<PodogramaFindingsConfig> {
+    return request<PodogramaFindingsConfig>('/api/podograma/findings');
+  },
+
+  async addCustomPodogramaFinding(payload: {
+    label: string;
+    color: string;
+  }): Promise<{ finding: CustomPodogramaFinding } & PodogramaFindingsConfig> {
+    return request<{ finding: CustomPodogramaFinding } & PodogramaFindingsConfig>(
+      '/api/podograma/findings',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async deletePodogramaFinding(type: string): Promise<{ ok: boolean } & PodogramaFindingsConfig> {
+    return request<{ ok: boolean } & PodogramaFindingsConfig>(
+      `/api/podograma/findings/${encodeURIComponent(type)}`,
+      { method: 'DELETE' }
+    );
   },
 };

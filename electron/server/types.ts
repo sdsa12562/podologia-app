@@ -8,6 +8,7 @@ export interface UserRecord {
   nombre_completo: string;
   activo: number;
   token_version?: number;
+  avatar_path?: string | null;
 }
 
 export interface PublicUser {
@@ -16,6 +17,7 @@ export interface PublicUser {
   role: UserRole;
   nombre_completo: string;
   activo: number;
+  has_avatar?: boolean;
   using_default_passwords?: boolean;
 }
 
@@ -106,7 +108,8 @@ export type PodogramaFindingType =
   | 'melanoniquia'
   | 'lunar_plantar'
   | 'espolon'
-  | 'otro';
+  | 'otro'
+  | (string & {});
 
 export interface PodogramaMarker {
   id: string;

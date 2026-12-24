@@ -4,6 +4,7 @@ import {
   drawUnifiedClinicHeader,
   drawUnifiedFooter,
   drawUnifiedSignatureBlock,
+  getCustomFindingsStyleMap,
   sanitizePdfText,
 } from './pdfTheme';
 
@@ -218,10 +219,11 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
 
     // Visual podograma findings summary if markers exist
     if (input.podograma.markers.length > 0 || input.podograma.observaciones?.trim()) {
+      const customStyleMap = getCustomFindingsStyleMap();
       const markerLines = input.podograma.markers.map((m, idx) => {
         const footLabel = m.foot === 'derecho' ? 'Pie Derecho' : 'Pie Izquierdo';
         const viewLabel = m.view === 'dorsal' ? 'Dorsal' : 'Plantar';
-        const finding = FINDING_LABELS[m.type] || m.type;
+        const finding = customStyleMap[m.type]?.label || FINDING_LABELS[m.type] || m.type;
         return `${idx + 1}. ${finding} — ${footLabel} (${viewLabel}), ${m.zone}${
           m.note ? `: ${m.note}` : ''
         }`;
