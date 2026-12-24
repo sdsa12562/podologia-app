@@ -756,16 +756,44 @@ export function VisitPhotosPanel({
         </div>
       )}
 
-      {/* Photo Lightbox Modal (with smooth Zoom & Pan up to 450%) */}
-      {lightboxPhoto && blobUrls[lightboxPhoto.id] && (
-        <ZoomableImageModal
-          src={blobUrls[lightboxPhoto.id]}
-          badge={MOMENT_META[lightboxPhoto.momento].label}
-          badgeClassName={MOMENT_META[lightboxPhoto.momento].badgeClass}
-          title={lightboxPhoto.nota || 'Fotografía clínica'}
-          onClose={() => setLightboxPhoto(null)}
-        />
-      )}
+      {/* Photo Lightbox Modal (with smooth Zoom, Pan & Left/Right Arrow Navigation in Antes → Después → Seguimiento order) */}
+      {lightboxPhoto && blobUrls[lightboxPhoto.id] && (() => {
+        const momentOrder: Record<PhotoMoment, number> = { antes: 0, despues: 1, seguimiento: 2 };
+        const orderedLoadedPhotos = [...photos]
+          .filter((p) => Boolean(blobUrls[p.id]))
+          .sort((a, b) => {
+            const mo = momentOrder[a.momento] - momentOrder[b.momento];
+            return mo !== 0 ? mo : a.id - b.id;
+          });
+        const currentIdx = orderedLoadedPhotos.findIndex((p) => p.id === lightboxPhoto.id);
+        const hasMultiple = orderedLoadedPhotos.length > 1 && currentIdx >= 0;
+        const goPrev = hasMultiple
+          ? () =>
+              setLightboxPhoto(
+                orderedLoadedPhotos[
+                  (currentIdx - 1 + orderedLoadedPhotos.length) % orderedLoadedPhotos.length
+                ]
+              )
+          : undefined;
+        const goNext = hasMultiple
+          ? () =>
+              setLightboxPhoto(
+                orderedLoadedPhotos[(currentIdx + 1) % orderedLoadedPhotos.length]
+              )
+          : undefined;
+        return (
+          <ZoomableImageModal
+            src={blobUrls[lightboxPhoto.id]}
+            badge={MOMENT_META[lightboxPhoto.momento].label}
+            badgeClassName={MOMENT_META[lightboxPhoto.momento].badgeClass}
+            counterText={hasMultiple ? `${currentIdx + 1} / ${orderedLoadedPhotos.length}` : undefined}
+            title={lightboxPhoto.nota || 'Fotografía clínica'}
+            onPrev={goPrev}
+            onNext={goNext}
+            onClose={() => setLightboxPhoto(null)}
+          />
+        );
+      })()}
 
       {/* Saved Comparison Lightbox Modal (with Zoom & Pan) */}
       {lightboxComparison && comparisonUrls[lightboxComparison.id] && (

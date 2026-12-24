@@ -365,6 +365,10 @@ export const apiClient = {
     return fetchAuthenticatedBlob(`/api/visits/${visitId}/summary-pdf`);
   },
 
+  async fetchVisitCompletePdfBlob(visitId: number): Promise<Blob> {
+    return fetchAuthenticatedBlob(`/api/visits/${visitId}/complete-pdf`);
+  },
+
   // --- Local Wi-Fi QR Phone Upload Bridge ---
   async createMobileBridgeSession(payload: {
     target: 'visit' | 'ocr';

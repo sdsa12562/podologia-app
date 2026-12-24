@@ -675,7 +675,7 @@ export function FactorDeRiesgoEditor({
                             type="button"
                             onClick={() => setSelectedMono({ foot, site: site.key })}
                             style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                            className={`group keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-xs font-extrabold transition duration-150 ${statusPinClasses(
+                            className={`group keep-circle absolute z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-xs font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
                               res.status,
                               isSelected
                             )}`}
@@ -686,8 +686,8 @@ export function FactorDeRiesgoEditor({
                                 {res.aciertos}/3
                               </span>
                             )}
-                            {/* Smooth subtle hover tooltip */}
-                            <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                            {/* Smooth subtle hover tooltip — always above sibling pins */}
+                            <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                               {site.label}
                               {res.completados > 0 ? ` · ${res.ratioLabel}` : ''}
                             </span>
@@ -855,7 +855,7 @@ export function FactorDeRiesgoEditor({
                         setSelectedDiapasonId(primaryId);
                       }}
                       style={{ left: `${primaryPos.x}%`, top: `${primaryPos.y}%` }}
-                      className={`group keep-circle absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 ${statusPinClasses(
+                      className={`group keep-circle absolute z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
                         primaryRes.status,
                         selectedDiapasonId === primaryId
                       )}`}
@@ -864,7 +864,7 @@ export function FactorDeRiesgoEditor({
                       {primaryRes.completados > 0 && (
                         <span className="text-[8px] leading-none">{primaryRes.aciertos}/3</span>
                       )}
-                      <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                      <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                         Diapasón 128 Hz · Dorso 1er dedo
                       </span>
                     </button>
@@ -880,13 +880,13 @@ export function FactorDeRiesgoEditor({
                             setSelectedDiapasonId(m.id);
                           }}
                           style={{ left: `${m.x}%`, top: `${m.y}%` }}
-                          className={`group keep-circle absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 ${statusPinClasses(
+                          className={`group keep-circle absolute z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
                             res.status,
                             selectedDiapasonId === m.id
                           )}`}
                         >
                           <span className="leading-none">{idx + 2}</span>
-                          <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                          <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                             {m.zona}
                             {res.completados > 0 ? ` · ${res.ratioLabel}` : ''}
                           </span>
@@ -1046,10 +1046,10 @@ export function FactorDeRiesgoEditor({
                 />
                 <div
                   style={{ left: '48%', top: '49%' }}
-                  className="group keep-circle absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:scale-125"
+                  className="group keep-circle absolute z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:z-[60] hover:scale-125"
                 >
                   <span className="keep-circle h-2 w-2 rounded-full bg-white" />
-                  <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                  <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                     Pulso pedio
                   </span>
                 </div>
@@ -1060,31 +1060,24 @@ export function FactorDeRiesgoEditor({
               </p>
             </div>
 
-            {/* Pulso tibial posterior (medial ankle visual guide) */}
+            {/* Pulso tibial posterior (photorealistic medial ankle studio photograph) */}
             <div className="flex flex-col items-center">
               <div
-                className="relative flex w-full max-w-[170px] items-center justify-center overflow-visible rounded-2xl border border-slate-200 bg-white p-2 shadow-inner select-none"
+                className="relative flex w-full max-w-[170px] items-center justify-center overflow-visible rounded-2xl border border-slate-200 bg-white shadow-inner select-none"
                 style={{ aspectRatio: '3 / 4' }}
               >
-                <svg viewBox="0 0 150 200" className="h-full w-full" aria-label="Pulso tibial posterior">
-                  {/* Medial ankle & foot profile silhouette */}
-                  <path
-                    d="M95 15 L125 15 L124 85 C124 108 134 128 134 146 C134 166 122 175 100 175 L34 175 C18 175 14 167 16 158 C18 148 34 144 54 136 C74 127 88 108 92 84 Z"
-                    fill="#eab996"
-                    stroke="#c68f68"
-                    strokeWidth="2"
-                  />
-                  {/* Medial malleolus bone contour */}
-                  <circle cx="99" cy="126" r="13" fill="#dfa57e" opacity="0.65" />
-                  {/* Achilles tendon line */}
-                  <path d="M123 72 C121 102 126 126 128 148" fill="none" stroke="#c68f68" strokeWidth="2" strokeDasharray="3 3" />
-                </svg>
+                <img
+                  src="./assets/feet/tibial-medial.jpg"
+                  alt="Pulso tibial posterior"
+                  draggable={false}
+                  className="pointer-events-none h-full w-full rounded-2xl object-contain bg-white"
+                />
                 <div
-                  style={{ left: '75%', top: '65%' }}
-                  className="group keep-circle absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:scale-125"
+                  style={{ left: '77%', top: '57%' }}
+                  className="group keep-circle absolute z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:z-[60] hover:scale-125"
                 >
                   <span className="keep-circle h-2 w-2 rounded-full bg-white" />
-                  <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-lg transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
+                  <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                     Pulso tibial posterior
                   </span>
                 </div>

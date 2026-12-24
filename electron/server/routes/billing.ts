@@ -447,6 +447,20 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
 
+    const usoRecompensa =
+      body.uso_recompensa_lealtad === true ||
+      body.uso_recompensa_lealtad === 1 ||
+      body.uso_recompensa_lealtad === 'true';
+
+    const isLoyaltyEligible =
+      patient.recompensa_disponible === 1 || patient.contador_lealtad >= 6;
+    if (usoRecompensa && !isLoyaltyEligible) {
+      res.status(400).json({
+        error: 'Este paciente aún no tiene disponible la recompensa de lealtad 6+1.',
+      });
+      return;
+    }
+
     const isAdmin = req.user?.role === 'podologa';
     if (!isAdmin) {
       for (const item of validatedItems) {
@@ -464,19 +478,21 @@ router.post('/tickets', async (req, res, next) => {
             res.status(404).json({ error: 'El servicio seleccionado no está disponible en el catálogo.' });
             return;
           }
-          const expectedPrice =
-            patient.es_vip === 1
-              ? svc.precio_vip !== null
-                ? round2(svc.precio_vip)
-                : patient.precio_congelado_vip !== null
-                  ? round2(patient.precio_congelado_vip)
-                  : round2(svc.precio_base)
-              : round2(svc.precio_base);
-          if (Math.abs(item.precio_unitario - expectedPrice) > 0.01) {
-            res.status(403).json({
-              error: 'Solo la podóloga (administradora) puede modificar el precio de un servicio.',
-            });
-            return;
+          if (!usoRecompensa) {
+            const expectedPrice =
+              patient.es_vip === 1
+                ? svc.precio_vip !== null
+                  ? round2(svc.precio_vip)
+                  : patient.precio_congelado_vip !== null
+                    ? round2(patient.precio_congelado_vip)
+                    : round2(svc.precio_base)
+                : round2(svc.precio_base);
+            if (Math.abs(item.precio_unitario - expectedPrice) > 0.01) {
+              res.status(403).json({
+                error: 'Solo la podóloga (administradora) puede modificar el precio de un servicio.',
+              });
+              return;
+            }
           }
         } else if (item.item_tipo === 'producto') {
           if (item.reference_id === null) {
@@ -502,18 +518,20 @@ router.post('/tickets', async (req, res, next) => {
       }
     }
 
-    const subtotal = round2(validatedItems.reduce((sum, i) => sum + i.subtotal, 0));
-    const usoRecompensa =
-      body.uso_recompensa_lealtad === true ||
-      body.uso_recompensa_lealtad === 1 ||
-      body.uso_recompensa_lealtad === 'true';
-
-    if (usoRecompensa && patient.recompensa_disponible !== 1) {
-      res.status(400).json({
-        error: 'Este paciente aún no tiene disponible la recompensa de lealtad 6+1.',
-      });
-      return;
+    // When Loyalty 6+1 reward is redeemed, ALL clinical services are $0.00 (inventory products stay regular price)
+    if (usoRecompensa) {
+      for (const item of validatedItems) {
+        if (item.item_tipo === 'servicio') {
+          item.precio_unitario = 0;
+          item.subtotal = 0;
+          if (!/lealtad|gratis/i.test(item.descripcion)) {
+            item.descripcion = `${item.descripcion} (Lealtad 6+1 gratis)`;
+          }
+        }
+      }
     }
+
+    const subtotal = round2(validatedItems.reduce((sum, i) => sum + i.subtotal, 0));
 
     const rawDiscount = Number(body.descuento ?? 0);
     if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
@@ -522,24 +540,11 @@ router.post('/tickets', async (req, res, next) => {
     }
     const descuento = round2(Math.min(subtotal, rawDiscount));
 
-    if (!isAdmin) {
-      if (usoRecompensa) {
-        const servicePrices = validatedItems
-          .filter((i) => i.item_tipo === 'servicio')
-          .map((i) => i.precio_unitario);
-        const maxLoyaltyDiscount = servicePrices.length > 0 ? Math.max(...servicePrices) : 0;
-        if (descuento > round2(maxLoyaltyDiscount) + 0.01) {
-          res.status(403).json({
-            error: 'Solo la podóloga (administradora) puede aplicar descuentos adicionales a la recompensa 6+1.',
-          });
-          return;
-        }
-      } else if (descuento > 0) {
-        res.status(403).json({
-          error: 'Solo la podóloga (administradora) puede aplicar descuentos manuales.',
-        });
-        return;
-      }
+    if (!isAdmin && descuento > 0) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede aplicar descuentos manuales.',
+      });
+      return;
     }
 
     const total = round2(Math.max(0, subtotal - descuento));

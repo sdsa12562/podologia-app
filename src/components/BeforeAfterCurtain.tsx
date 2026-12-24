@@ -1,4 +1,6 @@
 import {
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Download,
   MoveHorizontal,
@@ -478,6 +480,9 @@ interface ZoomableImageModalProps {
   badge?: string;
   badgeClassName?: string;
   subtitle?: string;
+  counterText?: string;
+  onPrev?: () => void;
+  onNext?: () => void;
   onDownload?: () => void;
   onClose: () => void;
 }
@@ -488,6 +493,9 @@ export function ZoomableImageModal({
   badge,
   badgeClassName = 'bg-emerald-100 text-emerald-900 border-emerald-300',
   subtitle,
+  counterText,
+  onPrev,
+  onNext,
   onDownload,
   onClose,
 }: ZoomableImageModalProps) {
@@ -501,6 +509,12 @@ export function ZoomableImageModal({
     origY: 0,
   });
 
+  // Reset zoom & pan when switching to previous/next photo
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [src]);
+
   function applyZoom(next: number) {
     const clamped = Math.max(1, Math.min(4.5, Math.round(next * 100) / 100));
     setZoom(clamped);
@@ -512,6 +526,12 @@ export function ZoomableImageModal({
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+      } else if (e.key === 'ArrowLeft' && onPrev) {
+        e.preventDefault();
+        onPrev();
+      } else if (e.key === 'ArrowRight' && onNext) {
+        e.preventDefault();
+        onNext();
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         applyZoom(zoom + 0.5);
@@ -524,7 +544,7 @@ export function ZoomableImageModal({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, zoom]);
+  }, [onClose, onPrev, onNext, zoom]);
 
   return (
     <div
@@ -542,6 +562,11 @@ export function ZoomableImageModal({
             {badge && (
               <span className={`shrink-0 rounded-lg border px-2.5 py-0.5 text-xs font-extrabold ${badgeClassName}`}>
                 {badge}
+              </span>
+            )}
+            {counterText && (
+              <span className="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-xs font-extrabold text-slate-600">
+                {counterText}
               </span>
             )}
             <div className="min-w-0">
@@ -645,10 +670,40 @@ export function ZoomableImageModal({
           onPointerCancel={() => {
             panRef.current.active = false;
           }}
-          className={`flex flex-1 flex-col items-center justify-center overflow-hidden bg-slate-950 p-4 select-none touch-none ${
+          className={`relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-slate-950 p-4 select-none touch-none ${
             zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
           }`}
         >
+          {onPrev && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPrev();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              title="Foto anterior (←)"
+              aria-label="Foto anterior"
+              className="keep-circle absolute left-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-slate-900/75 text-white shadow-lg backdrop-blur-sm transition hover:scale-105 hover:bg-slate-900"
+            >
+              <ChevronLeft className="h-6 w-6" />
+            </button>
+          )}
+          {onNext && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNext();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              title="Foto siguiente (→)"
+              aria-label="Foto siguiente"
+              className="keep-circle absolute right-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-slate-900/75 text-white shadow-lg backdrop-blur-sm transition hover:scale-105 hover:bg-slate-900"
+            >
+              <ChevronRight className="h-6 w-6" />
+            </button>
+          )}
           <img
             src={src}
             alt={title}

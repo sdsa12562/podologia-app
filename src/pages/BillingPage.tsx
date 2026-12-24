@@ -453,8 +453,27 @@ export function BillingPage({
     };
   }, [patientQuery, selectedPatient]);
 
-  // Cart totals
-  const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
+  const isSelectedPatientLoyaltyEligible = Boolean(
+    selectedPatient &&
+      (selectedPatient.recompensa_disponible === 1 || selectedPatient.contador_lealtad >= 6)
+  );
+
+  // Auto-enable Loyalty 6+1 reward whenever an eligible (6/6) patient is selected
+  useEffect(() => {
+    setUseLoyaltyReward(isSelectedPatientLoyaltyEligible);
+    if (isSelectedPatientLoyaltyEligible) {
+      setDescuentoInput('');
+    }
+  }, [selectedPatient?.id, isSelectedPatientLoyaltyEligible]);
+
+  // Cart totals (when Loyalty 6+1 is active, ALL clinical services are $0.00; inventory products keep normal price)
+  const effectiveLinePrice = (line: CartLine) =>
+    useLoyaltyReward && isSelectedPatientLoyaltyEligible && line.item_tipo === 'servicio'
+      ? 0
+      : line.precio_unitario;
+  const subtotal = round2(
+    cart.reduce((sum, l) => sum + l.cantidad * effectiveLinePrice(l), 0)
+  );
   const rawDescuento = round2(parseMoneyInput(descuentoInput));
   const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
@@ -628,12 +647,6 @@ export function BillingPage({
   function handleToggleLoyalty(checked: boolean) {
     setUseLoyaltyReward(checked);
     if (checked) {
-      const serviceLines = cart.filter((l) => l.item_tipo === 'servicio');
-      if (serviceLines.length > 0) {
-        const bestServicePrice = Math.max(...serviceLines.map((s) => s.precio_unitario));
-        setDescuentoInput(String(bestServicePrice));
-      }
-    } else {
       setDescuentoInput('');
     }
   }
@@ -685,10 +698,10 @@ export function BillingPage({
           reference_id: l.reference_id,
           descripcion: l.descripcion,
           cantidad: l.cantidad,
-          precio_unitario: l.precio_unitario,
+          precio_unitario: effectiveLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: useLoyaltyReward,
+        uso_recompensa_lealtad: useLoyaltyReward && isSelectedPatientLoyaltyEligible,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -1146,11 +1159,15 @@ export function BillingPage({
                 {activeServices.map((svc) => {
                   const isEditingPrice = isAdmin && posEditingSvcId === svc.id;
                   const isVipHighlight = vipPriceMode || selectedPatient?.es_vip === 1;
+                  const isLoyaltyFreeSvc =
+                    !vipPriceMode && useLoyaltyReward && isSelectedPatientLoyaltyEligible;
                   const displayPrice = vipPriceMode
                     ? svc.precio_vip !== null && svc.precio_vip !== undefined
                       ? svc.precio_vip
                       : svc.precio_base
-                    : getEffectiveServicePrice(svc, selectedPatient);
+                    : isLoyaltyFreeSvc
+                      ? 0
+                      : getEffectiveServicePrice(svc, selectedPatient);
 
                   if (isEditingPrice) {
                     return (
@@ -1251,12 +1268,14 @@ export function BillingPage({
                         </div>
                         <span
                           className={`shrink-0 rounded-lg px-2 py-1 text-xs font-extrabold shadow-sm ${
-                            isVipHighlight
-                              ? 'border border-amber-400 bg-gradient-to-r from-amber-300 to-yellow-300 text-amber-950'
-                              : 'bg-white text-emerald-800'
+                            isLoyaltyFreeSvc
+                              ? 'border border-emerald-400 bg-emerald-100 text-emerald-900'
+                              : isVipHighlight
+                                ? 'border border-amber-400 bg-gradient-to-r from-amber-300 to-yellow-300 text-amber-950'
+                                : 'bg-white text-emerald-800'
                           }`}
                         >
-                          {formatMxn(displayPrice)}
+                          {isLoyaltyFreeSvc ? '$0.00 · 6+1' : formatMxn(displayPrice)}
                         </span>
                       </button>
                       {isAdmin && (
@@ -1347,48 +1366,62 @@ export function BillingPage({
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {cart.map((line) => (
-                    <div
-                      key={line.key}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-bold text-slate-900">
-                          {line.descripcion}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatMxn(line.precio_unitario)} c/u
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => updateCartQty(line.key, -1)}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                        >
-                          <Minus className="h-3.5 w-3.5" />
-                        </button>
-                        <span className="w-6 text-center text-xs font-extrabold">
-                          {line.cantidad}
+                  {cart.map((line) => {
+                    const lineUnit = effectiveLinePrice(line);
+                    const isFreeByLoyalty =
+                      useLoyaltyReward &&
+                      isSelectedPatientLoyaltyEligible &&
+                      line.item_tipo === 'servicio';
+                    return (
+                      <div
+                        key={line.key}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-bold text-slate-900">
+                            {line.descripcion}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {isFreeByLoyalty ? (
+                              <>
+                                <span className="line-through">{formatMxn(line.precio_unitario)}</span>{' '}
+                                <span className="font-extrabold text-emerald-700">$0.00 (Lealtad 6+1)</span>
+                              </>
+                            ) : (
+                              `${formatMxn(lineUnit)} c/u`
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(line.key, -1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="w-6 text-center text-xs font-extrabold">
+                            {line.cantidad}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(line.key, 1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <span className="w-20 text-right text-xs font-extrabold text-slate-900">
+                          {formatMxn(line.cantidad * lineUnit)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => updateCartQty(line.key, 1)}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
                       </div>
-                      <span className="w-20 text-right text-xs font-extrabold text-slate-900">
-                        {formatMxn(line.cantidad * line.precio_unitario)}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
-              {/* Loyalty 6+1 Reward Toggle */}
-              {selectedPatient?.recompensa_disponible === 1 && cart.length > 0 && (
+              {/* Loyalty 6+1 Reward Toggle (auto-enabled when 6/6 achieved; zeros ALL clinical services, keeps inventory products) */}
+              {isSelectedPatientLoyaltyEligible && (
                 <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-emerald-300 bg-emerald-50 p-3">
                   <input
                     type="checkbox"
@@ -1397,7 +1430,8 @@ export function BillingPage({
                     className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
                   />
                   <span className="text-xs font-bold text-emerald-900">
-                    Canjear recompensa Lealtad 6+1 (7mo servicio gratis)
+                    Recompensa Lealtad 6+1 activa — Servicios en $0.00 (productos de inventario se
+                    cobran normal)
                   </span>
                 </label>
               )}

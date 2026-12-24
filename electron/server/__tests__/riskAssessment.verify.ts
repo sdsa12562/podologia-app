@@ -220,6 +220,8 @@ async function runRiskAssessmentVerification(): Promise<void> {
             { id: 'm2', foot: 'derecho', view: 'dorsal', x: 25, y: 38, type: 'hallux_valgus', zone: 'Juanete' },
             { id: 'm3', foot: 'izquierdo', view: 'dorsal', x: 45, y: 22, type: 'onicolisis', zone: '2do dedo' },
             { id: 'm4', foot: 'izquierdo', view: 'dorsal', x: 60, y: 28, type: 'dedos_garra', zone: '3er dedo' },
+            { id: 'm5', foot: 'derecho', view: 'dorsal', x: 38, y: 18, type: 'hematoma_subungueal', zone: '1er dedo' },
+            { id: 'm6', foot: 'izquierdo', view: 'plantar', x: 52, y: 42, type: 'heloma_clavo', zone: 'Metatarso' },
           ],
           observaciones: 'Seguimiento podograma ampliado',
         },
@@ -244,8 +246,118 @@ async function runRiskAssessmentVerification(): Promise<void> {
     assert.strictEqual(visit.lesion_largo_cm, 1.5);
     assert.strictEqual(visit.lesion_ancho_cm, 1.0);
     assert.strictEqual(visit.lesion_profundidad_cm, 0.3);
-    assert.strictEqual(visit.podograma.markers.length, 4);
-    console.log('[risk-verify] PASS: Visit vitals, EVA pain, ulcer size & 4 new Podograma findings verified.');
+    assert.strictEqual(visit.podograma.markers.length, 6);
+    console.log('[risk-verify] PASS: Visit vitals, EVA pain, ulcer size & expanded Podograma findings verified.');
+
+    // 4B2. Upload a photo to the visit and verify Complete Per-Consultation PDF (with graphics + photos)
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const photoRes = await fetch(`${baseUrl}/api/visits/${visit.id}/photos`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ momento: 'antes', nota: 'Foto clínica inicial', dataUrl: tinyPngDataUrl }),
+    });
+    assert.strictEqual(photoRes.status, 201);
+
+    const completeVisitPdfRes = await fetch(`${baseUrl}/api/visits/${visit.id}/complete-pdf`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(completeVisitPdfRes.status, 200);
+    const completeVisitPdfBuf = Buffer.from(await completeVisitPdfRes.arrayBuffer());
+    assert.strictEqual(completeVisitPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+    console.log(`[risk-verify] PASS: Per-consultation Complete PDF with graphics & photos generated (${completeVisitPdfBuf.length} bytes).`);
+
+    // 4B3. Verify Loyalty 6+1 reward zeros ALL clinical services ($0.00) while keeping inventory product price!
+    const svcsRes = await fetch(`${baseUrl}/api/billing/services`, { headers: podHeaders });
+    const { services } = (await svcsRes.json()) as { services: Array<{ id: number; nombre: string; precio_base: number }> };
+    const prodRes = await fetch(`${baseUrl}/api/inventory`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        nombre: 'Crema Urea 20%',
+        tipo: 'producto_venta',
+        stock_actual: 10,
+        stock_minimo: 2,
+        precio_venta: 250,
+      }),
+    });
+    assert.strictEqual(prodRes.status, 201);
+    const { item: retailItem } = (await prodRes.json()) as { item: { id: number; precio_venta: number } };
+
+    // Put patient at 6/6 loyalty via 6 service tickets, then redeem 7th with 2 services + 1 inventory product
+    for (let i = 0; i < 6; i++) {
+      const r = await fetch(`${baseUrl}/api/billing/tickets`, {
+        method: 'POST',
+        headers: podHeaders,
+        body: JSON.stringify({
+          patient_id: patient.id,
+          fecha: isoDaysAgo(0),
+          items: [
+            {
+              item_tipo: 'servicio',
+              reference_id: services[0].id,
+              descripcion: services[0].nombre,
+              cantidad: 1,
+              precio_unitario: services[0].precio_base,
+            },
+          ],
+          descuento: 0,
+          uso_recompensa_lealtad: false,
+          monto_pagado: services[0].precio_base,
+          metodo_pago: 'efectivo',
+        }),
+      });
+      assert.strictEqual(r.status, 201);
+    }
+
+    // Redeem with assistant role: 2 clinical services MUST become $0.00, retail product stays $250.00!
+    const loyaltyTicketRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        visit_id: visit.id,
+        fecha: isoDaysAgo(0),
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: services[0].nombre,
+            cantidad: 1,
+            precio_unitario: 0,
+          },
+          {
+            item_tipo: 'servicio',
+            reference_id: services[1].id,
+            descripcion: services[1].nombre,
+            cantidad: 1,
+            precio_unitario: 0,
+          },
+          {
+            item_tipo: 'producto',
+            reference_id: retailItem.id,
+            descripcion: 'Crema Urea 20%',
+            cantidad: 1,
+            precio_unitario: 250,
+          },
+        ],
+        descuento: 0,
+        uso_recompensa_lealtad: true,
+        monto_pagado: 250,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(loyaltyTicketRes.status, 201);
+    const loyaltyJson = (await loyaltyTicketRes.json()) as {
+      ticket: { total: number; items: Array<{ item_tipo: string; precio_unitario: number; subtotal: number }> };
+      patient: { contador_lealtad: number; recompensa_disponible: number };
+    };
+    assert.strictEqual(loyaltyJson.ticket.total, 250, 'All clinical services must be $0.00; only $250 product charged');
+    const svcItems = loyaltyJson.ticket.items.filter((it) => it.item_tipo === 'servicio');
+    assert.ok(svcItems.every((it) => it.precio_unitario === 0 && it.subtotal === 0));
+    assert.strictEqual(loyaltyJson.patient.contador_lealtad, 0);
+    assert.strictEqual(loyaltyJson.patient.recompensa_disponible, 0);
+    console.log('[risk-verify] PASS: Loyalty 6+1 zeros ALL services ($0.00) while keeping inventory products charged.');
 
     // 4C. Orthotics (Plantillas / Órtesis) 4-stage lifecycle + Admin-only delete RBAC
     const createOrdRes = await fetch(`${baseUrl}/api/orthotics`, {

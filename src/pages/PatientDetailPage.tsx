@@ -184,6 +184,9 @@ export function PatientDetailPage({
   const [expandedPodogramaIds, setExpandedPodogramaIds] = useState<Set<number>>(new Set());
   const [downloadingPodogramaId, setDownloadingPodogramaId] = useState<number | null>(null);
   const [downloadingVisitPdfId, setDownloadingVisitPdfId] = useState<number | null>(null);
+  const [downloadingVisitCompletePdfId, setDownloadingVisitCompletePdfId] = useState<number | null>(
+    null
+  );
   const [downloadingFullChart, setDownloadingFullChart] = useState(false);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
@@ -593,6 +596,32 @@ export function PatientDetailPage({
     }
   }
 
+  async function handleDownloadVisitCompletePdf(visit: Visit) {
+    if (!patient) return;
+    setDownloadingVisitCompletePdfId(visit.id);
+    setError(null);
+    try {
+      const blob = await apiClient.fetchVisitCompletePdfBlob(visit.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Resumen-Consulta-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast.success('Resumen completo de consulta (PDF con fotos y gráficos) descargado.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar el resumen completo de la consulta en PDF.'
+      );
+    } finally {
+      setDownloadingVisitCompletePdfId(null);
+    }
+  }
+
   async function handleDownloadVisitSummaryPdf(visit: Visit, alsoOpenWhatsApp = false) {
     if (!patient) return;
     setDownloadingVisitPdfId(visit.id);
@@ -705,77 +734,81 @@ export function PatientDetailPage({
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
-      {/* Slim Sticky Patient Safety Header — only appears when scrolled past the main patient header */}
-      {headerScrolledPast && (
-        <div
-          className={`fixed left-0 right-0 z-30 border-b border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-md backdrop-blur-md transition-all sm:px-8 ${
-            hasFramelessBar ? 'top-9' : 'top-0'
-          }`}
-        >
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="keep-circle flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-extrabold text-emerald-800">
-                {initials}
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate text-sm font-extrabold text-slate-900">
-                    {patient.apellidos}, {patient.nombres}
+      {/* Slim Sticky Patient Safety Header — smooth fade + slide in/out when scrolled past the main patient header */}
+      <div
+        aria-hidden={!headerScrolledPast}
+        className={`fixed left-0 right-0 z-30 border-b border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-md backdrop-blur-md transition-all duration-300 ease-out sm:px-8 ${
+          hasFramelessBar ? 'top-9' : 'top-0'
+        } ${
+          headerScrolledPast
+            ? 'pointer-events-auto translate-y-0 opacity-100'
+            : 'pointer-events-none -translate-y-2 opacity-0'
+        }`}
+      >
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="keep-circle flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-extrabold text-emerald-800">
+              {initials}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-sm font-extrabold text-slate-900">
+                  {patient.apellidos}, {patient.nombres}
+                </span>
+                {patient.es_vip === 1 && (
+                  <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-300 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+                    <Star className="h-2.5 w-2.5 fill-amber-800" />
+                    VIP
                   </span>
-                  {patient.es_vip === 1 && (
-                    <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-300 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950">
-                      <Star className="h-2.5 w-2.5 fill-amber-800" />
-                      VIP
-                    </span>
-                  )}
-                  {patient.tiene_diabetes === 1 && (
-                    <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
-                      DIABETES
-                    </span>
-                  )}
-                  {patient.toma_anticoagulantes === 1 && (
-                    <span className="rounded-md bg-red-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
-                      ANTICOAGULANTES
-                    </span>
-                  )}
-                  {patient.tiene_leucemia === 1 && (
-                    <span className="rounded-md bg-purple-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
-                      LEUCEMIA
-                    </span>
-                  )}
-                  {hasAllergyFlag && (
-                    <span className="max-w-[200px] truncate rounded-md border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-extrabold text-red-800">
-                      ALERGIA: {patient.alergias_medicamentos}
-                    </span>
-                  )}
-                  {patient.fuera_de_competencia === 1 && (
-                    <span className="rounded-md bg-red-800 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
-                      FUERA DE COMPETENCIA
-                    </span>
-                  )}
-                  {patient.saldo_pendiente > 0 && (
-                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
-                      ADEUDO {formatMxn(patient.saldo_pendiente)}
-                    </span>
-                  )}
-                </div>
+                )}
+                {patient.tiene_diabetes === 1 && (
+                  <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                    DIABETES
+                  </span>
+                )}
+                {patient.toma_anticoagulantes === 1 && (
+                  <span className="rounded-md bg-red-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                    ANTICOAGULANTES
+                  </span>
+                )}
+                {patient.tiene_leucemia === 1 && (
+                  <span className="rounded-md bg-purple-700 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                    LEUCEMIA
+                  </span>
+                )}
+                {hasAllergyFlag && (
+                  <span className="max-w-[200px] truncate rounded-md border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-extrabold text-red-800">
+                    ALERGIA: {patient.alergias_medicamentos}
+                  </span>
+                )}
+                {patient.fuera_de_competencia === 1 && (
+                  <span className="rounded-md bg-red-800 px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                    FUERA DE COMPETENCIA
+                  </span>
+                )}
+                {patient.saldo_pendiente > 0 && (
+                  <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+                    ADEUDO {formatMxn(patient.saldo_pendiente)}
+                  </span>
+                )}
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setEditingVisit(null);
-                setVisitModalOpen(true);
-              }}
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Nueva consulta</span>
-            </button>
           </div>
+
+          <button
+            type="button"
+            tabIndex={headerScrolledPast ? 0 : -1}
+            onClick={() => {
+              setEditingVisit(null);
+              setVisitModalOpen(true);
+            }}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Nueva consulta</span>
+          </button>
         </div>
-      )}
+      </div>
 
       {/* Pinned High-Contrast Medical Safety Banner */}
       <MedicalAlertBanner
@@ -1360,6 +1393,21 @@ export function PatientDetailPage({
                           </button>
                         )
                       )}
+                      <button
+                        type="button"
+                        disabled={downloadingVisitCompletePdfId === visit.id}
+                        onClick={() => void handleDownloadVisitCompletePdf(visit)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 text-xs font-extrabold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
+                        title="Descargar resumen completo de esta consulta en PDF (incluye fotos, mapa podal con gráficos, signos y datos clínicos)"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>
+                          {downloadingVisitCompletePdfId === visit.id
+                            ? 'Generando...'
+                            : 'Resumen completo PDF'}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         disabled={downloadingVisitPdfId === visit.id}

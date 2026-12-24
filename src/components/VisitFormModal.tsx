@@ -517,6 +517,9 @@ export function VisitFormModal({
   const [servicesCatalog, setServicesCatalog] = useState<ServiceCatalogItem[]>([]);
   const [retailProducts, setRetailProducts] = useState<InventoryItem[]>([]);
   const [cart, setCart] = useState<CheckoutCartLine[]>([]);
+  const isLoyaltyEligible =
+    patient.recompensa_disponible === 1 || patient.contador_lealtad >= 6;
+  const [useLoyaltyReward, setUseLoyaltyReward] = useState<boolean>(isLoyaltyEligible);
   const [descuentoInput, setDescuentoInput] = useState('');
   const [montoPagadoInput, setMontoPagadoInput] = useState('0.00');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
@@ -669,8 +672,14 @@ export function VisitFormModal({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [isDirty]);
 
-  // Checkout totals (defaults montoPagadoInput to 0.00 so Dinorah explicitly enters the paid amount)
-  const subtotal = round2(cart.reduce((sum, l) => sum + l.cantidad * l.precio_unitario, 0));
+  // Checkout totals (defaults montoPagadoInput to 0.00; when Loyalty 6+1 is active, ALL services are $0.00, inventory products stay normal)
+  const effectiveCheckoutLinePrice = (line: CheckoutCartLine) =>
+    useLoyaltyReward && isLoyaltyEligible && line.item_tipo === 'servicio'
+      ? 0
+      : line.precio_unitario;
+  const subtotal = round2(
+    cart.reduce((sum, l) => sum + l.cantidad * effectiveCheckoutLinePrice(l), 0)
+  );
   const rawDescuento = round2(parseMoneyInput(descuentoInput));
   const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
@@ -1244,10 +1253,10 @@ export function VisitFormModal({
           reference_id: l.reference_id,
           descripcion: l.descripcion,
           cantidad: l.cantidad,
-          precio_unitario: l.precio_unitario,
+          precio_unitario: effectiveCheckoutLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: false,
+        uso_recompensa_lealtad: useLoyaltyReward && isLoyaltyEligible,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -3386,21 +3395,24 @@ export function VisitFormModal({
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {servicesCatalog.map((svc) => {
                         const isVip = patient.es_vip === 1;
-                        const price = getEffectiveServicePrice(svc, patient);
+                        const isFreeLoyalty = useLoyaltyReward && isLoyaltyEligible;
+                        const price = isFreeLoyalty ? 0 : getEffectiveServicePrice(svc, patient);
                         return (
                           <button
                             key={svc.id}
                             type="button"
                             onClick={() => addServiceToCart(svc)}
                             className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
-                              isVip
-                                ? 'border-amber-400 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 text-amber-950 hover:border-amber-500'
-                                : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-emerald-400 hover:bg-emerald-50'
+                              isFreeLoyalty
+                                ? 'border-emerald-400 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
+                                : isVip
+                                  ? 'border-amber-400 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 text-amber-950 hover:border-amber-500'
+                                  : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-emerald-400 hover:bg-emerald-50'
                             }`}
                           >
                             <span className="truncate">{svc.nombre}</span>
                             <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 font-extrabold text-emerald-800 shadow-sm">
-                              {formatMxn(price)}
+                              {isFreeLoyalty ? '$0.00 · 6+1' : formatMxn(price)}
                             </span>
                           </button>
                         );
@@ -3450,40 +3462,71 @@ export function VisitFormModal({
                     </p>
                   ) : (
                     <div className="space-y-1.5">
-                      {cart.map((line) => (
-                        <div
-                          key={line.key}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-bold text-slate-900">{line.descripcion}</p>
-                            <p className="text-[11px] text-slate-500">
-                              {formatMxn(line.precio_unitario)} c/u
-                            </p>
+                      {cart.map((line) => {
+                        const unit = effectiveCheckoutLinePrice(line);
+                        const isFreeLoyalty =
+                          useLoyaltyReward && isLoyaltyEligible && line.item_tipo === 'servicio';
+                        return (
+                          <div
+                            key={line.key}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate font-bold text-slate-900">{line.descripcion}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {isFreeLoyalty ? (
+                                  <>
+                                    <span className="line-through">
+                                      {formatMxn(line.precio_unitario)}
+                                    </span>{' '}
+                                    <span className="font-extrabold text-emerald-700">
+                                      $0.00 (Lealtad 6+1)
+                                    </span>
+                                  </>
+                                ) : (
+                                  `${formatMxn(unit)} c/u`
+                                )}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(line.key, -1)}
+                                className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </button>
+                              <span className="w-5 text-center font-extrabold">{line.cantidad}</span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(line.key, 1)}
+                                className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                            <span className="w-16 text-right font-extrabold text-slate-900">
+                              {formatMxn(line.cantidad * unit)}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty(line.key, -1)}
-                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
-                            >
-                              <Minus className="h-3 w-3" />
-                            </button>
-                            <span className="w-5 text-center font-extrabold">{line.cantidad}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty(line.key, 1)}
-                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-slate-50"
-                            >
-                              <Plus className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <span className="w-16 text-right font-extrabold text-slate-900">
-                            {formatMxn(line.cantidad * line.precio_unitario)}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
+                  )}
+
+                  {isLoyaltyEligible && (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-2.5">
+                      <input
+                        type="checkbox"
+                        checked={useLoyaltyReward}
+                        onChange={(e) => setUseLoyaltyReward(e.target.checked)}
+                        className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
+                      />
+                      <span className="text-[11px] font-bold text-emerald-900">
+                        Recompensa Lealtad 6+1 activa — Servicios en $0.00 (productos se cobran
+                        normal)
+                      </span>
+                    </label>
                   )}
 
                   <div className="grid grid-cols-2 gap-2">

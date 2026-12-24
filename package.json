@@ -1,6 +1,6 @@
 {
   "name": "podologia-app",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Standalone clinical management application for Podology Clinic",
   "private": true,
   "main": "dist-electron/main.js",

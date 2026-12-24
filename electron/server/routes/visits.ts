@@ -5,6 +5,10 @@ import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getUploadsDir } from '../db';
+import {
+  generateVisitCompletePdfBuffer,
+  type VisitCompleteRiskAssessmentRow,
+} from '../pdf/visitCompletePdf';
 import { generateVisitSummaryPdfBuffer } from '../pdf/visitSummaryPdf';
 import type {
   DiabeticFootAssessment,
@@ -16,6 +20,7 @@ import type {
   PodogramaFoot,
   PodogramaMarker,
   PodogramaView,
+  TicketItemRecord,
   VisitPhotoRecord,
   VisitRecord,
   VisitWithDetails,
@@ -32,8 +37,10 @@ const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'onicomicosis',
   'onicogrifosis',
   'onicolisis',
+  'hematoma_subungueal',
   'hiperqueratosis',
   'heloma',
+  'heloma_clavo',
   'xerosis',
   'creatoderma',
   'pie_de_atleta',
@@ -1039,6 +1046,123 @@ router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
     res.setHeader(
       'Content-Disposition',
       `inline; filename="Recomendaciones-${visitRow.fecha}-Exp${patient.id}.pdf"`
+    );
+    res.send(pdfBuf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/visits/:visitId/complete-pdf
+ * Generates the complete clinical consultation PDF including Podograma foot graphics,
+ * embedded consultation photos, before/after comparisons, vitals, Factor de Riesgo, and billing.
+ */
+router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
+  try {
+    const visitId = Number(req.params.visitId);
+    if (!Number.isInteger(visitId) || visitId <= 0) {
+      res.status(400).json({ error: 'Identificador de consulta inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const visitRow = db
+      .prepare(
+        `SELECT v.*, u.nombre_completo AS created_by_name
+         FROM visits v
+         LEFT JOIN users u ON u.id = v.created_by
+         WHERE v.id = ?`
+      )
+      .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+
+    if (!visitRow) {
+      res.status(404).json({ error: 'No se encontró la consulta clínica.' });
+      return;
+    }
+
+    const patient = db
+      .prepare('SELECT * FROM patients WHERE id = ?')
+      .get(visitRow.patient_id) as PatientRecord | undefined;
+    if (!patient) {
+      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+      return;
+    }
+
+    const hydrated = getVisitById(visitId);
+
+    const photos = (hydrated?.photos ?? [])
+      .map((record) => {
+        const absPath = resolveUploadPathSafe(record.file_path);
+        return absPath ? { record, absPath } : null;
+      })
+      .filter((x): x is { record: VisitPhotoRecord; absPath: string } => x !== null);
+
+    const comparisons = (hydrated?.comparisons ?? [])
+      .map((record) => {
+        const absPath = resolveUploadPathSafe(record.file_path);
+        return absPath ? { record, absPath } : null;
+      })
+      .filter((x): x is { record: PhotoComparisonRecord; absPath: string } => x !== null);
+
+    const riskAssessment =
+      (db
+        .prepare(
+          `SELECT * FROM risk_assessments
+           WHERE visit_id = ? OR (patient_id = ? AND fecha = ?)
+           ORDER BY CASE WHEN visit_id = ? THEN 0 ELSE 1 END, id DESC
+           LIMIT 1`
+        )
+        .get(visitId, patient.id, visitRow.fecha, visitId) as
+        | VisitCompleteRiskAssessmentRow
+        | undefined) ?? null;
+
+    const tkRow = db
+      .prepare(
+        `SELECT id, folio, fecha, total, monto_pagado, saldo_generado, metodo_pago, estado
+         FROM tickets
+         WHERE visit_id = ? AND estado != 'cancelado'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(visitId) as
+      | {
+          id: number;
+          folio: string;
+          fecha: string;
+          total: number;
+          monto_pagado: number;
+          saldo_generado: number;
+          metodo_pago: string;
+          estado: string;
+        }
+      | undefined;
+
+    const linkedTicket = tkRow
+      ? {
+          ...tkRow,
+          items: db
+            .prepare('SELECT * FROM ticket_items WHERE ticket_id = ? ORDER BY id ASC')
+            .all(tkRow.id) as TicketItemRecord[],
+        }
+      : null;
+
+    const pdfBuf = await generateVisitCompletePdfBuffer({
+      patient,
+      visit: visitRow,
+      procedimientos: hydrated?.procedimientos ?? [],
+      podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
+      photos,
+      comparisons,
+      riskAssessment,
+      linkedTicket,
+      profesionalNombre:
+        visitRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="Resumen-Consulta-${visitRow.fecha}-Exp${patient.id}.pdf"`
     );
     res.send(pdfBuf);
   } catch (err) {

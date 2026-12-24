@@ -24,8 +24,10 @@ export interface PodogramaReportPdfInput {
 }
 
 const FINDING_STYLE: Record<PodogramaFindingType, { label: string; color: string }> = {
-  hiperqueratosis: { label: 'Callo / Hiperqueratosis', color: '#d97706' },
+  hiperqueratosis: { label: 'Hiperkeratosis / Callo', color: '#d97706' },
   heloma: { label: 'Heloma', color: '#f59e0b' },
+  heloma_clavo: { label: 'Heloma / Clavo', color: '#b45309' },
+  verruga: { label: 'Verruga plantar', color: '#7c3aed' },
   xerosis: { label: 'Xerosis', color: '#0891b2' },
   creatoderma: { label: 'Keratodermia', color: '#92400e' },
   pie_de_atleta: { label: 'Pie de Atleta', color: '#16a34a' },
@@ -34,11 +36,11 @@ const FINDING_STYLE: Record<PodogramaFindingType, { label: string; color: string
   dolor: { label: 'Dolor localizado', color: '#dc2626' },
   onicocriptosis: { label: 'Onicocriptosis (Uña encarnada)', color: '#e11d48' },
   onicomicosis: { label: 'Onicomicosis (Hongos)', color: '#ca8a04' },
-  onicogrifosis: { label: 'Onicogrifosis (Uña engrosada)', color: '#b45309' },
-  onicolisis: { label: 'Onicolisis / Hematoma subungueal', color: '#9333ea' },
+  onicogrifosis: { label: 'Onicogrifosis (Uña engrosada)', color: '#a16207' },
+  onicolisis: { label: 'Onicolisis', color: '#9333ea' },
+  hematoma_subungueal: { label: 'Hematoma subungueal', color: '#881337' },
   hallux_valgus: { label: 'Hallux Valgus (Juanete)', color: '#ea580c' },
   dedos_garra: { label: 'Dedos en garra / martillo', color: '#4f46e5' },
-  verruga: { label: 'Verruga plantar', color: '#7c3aed' },
   fisura: { label: 'Fisura / Grieta', color: '#0d9488' },
   inflamacion: { label: 'Inflamación', color: '#2563eb' },
   otro: { label: 'Otro hallazgo', color: '#475569' },

@@ -9,8 +9,10 @@ import {
 } from './pdfTheme';
 
 const FINDING_LABELS: Record<string, string> = {
-  hiperqueratosis: 'Callo / Hiperqueratosis',
+  hiperqueratosis: 'Hiperkeratosis / Callo',
   heloma: 'Heloma',
+  heloma_clavo: 'Heloma / Clavo',
+  verruga: 'Verruga plantar',
   xerosis: 'Xerosis',
   creatoderma: 'Keratodermia',
   pie_de_atleta: 'Pie de Atleta',
@@ -20,10 +22,10 @@ const FINDING_LABELS: Record<string, string> = {
   onicocriptosis: 'Onicocriptosis (Una encarnada)',
   onicomicosis: 'Onicomicosis',
   onicogrifosis: 'Onicogrifosis (Una engrosada)',
-  onicolisis: 'Onicolisis / Hematoma subungueal',
+  onicolisis: 'Onicolisis',
+  hematoma_subungueal: 'Hematoma subungueal',
   hallux_valgus: 'Hallux Valgus (Juanete)',
   dedos_garra: 'Dedos en garra / martillo',
-  verruga: 'Verruga plantar',
   fisura: 'Fisura / Grieta',
   inflamacion: 'Inflamacion',
   otro: 'Hallazgo clinico',
