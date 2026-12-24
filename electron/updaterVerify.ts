@@ -1,0 +1,150 @@
+import crypto from 'crypto';
+import fs from 'fs';
+
+/**
+ * Parses an electron-builder `latest.yml` manifest and extracts the expected base64 SHA-512 digest
+ * for the requested Windows `.exe` installer asset (matching by filename in `files:` or falling back
+ * to the top-level `sha512:` field).
+ */
+export function parseLatestYmlSha512(ymlText: string, expectedAssetName?: string): string | null {
+  if (typeof ymlText !== 'string' || !ymlText.trim()) {
+    return null;
+  }
+
+  const lines = ymlText.split(/\r?\n/);
+  const normalizedTarget = expectedAssetName ? expectedAssetName.trim().toLowerCase() : '';
+
+  interface FileEntry {
+    url: string;
+    sha512: string;
+  }
+  const fileEntries: FileEntry[] = [];
+  let inFilesBlock = false;
+  let currentEntry: FileEntry | null = null;
+  let topLevelPath = '';
+  let topLevelSha512 = '';
+
+  const stripQuotes = (v: string) => v.trim().replace(/^['"]|['"]$/g, '').trim();
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (/^files\s*:/i.test(rawLine)) {
+      inFilesBlock = true;
+      currentEntry = null;
+      continue;
+    }
+
+    if (inFilesBlock && !/^\s/.test(rawLine)) {
+      inFilesBlock = false;
+      currentEntry = null;
+    }
+
+    if (inFilesBlock) {
+      const urlStartMatch = rawLine.match(/^\s*-\s*url\s*:\s*(.+)$/i);
+      if (urlStartMatch) {
+        currentEntry = { url: stripQuotes(urlStartMatch[1]), sha512: '' };
+        fileEntries.push(currentEntry);
+        continue;
+      }
+      const shaStartMatch = rawLine.match(/^\s*-\s*sha512\s*:\s*(.+)$/i);
+      if (shaStartMatch) {
+        currentEntry = { url: '', sha512: stripQuotes(shaStartMatch[1]) };
+        fileEntries.push(currentEntry);
+        continue;
+      }
+      if (currentEntry) {
+        const urlMatch = rawLine.match(/^\s+url\s*:\s*(.+)$/i);
+        if (urlMatch) {
+          currentEntry.url = stripQuotes(urlMatch[1]);
+          continue;
+        }
+        const shaMatch = rawLine.match(/^\s+sha512\s*:\s*(.+)$/i);
+        if (shaMatch) {
+          currentEntry.sha512 = stripQuotes(shaMatch[1]);
+          continue;
+        }
+      }
+      continue;
+    }
+
+    const topPathMatch = rawLine.match(/^path\s*:\s*(.+)$/i);
+    if (topPathMatch) {
+      topLevelPath = stripQuotes(topPathMatch[1]);
+      continue;
+    }
+    const topShaMatch = rawLine.match(/^sha512\s*:\s*(.+)$/i);
+    if (topShaMatch) {
+      topLevelSha512 = stripQuotes(topShaMatch[1]);
+    }
+  }
+
+  const isValidSha512Base64 = (candidate: string): boolean => {
+    if (!candidate) return false;
+    try {
+      return Buffer.from(candidate, 'base64').length === 64;
+    } catch {
+      return false;
+    }
+  };
+
+  if (normalizedTarget) {
+    const normalizeAsset = (name: string) =>
+      name
+        .trim()
+        .toLowerCase()
+        .replace(/%20/g, ' ')
+        .replace(/[^a-z0-9._-]/g, '_');
+    const safeTarget = normalizeAsset(normalizedTarget);
+
+    for (const entry of fileEntries) {
+      const uLower = entry.url.trim().toLowerCase();
+      if (
+        (uLower === normalizedTarget || normalizeAsset(uLower) === safeTarget) &&
+        isValidSha512Base64(entry.sha512)
+      ) {
+        return entry.sha512;
+      }
+    }
+    if (
+      topLevelPath &&
+      (topLevelPath.toLowerCase() === normalizedTarget ||
+        normalizeAsset(topLevelPath) === safeTarget) &&
+      isValidSha512Base64(topLevelSha512)
+    ) {
+      return topLevelSha512;
+    }
+  }
+
+  if (isValidSha512Base64(topLevelSha512)) {
+    return topLevelSha512;
+  }
+  const firstValid = fileEntries.find((e) => isValidSha512Base64(e.sha512));
+  return firstValid ? firstValid.sha512 : null;
+}
+
+export function computeFileSha512Base64(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha512');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('base64')));
+    stream.on('error', reject);
+  });
+}
+
+export async function verifyFileSha512(
+  filePath: string,
+  expectedBase64: string
+): Promise<{ ok: boolean; actual: string; expected: string }> {
+  const expected = expectedBase64.trim();
+  const actual = await computeFileSha512Base64(filePath);
+  const expectedBuf = Buffer.from(expected, 'base64');
+  const actualBuf = Buffer.from(actual, 'base64');
+  const ok =
+    expectedBuf.length === 64 &&
+    actualBuf.length === 64 &&
+    crypto.timingSafeEqual(expectedBuf, actualBuf);
+  return { ok, actual, expected };
+}

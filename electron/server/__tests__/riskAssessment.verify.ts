@@ -268,27 +268,35 @@ async function runRiskAssessmentVerification(): Promise<void> {
     assert.strictEqual(setJson.settings.loyalty_threshold, 4);
     assert.strictEqual(setJson.settings.dictation_enabled, false);
 
-    // Verify custom "Otro:" treatment billing + patient sort
-    const otroBillRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+    // Verify custom "Otro:" treatment billing is Admin-only (403 for asistente, 201 for podologa) + patient sort
+    const otroPayload = {
+      patient_id: patient.id,
+      fecha: isoDaysAgo(0),
+      items: [
+        {
+          item_tipo: 'servicio',
+          reference_id: null,
+          descripcion: 'Otro: Curación especializada',
+          cantidad: 1,
+          precio_unitario: 350,
+        },
+      ],
+      descuento: 0,
+      uso_recompensa_lealtad: false,
+      monto_pagado: 350,
+      metodo_pago: 'efectivo',
+    };
+    const asisOtroBillRes = await fetch(`${baseUrl}/api/billing/tickets`, {
       method: 'POST',
       headers: asisHeaders,
-      body: JSON.stringify({
-        patient_id: patient.id,
-        fecha: isoDaysAgo(0),
-        items: [
-          {
-            item_tipo: 'servicio',
-            reference_id: null,
-            descripcion: 'Otro: Curación especializada',
-            cantidad: 1,
-            precio_unitario: 350,
-          },
-        ],
-        descuento: 0,
-        uso_recompensa_lealtad: false,
-        monto_pagado: 350,
-        metodo_pago: 'efectivo',
-      }),
+      body: JSON.stringify(otroPayload),
+    });
+    assert.strictEqual(asisOtroBillRes.status, 403, 'Asistente must be blocked from custom Otro: prices');
+
+    const otroBillRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify(otroPayload),
     });
     assert.strictEqual(otroBillRes.status, 201);
 
@@ -764,15 +772,59 @@ async function runRiskAssessmentVerification(): Promise<void> {
       'PUT /api/risk-assessments/:id must log a risk_assessment_update entry to Bitácora'
     );
 
-    // 8B. Deleting a BILLED consultation must NOT fail with SQLite FK constraint error
-    const delBilledVisitRes = await fetch(`${baseUrl}/api/visits/${visit.id}`, {
+    // 8B. Signed consultation is protected from hard-delete (409 NOM-004); billed draft deletion must NOT fail with SQLite FK error
+    const hardDelSignedRes = await fetch(`${baseUrl}/api/visits/${visit.id}`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(hardDelSignedRes.status, 409, 'Signed consultation must be protected from hard-delete');
+
+    const draftBilledVisitRes = await fetch(`${baseUrl}/api/patients/${patient.id}/visits`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        fecha: isoDaysAgo(0),
+        motivo_consulta: 'Borrador facturado',
+        procedimientos: ['Quiropodia completa'],
+        podograma: { markers: [], observaciones: '' },
+      }),
+    });
+    assert.strictEqual(draftBilledVisitRes.status, 201);
+    const { visit: draftBilledVisit } = (await draftBilledVisitRes.json()) as { visit: { id: number } };
+
+    const draftTicketRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        visit_id: draftBilledVisit.id,
+        fecha: isoDaysAgo(0),
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: services[0].nombre,
+            cantidad: 1,
+            precio_unitario: services[0].precio_base,
+          },
+        ],
+        descuento: 0,
+        uso_recompensa_lealtad: false,
+        monto_pagado: services[0].precio_base,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(draftTicketRes.status, 201);
+    const draftTicketJson = (await draftTicketRes.json()) as { ticket: { id: number } };
+
+    const delBilledVisitRes = await fetch(`${baseUrl}/api/visits/${draftBilledVisit.id}`, {
       method: 'DELETE',
       headers: podHeaders,
     });
     assert.strictEqual(
       delBilledVisitRes.status,
       200,
-      'Deleting a visit linked to a ticket & risk assessment must succeed without FK error'
+      'Deleting a draft visit linked to a ticket must succeed without FK error'
     );
 
     // Verify ticket still exists with visit_id = null
@@ -783,8 +835,8 @@ async function runRiskAssessmentVerification(): Promise<void> {
     const patientTicketsJson = (await patientTicketsRes.json()) as {
       tickets: Array<{ id: number; visit_id: number | null }>;
     };
-    const linkedTicket = patientTicketsJson.tickets.find((t) => t.id === loyaltyJson.ticket.id);
-    assert.ok(linkedTicket, 'Ticket must survive visit deletion');
+    const linkedTicket = patientTicketsJson.tickets.find((t) => t.id === draftTicketJson.ticket.id);
+    assert.ok(linkedTicket, 'Ticket must survive draft visit deletion');
     assert.strictEqual(linkedTicket!.visit_id, null, 'Deleted visit link must be nulled on ticket');
 
     // 8C. Dynamic loyalty_threshold on ticket void (e.g. threshold = 4 -> void restores contador_lealtad = 4, NOT 6)

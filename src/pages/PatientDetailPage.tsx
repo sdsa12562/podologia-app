@@ -251,6 +251,11 @@ export function PatientDetailPage({
   const [editingVisit, setEditingVisit] = useState<Visit | null>(null);
   const [confirmDeleteVisit, setConfirmDeleteVisit] = useState<Visit | null>(null);
   const [deletingVisit, setDeletingVisit] = useState(false);
+  const [voidVisitTarget, setVoidVisitTarget] = useState<Visit | null>(null);
+  const [voidVisitMotivo, setVoidVisitMotivo] = useState('');
+  const [voidingVisit, setVoidingVisit] = useState(false);
+  const [signingVisitId, setSigningVisitId] = useState<number | null>(null);
+  const [showVoidedVisits, setShowVoidedVisits] = useState(false);
 
   const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [viewingDocument, setViewingDocument] = useState<PatientDocument | null>(null);
@@ -362,7 +367,7 @@ export function PatientDetailPage({
         orthoticsData,
       ] = await Promise.all([
         apiClient.getPatient(patientId),
-        apiClient.listVisits(patientId),
+        apiClient.listVisits(patientId, true),
         apiClient.listDocuments(patientId),
         apiClient.listPodogramaReports(patientId),
         apiClient.listTickets({ patient_id: patientId }),
@@ -387,9 +392,10 @@ export function PatientDetailPage({
       );
       // Start Mapa Podal items minimized/collapsed by default so dates are scannable
       setExpandedPodogramaIds(new Set());
-      // Expand the most recent visit by default for quick clinical review
-      if (visitsData.length > 0) {
-        setExpandedVisitIds(new Set([visitsData[0].id]));
+      // Expand the most recent active visit by default for quick clinical review
+      const firstActiveVisit = visitsData.find((v) => !v.anulada);
+      if (firstActiveVisit) {
+        setExpandedVisitIds(new Set([firstActiveVisit.id]));
       } else {
         setExpandedVisitIds(new Set());
       }
@@ -491,6 +497,47 @@ export function PatientDetailPage({
     setScheduleModalOpen(false);
     setSuccessNotice('Cita agendada correctamente en la agenda de la clínica.');
     window.setTimeout(() => setSuccessNotice(null), 5000);
+  }
+
+  async function handleSignVisit(visit: Visit) {
+    setSigningVisitId(visit.id);
+    setError(null);
+    try {
+      const signed = await apiClient.signVisit(visit.id);
+      setVisits((prev) => prev.map((v) => (v.id === signed.id ? signed : v)));
+      toast.success('Consulta firmada y validada por la podóloga titular.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo firmar la consulta.');
+    } finally {
+      setSigningVisitId(null);
+    }
+  }
+
+  async function handleConfirmVoidVisit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!voidVisitTarget) return;
+    const reason = voidVisitMotivo.trim();
+    if (reason.length < 3) {
+      setError('Escribe el motivo de anulación (mínimo 3 caracteres).');
+      return;
+    }
+    setVoidingVisit(true);
+    setError(null);
+    try {
+      const { visit: voided } = await apiClient.voidVisit(voidVisitTarget.id, reason);
+      setVisits((prev) => prev.map((v) => (v.id === voided.id ? voided : v)));
+      if (patient) {
+        const refreshedPatient = await apiClient.getPatient(patient.id);
+        setPatient(refreshedPatient);
+      }
+      setVoidVisitTarget(null);
+      setVoidVisitMotivo('');
+      toast.success('Consulta anulada (historial conservado conforme a NOM-004).');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo anular la consulta clínica.');
+    } finally {
+      setVoidingVisit(false);
+    }
   }
 
   async function handleConfirmDeleteVisit() {
@@ -1271,31 +1318,67 @@ export function PatientDetailPage({
               </button>
             </div>
           ) : (
+            (() => {
+              const activeVisits = visits.filter((v) => !v.anulada);
+              const voidedCount = visits.length - activeVisits.length;
+              const visibleVisits = showVoidedVisits ? visits : activeVisits;
+              return (
             <>
-              {allPatientPhotos.length >= 2 && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setComparePhotosModalOpen(true)}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-extrabold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
-                  >
-                    <Columns2 className="h-4 w-4" />
-                    <span>Comparar fotos entre visitas ({allPatientPhotos.length})</span>
-                  </button>
+              {(allPatientPhotos.length >= 2 || voidedCount > 0) && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {voidedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowVoidedVisits((prev) => !prev)}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-2xl border px-3.5 text-xs font-extrabold transition ${
+                        showVoidedVisits
+                          ? 'border-rose-300 bg-rose-50 text-rose-900'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Eye className="h-4 w-4" />
+                      <span>
+                        {showVoidedVisits
+                          ? `Ocultar anuladas (${voidedCount})`
+                          : `Ver anuladas (${voidedCount})`}
+                      </span>
+                    </button>
+                  )}
+                  {allPatientPhotos.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setComparePhotosModalOpen(true)}
+                      className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-extrabold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+                    >
+                      <Columns2 className="h-4 w-4" />
+                      <span>Comparar fotos entre visitas ({allPatientPhotos.length})</span>
+                    </button>
+                  )}
                 </div>
               )}
+              {visibleVisits.length === 0 ? (
+                <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center text-sm font-semibold text-slate-500">
+                  No hay consultas clínicas activas. Usa &quot;Ver anuladas&quot; para consultar el historial NOM-004.
+                </div>
+              ) : (
               <div className="relative space-y-4 pl-6 sm:pl-8">
               {/* Vertical Timeline Rail */}
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute bottom-6 left-[9px] top-6 w-0.5 bg-gradient-to-b from-emerald-400 via-slate-200 to-slate-200 sm:left-[13px]"
               />
-              {visits.map((visit, visitIdx) => {
+              {visibleVisits.map((visit, visitIdx) => {
                 const expanded = expandedVisitIds.has(visit.id);
+                const isVoided = visit.anulada === 1;
+                const isDraft = visit.estado_clinico === 'borrador';
                 const hasPodograma =
                   visit.podograma.markers.length > 0 || Boolean(visit.podograma.observaciones);
                 const linkedTicket =
                   tickets.find((tk) => tk.visit_id === visit.id && tk.estado !== 'cancelado') ?? null;
+                const visitTimeLabel =
+                  visit.created_at && visit.created_at.length >= 16
+                    ? visit.created_at.slice(11, 16)
+                    : null;
 
                 return (
                   <div key={visit.id} className="relative">
@@ -1303,15 +1386,27 @@ export function PatientDetailPage({
                     <span
                       aria-hidden="true"
                       className={`keep-circle absolute -left-6 top-6 flex h-5 w-5 items-center justify-center rounded-full ring-4 ring-[#f6f8f7] sm:-left-8 ${
-                        visitIdx === 0
-                          ? 'bg-emerald-600 shadow-sm'
-                          : 'border-2 border-emerald-500 bg-white'
+                        isVoided
+                          ? 'bg-rose-400'
+                          : visitIdx === 0
+                            ? 'bg-emerald-600 shadow-sm'
+                            : 'border-2 border-emerald-500 bg-white'
                       }`}
                     >
-                      {visitIdx === 0 && <span className="keep-circle h-2 w-2 rounded-full bg-white" />}
+                      {visitIdx === 0 && !isVoided && (
+                        <span className="keep-circle h-2 w-2 rounded-full bg-white" />
+                      )}
                     </span>
 
-                    <article className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-shadow duration-200 hover:shadow-md">
+                    <article
+                      className={`overflow-hidden rounded-3xl border bg-white shadow-sm transition-shadow duration-200 hover:shadow-md ${
+                        isVoided
+                          ? 'border-rose-200/90 opacity-75'
+                          : isDraft
+                            ? 'border-amber-300/90'
+                            : 'border-slate-200/90'
+                      }`}
+                    >
                   {/* Visit Summary Bar — Clean 2-Row Layout so date/vitals NEVER collide with action buttons */}
                   <div className="px-5 py-4 sm:px-6">
                     {/* Row 1: Full-width Visit Identity + Expand Chevron */}
@@ -1328,10 +1423,27 @@ export function PatientDetailPage({
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                             <span className="text-base font-extrabold text-slate-900">
                               {formatDateEs(visit.fecha)}
+                              {visitTimeLabel && (
+                                <span className="ml-1.5 text-xs font-bold tabular-nums text-slate-400">
+                                  · {visitTimeLabel} h
+                                </span>
+                              )}
                             </span>
+                            {isVoided && (
+                              <span className="rounded-lg bg-rose-100 px-2 py-0.5 text-xs font-extrabold text-rose-900">
+                                ANULADA (NOM-004)
+                              </span>
+                            )}
+                            {!isVoided && isDraft && (
+                              <span className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-extrabold text-amber-950">
+                                Pendiente firma de Podóloga
+                              </span>
+                            )}
                             {visit.created_by_name && (
                               <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
-                                {visit.created_by_name}
+                                {isDraft
+                                  ? `Borrador: ${visit.created_by_name}`
+                                  : visit.signed_by_name || visit.created_by_name}
                               </span>
                             )}
                             {visit.podograma.markers.length > 0 && (
@@ -1416,7 +1528,29 @@ export function PatientDetailPage({
                     </div>
 
                     {/* Row 2: Clean Dedicated Action Bar */}
+                    {isVoided ? (
+                      <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900">
+                        <strong>Motivo de anulación:</strong>{' '}
+                        {visit.anulada_motivo || 'Anulada por la podóloga titular'}
+                        {visit.anulada_at ? ` · ${visit.anulada_at}` : ''}
+                      </div>
+                    ) : (
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                      {currentUser.role === 'podologa' && isDraft && (
+                        <button
+                          type="button"
+                          disabled={signingVisitId === visit.id}
+                          onClick={() => void handleSignVisit(visit)}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>
+                            {signingVisitId === visit.id
+                              ? 'Firmando...'
+                              : 'Firmar / Validar consulta'}
+                          </span>
+                        </button>
+                      )}
                       {linkedTicket ? (
                         <button
                           type="button"
@@ -1505,17 +1639,33 @@ export function PatientDetailPage({
                             <span>Editar</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteVisit(visit)}
-                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-2.5 text-xs font-bold text-red-700 transition hover:bg-red-50"
-                            title="Eliminar consulta"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {isDraft ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteVisit(visit)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-2.5 text-xs font-bold text-red-700 transition hover:bg-red-50"
+                              title="Eliminar borrador de consulta"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoidVisitTarget(visit);
+                                setVoidVisitMotivo('');
+                              }}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-rose-200 bg-white px-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-50"
+                              title="Anular consulta (NOM-004 — conserva historial médico-legal)"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              <span>Anular</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
+                    )}
                   </div>
 
                   {/* Expanded Clinical Details (smooth GPU grid-template-rows accordion) */}
@@ -1724,7 +1874,10 @@ export function PatientDetailPage({
                 );
               })}
             </div>
+              )}
             </>
+              );
+            })()
           )}
         </section>
       )}
@@ -2734,7 +2887,69 @@ export function PatientDetailPage({
           document.body
         )}
 
-      {/* Delete Visit Confirmation Modal */}
+      {/* NOM-004 Void Signed Visit Modal */}
+      {voidVisitTarget &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !voidingVisit) setVoidVisitTarget(null);
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleConfirmVoidVisit(e)}
+              className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            >
+              <h3 className="text-lg font-extrabold text-slate-900">
+                Anular consulta clínica (NOM-004)
+              </h3>
+              <p className="mt-2 text-sm text-slate-600">
+                La consulta del{' '}
+                <span className="font-bold text-slate-900">
+                  {formatDateEs(voidVisitTarget.fecha)}
+                </span>{' '}
+                se marcará como <strong>Anulada</strong> y se excluirá de conteos y PDFs activos,
+                pero se conservará en el expediente para cumplimiento médico-legal de 5 años.
+              </p>
+              <div className="mt-4">
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Motivo de anulación *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={3}
+                  value={voidVisitMotivo}
+                  onChange={(e) => setVoidVisitMotivo(e.target.value)}
+                  placeholder="Ej. Registro duplicado, paciente equivocado, captura errónea..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+              <div className="mt-5 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={voidingVisit}
+                  onClick={() => setVoidVisitTarget(null)}
+                  className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={voidingVisit || voidVisitMotivo.trim().length < 3}
+                  className="min-h-[46px] rounded-xl bg-rose-700 px-5 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-60"
+                >
+                  {voidingVisit ? 'Anulando...' : 'Sí, anular consulta'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {/* Delete Draft Visit Confirmation Modal */}
       {confirmDeleteVisit &&
         createPortal(
           <div

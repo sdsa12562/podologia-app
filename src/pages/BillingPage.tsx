@@ -31,6 +31,7 @@ import { apiClient } from '../api/client';
 import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { SkeletonKpiGrid, SkeletonTableRows } from '../components/Skeletons';
 import { toast } from '../components/ToastProvider';
+import { generateIdempotencyKey } from '../components/visit/visitHelpers';
 import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
@@ -656,6 +657,23 @@ export function BillingPage({
     }
   }
 
+  // Checkout idempotency key: stays identical across double-clicks / retries of the same checkout,
+  // resets ONLY when cart/patient/amounts change or checkout succeeds.
+  const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  useEffect(() => {
+    checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [
+    selectedPatient?.id,
+    cart,
+    descuentoInput,
+    montoPagadoInput,
+    metodoPago,
+    useLoyaltyReward,
+    mixEfectivo,
+    mixTarjeta,
+    mixTransferencia,
+  ]);
+
   function handleToggleLoyalty(checked: boolean) {
     setUseLoyaltyReward(checked);
     if (checked) {
@@ -698,7 +716,7 @@ export function BillingPage({
 
     setSubmittingTicket(true);
     try {
-      const { ticket, patient } = await apiClient.createTicket({
+      const { ticket, patient, pdf_warning } = await apiClient.createTicket({
         patient_id: selectedPatient.id,
         visit_id:
           presetPatient && presetPatient.id === selectedPatient.id
@@ -713,7 +731,7 @@ export function BillingPage({
           precio_unitario: effectiveLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: useLoyaltyReward && isSelectedPatientLoyaltyEligible,
+        uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isSelectedPatientLoyaltyEligible,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -724,8 +742,13 @@ export function BillingPage({
                 transferencia: mixTr,
               }
             : undefined,
+        idempotency_key: checkoutIdempotencyKeyRef.current,
       });
 
+      checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+      if (pdf_warning) {
+        toast.info('Cobro registrado. El comprobante PDF se regenerará al abrirlo.');
+      }
       setSelectedPatient(patient);
       setCart([]);
       setUseLoyaltyReward(false);

@@ -163,7 +163,21 @@ router.post('/', (req, res) => {
     body.visit_id !== undefined && body.visit_id !== null && body.visit_id !== ''
       ? Number(body.visit_id)
       : null;
-  const visitId = visitIdRaw && Number.isInteger(visitIdRaw) && visitIdRaw > 0 ? visitIdRaw : null;
+  let visitId: number | null = null;
+  if (visitIdRaw !== null) {
+    if (!Number.isInteger(visitIdRaw) || visitIdRaw <= 0) {
+      res.status(400).json({ error: 'Identificador de consulta inválido.' });
+      return;
+    }
+    const vOwned = db
+      .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
+      .get(visitIdRaw, patientId);
+    if (!vOwned) {
+      res.status(400).json({ error: 'La consulta seleccionada no pertenece a este paciente.' });
+      return;
+    }
+    visitId = visitIdRaw;
+  }
 
   const assessmentObj =
     body.assessment && typeof body.assessment === 'object' ? body.assessment : {};
@@ -259,12 +273,26 @@ router.put('/:id', (req, res) => {
     return;
   }
 
-  const nextVisitId =
-    body.visit_id !== undefined
-      ? body.visit_id === null || body.visit_id === ''
-        ? null
-        : Number(body.visit_id)
-      : existing.visit_id;
+  let nextVisitId: number | null = existing.visit_id;
+  if (body.visit_id !== undefined) {
+    if (body.visit_id === null || body.visit_id === '') {
+      nextVisitId = null;
+    } else {
+      const parsedVid = Number(body.visit_id);
+      if (!Number.isInteger(parsedVid) || parsedVid <= 0) {
+        res.status(400).json({ error: 'Identificador de consulta inválido.' });
+        return;
+      }
+      const vOwned = db
+        .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
+        .get(parsedVid, existing.patient_id);
+      if (!vOwned) {
+        res.status(400).json({ error: 'La consulta seleccionada no pertenece a este paciente.' });
+        return;
+      }
+      nextVisitId = parsedVid;
+    }
+  }
   const nextFecha =
     typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
       ? body.fecha.trim()

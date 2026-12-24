@@ -401,11 +401,77 @@ export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promis
   }
 }
 
+const REQUIRED_CORE_TABLES = ['users', 'patients', 'visits', 'tickets', 'app_settings'] as const;
+
 /**
- * Safely restores podologia.db + uploads/ from a .zip backup.
- * Always creates a safety pre-restore snapshot before replacing live files.
+ * Opens a staged SQLite backup read-only and verifies structural integrity
+ * (`PRAGMA quick_check = 'ok'`, empty `PRAGMA foreign_key_check`, and presence of core tables)
+ * before any live file is touched.
  */
-export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir()): Promise<{
+export function verifyBackupDbIntegrity(dbPath: string): void {
+  const headerBuf = Buffer.alloc(16);
+  const fd = fs.openSync(dbPath, 'r');
+  try {
+    fs.readSync(fd, headerBuf, 0, 16, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!headerBuf.toString('utf8').startsWith('SQLite format 3')) {
+    throw new Error('El archivo podologia.db dentro del respaldo está dañado o no es una base SQLite.');
+  }
+
+  let probe: Database.Database | null = null;
+  try {
+    probe = new Database(dbPath, { readonly: true, fileMustExist: true });
+
+    const quickRows = probe.pragma('quick_check') as Array<Record<string, unknown>>;
+    const firstQuick = quickRows[0] ? String(Object.values(quickRows[0])[0] ?? '').toLowerCase() : '';
+    if (quickRows.length !== 1 || firstQuick !== 'ok') {
+      throw new Error(
+        `El archivo de respaldo falló la verificación de integridad SQLite (quick_check: ${firstQuick || 'error'}).`
+      );
+    }
+
+    const fkRows = probe.pragma('foreign_key_check') as unknown[];
+    if (Array.isArray(fkRows) && fkRows.length > 0) {
+      throw new Error(
+        `El respaldo contiene ${fkRows.length} inconsistencia(s) de claves foráneas y fue rechazado para proteger tus datos.`
+      );
+    }
+
+    const existingTables = new Set(
+      (
+        probe
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as { name: string }[]
+      ).map((r) => r.name)
+    );
+    const missing = REQUIRED_CORE_TABLES.filter((t) => !existingTables.has(t));
+    if (missing.length > 0) {
+      throw new Error(
+        `El respaldo no es una base de datos válida de Cuidando Tus Pies (faltan tablas: ${missing.join(', ')}).`
+      );
+    }
+  } finally {
+    if (probe) {
+      try {
+        probe.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Safely restores podologia.db + uploads/ from a .zip backup with full integrity verification
+ * and an atomic recoverable rename-swap (.restore-bak) that automatically rolls back on any failure.
+ */
+export async function restoreFromBackupZip(
+  zipPath: string,
+  dataDir = getDataDir(),
+  options?: { _testFailAfterSwap?: () => void }
+): Promise<{
   safetyBackupFilename: string;
 }> {
   const resolvedZip = path.resolve(zipPath);
@@ -441,17 +507,8 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
       );
     }
 
-    // Validate SQLite header signature ("SQLite format 3\0")
-    const headerBuf = Buffer.alloc(16);
-    const fd = fs.openSync(extractedDbPath, 'r');
-    try {
-      fs.readSync(fd, headerBuf, 0, 16, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (!headerBuf.toString('utf8').startsWith('SQLite format 3')) {
-      throw new Error('El archivo podologia.db dentro del respaldo está dañado o no es una base SQLite.');
-    }
+    // 1. Strictly verify staged DB integrity BEFORE touching any live file
+    verifyBackupDbIntegrity(extractedDbPath);
 
     // Snapshot local device tokens before closeDb() so restoring a secret-scrubbed backup
     // onto the same clinic PC doesn't silently unlink the phone, GitHub updater, Confirmafy, or WhatsApp Bot.
@@ -471,7 +528,13 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
       filename: `pre-restauracion-${stamp}.zip`,
     });
 
-    // Close DB cleanly, swap files, and reopen DB in-process
+    const liveDbPath = path.join(dataDir, 'podologia.db');
+    const bakDbPath = path.join(dataDir, 'podologia.db.restore-bak');
+    const liveUploads = path.join(dataDir, 'uploads');
+    const bakUploads = path.join(dataDir, 'uploads.restore-bak');
+    const hasExtractedUploads = fs.existsSync(extractedUploadsDir);
+
+    // Close DB cleanly before file swap
     closeDb();
 
     for (const walFile of ['podologia.db-wal', 'podologia.db-shm']) {
@@ -481,24 +544,94 @@ export async function restoreFromBackupZip(zipPath: string, dataDir = getDataDir
       }
     }
 
-    fs.copyFileSync(extractedDbPath, path.join(dataDir, 'podologia.db'));
+    // Clean any leftover .restore-bak from a previous interrupted crash
+    if (fs.existsSync(bakDbPath)) fs.rmSync(bakDbPath, { force: true });
+    if (fs.existsSync(bakUploads)) fs.rmSync(bakUploads, { recursive: true, force: true });
 
-    const liveUploads = path.join(dataDir, 'uploads');
-    if (fs.existsSync(extractedUploadsDir)) {
-      fs.rmSync(liveUploads, { recursive: true, force: true });
-      copyDirRecursive(extractedUploadsDir, liveUploads);
-    }
+    let movedDb = false;
+    let movedUploads = false;
 
-    initDb(dataDir);
-
-    // Re-apply preserved local device tokens if the restored backup had them scrubbed/blank
-    for (const [key, val] of preservedDeviceSecrets.entries()) {
-      if (getSetting(key, '').trim() === '') {
-        setSetting(key, val);
+    try {
+      // 2. Move live files to .restore-bak (atomic rename on same volume)
+      if (fs.existsSync(liveDbPath)) {
+        fs.renameSync(liveDbPath, bakDbPath);
+        movedDb = true;
       }
-    }
+      if (hasExtractedUploads && fs.existsSync(liveUploads)) {
+        fs.renameSync(liveUploads, bakUploads);
+        movedUploads = true;
+      }
 
-    return { safetyBackupFilename: safety.filename };
+      // 3. Copy staged files into place
+      fs.copyFileSync(extractedDbPath, liveDbPath);
+      if (hasExtractedUploads) {
+        copyDirRecursive(extractedUploadsDir, liveUploads);
+      }
+
+      if (options?._testFailAfterSwap) {
+        options._testFailAfterSwap();
+      }
+
+      // 4. Open & validate restored DB in-process
+      initDb(dataDir);
+
+      // Re-apply preserved local device tokens if the restored backup had them scrubbed/blank
+      for (const [key, val] of preservedDeviceSecrets.entries()) {
+        if (getSetting(key, '').trim() === '') {
+          setSetting(key, val);
+        }
+      }
+
+      // 5. Commit succeeded — now remove .restore-bak safely
+      if (movedDb && fs.existsSync(bakDbPath)) {
+        fs.rmSync(bakDbPath, { force: true });
+      }
+      if (movedUploads && fs.existsSync(bakUploads)) {
+        fs.rmSync(bakUploads, { recursive: true, force: true });
+      }
+
+      return { safetyBackupFilename: safety.filename };
+    } catch (swapErr) {
+      // Automatic rollback to original live data on ANY failure
+      console.error('[backup] Restore swap failed; rolling back to original live data:', swapErr);
+      try {
+        closeDb();
+      } catch {
+        // ignore
+      }
+      for (const walFile of ['podologia.db-wal', 'podologia.db-shm']) {
+        const p = path.join(dataDir, walFile);
+        if (fs.existsSync(p)) {
+          try {
+            fs.unlinkSync(p);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (movedDb) {
+        try {
+          if (fs.existsSync(liveDbPath)) fs.rmSync(liveDbPath, { force: true });
+          if (fs.existsSync(bakDbPath)) fs.renameSync(bakDbPath, liveDbPath);
+        } catch (rbErr) {
+          console.error('[backup] Failed rolling back podologia.db:', rbErr);
+        }
+      }
+      if (movedUploads) {
+        try {
+          if (fs.existsSync(liveUploads)) fs.rmSync(liveUploads, { recursive: true, force: true });
+          if (fs.existsSync(bakUploads)) fs.renameSync(bakUploads, liveUploads);
+        } catch (rbErr) {
+          console.error('[backup] Failed rolling back uploads/:', rbErr);
+        }
+      }
+      try {
+        initDb(dataDir);
+      } catch (reopenErr) {
+        console.error('[backup] Failed reopening original DB after rollback:', reopenErr);
+      }
+      throw swapErr;
+    }
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

@@ -80,8 +80,8 @@ function buildReportsOverview(months: number | 'all') {
   const patientRows = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE COALESCE(p.archivado, 0) = 0`
     )
@@ -219,10 +219,12 @@ function buildReportsOverview(months: number | 'all') {
     }
   }
 
-  // 3. Visits counts & most requested treatments (filtered by selected period or all-time)
-  const visitsTotalRow = db.prepare('SELECT COUNT(*) AS count FROM visits').get() as { count: number };
+  // 3. Visits counts & most requested treatments (filtered by selected period or all-time, excluding annulled visits)
+  const visitsTotalRow = db
+    .prepare('SELECT COUNT(*) AS count FROM visits WHERE COALESCE(anulada, 0) = 0')
+    .get() as { count: number };
   const visitsMonthRow = db
-    .prepare('SELECT COUNT(*) AS count FROM visits WHERE fecha LIKE ?')
+    .prepare('SELECT COUNT(*) AS count FROM visits WHERE COALESCE(anulada, 0) = 0 AND fecha LIKE ?')
     .get(`${currentMonthPrefix}%`) as { count: number };
 
   const treatmentCounts = new Map<string, number>();
@@ -235,11 +237,13 @@ function buildReportsOverview(months: number | 'all') {
   const visitProcRows = periodStartIso
     ? (db
         .prepare(
-          'SELECT procedimientos_json FROM visits WHERE procedimientos_json IS NOT NULL AND fecha >= ?'
+          'SELECT procedimientos_json FROM visits WHERE COALESCE(anulada, 0) = 0 AND procedimientos_json IS NOT NULL AND fecha >= ?'
         )
         .all(periodStartIso) as { procedimientos_json: string }[])
     : (db
-        .prepare('SELECT procedimientos_json FROM visits WHERE procedimientos_json IS NOT NULL')
+        .prepare(
+          'SELECT procedimientos_json FROM visits WHERE COALESCE(anulada, 0) = 0 AND procedimientos_json IS NOT NULL'
+        )
         .all() as { procedimientos_json: string }[]);
 
   for (const row of visitProcRows) {

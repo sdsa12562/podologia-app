@@ -331,17 +331,59 @@ async function runPhase2Verification(): Promise<void> {
     });
     assert.strictEqual(asisDelDoc.status, 403);
 
-    const podDelVisit = await fetch(`${baseUrl}/api/visits/${visit.id}`, {
+    // NOM-004: signed consultations cannot be physically hard-deleted (409); they must be soft-voided with reason
+    const podHardDelSigned = await fetch(`${baseUrl}/api/visits/${visit.id}`, {
       method: 'DELETE',
       headers: podHeaders,
     });
-    assert.strictEqual(podDelVisit.status, 200);
-    const delVisitBody = (await podDelVisit.json()) as { consultas_completadas: number };
-    assert.strictEqual(delVisitBody.consultas_completadas, 0);
+    assert.strictEqual(podHardDelSigned.status, 409, 'Signed consultation must be protected from hard delete under NOM-004');
+
+    const podVoidVisit = await fetch(`${baseUrl}/api/visits/${visit.id}/void`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ motivo: 'Anulación de prueba NOM-004' }),
+    });
+    assert.strictEqual(podVoidVisit.status, 200);
+    const voidVisitBody = (await podVoidVisit.json()) as { consultas_completadas: number };
+    assert.strictEqual(voidVisitBody.consultas_completadas, 0);
     assert.strictEqual(
       fs.existsSync(path.join(tempDir, 'uploads', beforePhoto.file_path)),
+      true,
+      'Soft-voiding signed visit must preserve clinical photo on disk for NOM-004'
+    );
+
+    // Unsigned draft ('borrador') created by asistente CAN be hard-deleted by podologa (with photo cleanup)
+    const draftVisitRes = await fetch(`${baseUrl}/api/patients/${patient.id}/visits`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        fecha: '2026-12-22',
+        motivo_consulta: 'Borrador temporal',
+        diagnostico: 'Control preliminar',
+        procedimientos: [],
+        podograma: { markers: [], observaciones: '' },
+      }),
+    });
+    assert.strictEqual(draftVisitRes.status, 201);
+    const { visit: draftVisit } = (await draftVisitRes.json()) as { visit: { id: number; estado_clinico: string } };
+    assert.strictEqual(draftVisit.estado_clinico, 'borrador');
+    const draftPhotoRes = await fetch(`${baseUrl}/api/visits/${draftVisit.id}/photos`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({ momento: 'antes', dataUrl: pngDataUrl, nota: 'Foto borrador' }),
+    });
+    assert.strictEqual(draftPhotoRes.status, 201);
+    const { photo: draftPhoto } = (await draftPhotoRes.json()) as { photo: { file_path: string } };
+
+    const podDelDraft = await fetch(`${baseUrl}/api/visits/${draftVisit.id}`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(podDelDraft.status, 200);
+    assert.strictEqual(
+      fs.existsSync(path.join(tempDir, 'uploads', draftPhoto.file_path)),
       false,
-      'Deleting visit must remove remaining photo files'
+      'Deleting unsigned draft visit must remove its photo files'
     );
 
     const podDelDoc = await fetch(`${baseUrl}/api/documents/${consentDoc.id}`, {

@@ -291,9 +291,27 @@ export const apiClient = {
   },
 
   // --- Phase 2: Clinical Visits & Photos ---
-  async listVisits(patientId: number): Promise<Visit[]> {
-    const data = await request<{ visits: Visit[] }>(`/api/patients/${patientId}/visits`);
+  async listVisits(patientId: number, includeVoided = false): Promise<Visit[]> {
+    const qs = includeVoided ? '?include_voided=1' : '';
+    const data = await request<{ visits: Visit[] }>(`/api/patients/${patientId}/visits${qs}`);
     return data.visits;
+  },
+
+  async signVisit(visitId: number): Promise<Visit> {
+    const data = await request<{ visit: Visit }>(`/api/visits/${visitId}/sign`, {
+      method: 'POST',
+    });
+    return data.visit;
+  },
+
+  async voidVisit(
+    visitId: number,
+    motivo: string
+  ): Promise<{ visit: Visit; consultas_completadas: number }> {
+    return request<{ visit: Visit; consultas_completadas: number }>(`/api/visits/${visitId}/void`, {
+      method: 'POST',
+      body: JSON.stringify({ motivo }),
+    });
   },
 
   async createVisit(
@@ -652,8 +670,18 @@ export const apiClient = {
 
   async createTicket(
     payload: CreateTicketPayload
-  ): Promise<{ ticket: Ticket; patient: Patient }> {
-    return request<{ ticket: Ticket; patient: Patient }>('/api/billing/tickets', {
+  ): Promise<{
+    ticket: Ticket;
+    patient: Patient;
+    pdf_warning?: boolean;
+    idempotent_replay?: boolean;
+  }> {
+    return request<{
+      ticket: Ticket;
+      patient: Patient;
+      pdf_warning?: boolean;
+      idempotent_replay?: boolean;
+    }>('/api/billing/tickets', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

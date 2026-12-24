@@ -419,6 +419,10 @@ CREATE INDEX IF NOT EXISTS idx_expenses_fecha
   ON expenses (fecha DESC);
 CREATE INDEX IF NOT EXISTS idx_podograma_reports_patient_fecha
   ON podograma_reports (patient_id, fecha DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idempotency_key
+  ON tickets (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_external_uid
+  ON appointments (external_uid) WHERE external_uid IS NOT NULL;
 `;
 
 export function getDataDir(): string {
@@ -551,6 +555,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!ticketColNames.has('cancelado_by')) {
     db.exec('ALTER TABLE tickets ADD COLUMN cancelado_by INTEGER REFERENCES users(id)');
   }
+  if (!ticketColNames.has('idempotency_key')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN idempotency_key TEXT');
+  }
+
+  const apptCols = db.prepare('PRAGMA table_info(appointments)').all() as { name: string }[];
+  const apptColNames = new Set(apptCols.map((c) => c.name));
+  if (!apptColNames.has('external_uid')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN external_uid TEXT');
+  }
 
   const visitCols = db.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
   const visitColNames = new Set(visitCols.map((c) => c.name));
@@ -580,6 +593,31 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!visitColNames.has('lesion_profundidad_cm')) {
     db.exec('ALTER TABLE visits ADD COLUMN lesion_profundidad_cm REAL');
+  }
+  if (!visitColNames.has('created_at')) {
+    db.exec('ALTER TABLE visits ADD COLUMN created_at TEXT');
+    db.exec("UPDATE visits SET created_at = fecha || ' 12:00:00' WHERE created_at IS NULL");
+  }
+  if (!visitColNames.has('estado_clinico')) {
+    db.exec("ALTER TABLE visits ADD COLUMN estado_clinico TEXT NOT NULL DEFAULT 'firmada'");
+  }
+  if (!visitColNames.has('signed_by')) {
+    db.exec('ALTER TABLE visits ADD COLUMN signed_by INTEGER REFERENCES users(id)');
+  }
+  if (!visitColNames.has('signed_at')) {
+    db.exec('ALTER TABLE visits ADD COLUMN signed_at TEXT');
+  }
+  if (!visitColNames.has('anulada')) {
+    db.exec('ALTER TABLE visits ADD COLUMN anulada INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!visitColNames.has('anulada_motivo')) {
+    db.exec('ALTER TABLE visits ADD COLUMN anulada_motivo TEXT');
+  }
+  if (!visitColNames.has('anulada_at')) {
+    db.exec('ALTER TABLE visits ADD COLUMN anulada_at TEXT');
+  }
+  if (!visitColNames.has('anulada_by')) {
+    db.exec('ALTER TABLE visits ADD COLUMN anulada_by INTEGER REFERENCES users(id)');
   }
 
   // Ensure the titular podologa account displays Dinorah Salas Blancarte

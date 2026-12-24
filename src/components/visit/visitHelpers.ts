@@ -310,6 +310,71 @@ export async function buildInlineBeforeAfterPng(params: {
   return canvas.toDataURL('image/png');
 }
 
+export function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `chk-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export interface DiabeticFootIwgdfEvaluation {
+  minRisk: '' | 'moderado' | 'alto';
+  effectiveRisk: '' | 'bajo' | 'moderado' | 'alto';
+  wasAutoElevated: boolean;
+  urgentIschemia: boolean;
+  followUpSuggestion: string | null;
+}
+
+const RISK_RANK: Record<string, number> = { '': 0, bajo: 1, moderado: 2, alto: 3 };
+
+export function evaluateDiabeticFootIwgdf(
+  d: DiabeticFootAssessment | null | undefined
+): DiabeticFootIwgdfEvaluation {
+  const pulsos = d?.pulsos_pedio_tibial ?? '';
+  const sens = d?.sensibilidad_monofilamento ?? '';
+  const piel = d?.integridad_piel ?? '';
+  const current = d?.riesgo_nivel ?? '';
+
+  let minRisk: '' | 'moderado' | 'alto' = '';
+  if (piel === 'lesion_ulcera' || pulsos === 'ausentes' || sens === 'ausente') {
+    minRisk = 'alto';
+  } else if (
+    pulsos === 'disminuidos' ||
+    sens === 'disminuida' ||
+    piel === 'hiperqueratosis_fisuras'
+  ) {
+    minRisk = 'moderado';
+  }
+
+  const needsElevation = Boolean(minRisk) && (RISK_RANK[current] ?? 0) < (RISK_RANK[minRisk] ?? 0);
+  const effectiveRisk = (needsElevation ? minRisk : current) as '' | 'bajo' | 'moderado' | 'alto';
+  const urgentIschemia =
+    piel === 'lesion_ulcera' && (pulsos === 'ausentes' || pulsos === 'disminuidos');
+
+  let followUpSuggestion: string | null = null;
+  if (effectiveRisk === 'alto') {
+    followUpSuggestion = 'Seguimiento podológico IWGDF recomendado cada 1–3 meses.';
+  } else if (effectiveRisk === 'moderado') {
+    followUpSuggestion = 'Seguimiento podológico IWGDF recomendado cada 3–6 meses.';
+  }
+
+  return {
+    minRisk,
+    effectiveRisk,
+    wasAutoElevated: needsElevation,
+    urgentIschemia,
+    followUpSuggestion,
+  };
+}
+
+export function applyDiabeticFootRiskFloor(d: DiabeticFootAssessment): DiabeticFootAssessment {
+  const evalRes = evaluateDiabeticFootIwgdf(d);
+  if (evalRes.effectiveRisk !== (d.riesgo_nivel ?? '')) {
+    return { ...d, riesgo_nivel: evalRes.effectiveRisk };
+  }
+  return d;
+}
+
 export function hasDiabeticFootData(d: DiabeticFootAssessment | null | undefined): boolean {
   if (!d) return false;
   return Boolean(

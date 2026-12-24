@@ -64,15 +64,19 @@ import {
 import { MobileQrUploadModal } from './MobileQrUploadModal';
 import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
+import { toast } from './ToastProvider';
 import { VisitPhotosPanel } from './VisitPhotosPanel';
 import { VoiceDictationButton } from './VoiceDictationButton';
 import {
+  applyDiabeticFootRiskFloor,
   buildInlineBeforeAfterPng,
   COMMON_PROCEDURES,
   CONSENT_PROCEDURES,
   evaluateBloodPressure,
+  evaluateDiabeticFootIwgdf,
   evaluateGlucose,
   formatMxn,
+  generateIdempotencyKey,
   getEffectiveServicePrice,
   getLocalOffsetIso,
   getLocalTodayIso,
@@ -304,6 +308,19 @@ export function VisitFormModal({
   const [mixTransferencia, setMixTransferencia] = useState('0');
   const [submittingCheckout, setSubmittingCheckout] = useState(false);
   const [emittedTicket, setEmittedTicket] = useState<Ticket | null>(null);
+  const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  useEffect(() => {
+    checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [
+    cart,
+    descuentoInput,
+    montoPagadoInput,
+    metodoPago,
+    useLoyaltyReward,
+    mixEfectivo,
+    mixTarjeta,
+    mixTransferencia,
+  ]);
 
   // Step 4 Next Appointment + WhatsApp bundle state
   const [nextApptDate, setNextApptDate] = useState(getLocalOffsetIso(30));
@@ -1058,7 +1075,7 @@ export function VisitFormModal({
 
     setSubmittingCheckout(true);
     try {
-      const { ticket, patient: updatedPatient } = await apiClient.createTicket({
+      const { ticket, patient: updatedPatient, pdf_warning } = await apiClient.createTicket({
         patient_id: patient.id,
         visit_id: savedVisit?.id ?? null,
         fecha: getLocalTodayIso(),
@@ -1070,15 +1087,20 @@ export function VisitFormModal({
           precio_unitario: effectiveCheckoutLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: useLoyaltyReward && isLoyaltyEligible,
+        uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isLoyaltyEligible,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
           metodoPago === 'mixto'
             ? { efectivo: mixEf, tarjeta: mixTj, transferencia: mixTr }
             : undefined,
+        idempotency_key: checkoutIdempotencyKeyRef.current,
       });
 
+      checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+      if (pdf_warning) {
+        toast.info('Cobro guardado. El comprobante PDF se regenerará al abrirlo.');
+      }
       setEmittedTicket(ticket);
       onTicketCreated?.(ticket, updatedPatient);
       setStep('done');
@@ -1877,10 +1899,12 @@ export function VisitFormModal({
                                   key={opt.value}
                                   type="button"
                                   onClick={() =>
-                                    setPieDiabetico((prev) => ({
-                                      ...prev,
-                                      pulsos_pedio_tibial: active ? '' : opt.value,
-                                    }))
+                                    setPieDiabetico((prev) =>
+                                      applyDiabeticFootRiskFloor({
+                                        ...prev,
+                                        pulsos_pedio_tibial: active ? '' : opt.value,
+                                      })
+                                    )
                                   }
                                   className={`min-h-[36px] rounded-xl border px-3 text-xs font-bold transition ${
                                     active
@@ -1920,10 +1944,12 @@ export function VisitFormModal({
                                   key={opt.value}
                                   type="button"
                                   onClick={() =>
-                                    setPieDiabetico((prev) => ({
-                                      ...prev,
-                                      sensibilidad_monofilamento: active ? '' : opt.value,
-                                    }))
+                                    setPieDiabetico((prev) =>
+                                      applyDiabeticFootRiskFloor({
+                                        ...prev,
+                                        sensibilidad_monofilamento: active ? '' : opt.value,
+                                      })
+                                    )
                                   }
                                   className={`min-h-[36px] rounded-xl border px-3 text-xs font-bold transition ${
                                     active
@@ -1971,10 +1997,12 @@ export function VisitFormModal({
                                   key={opt.value}
                                   type="button"
                                   onClick={() =>
-                                    setPieDiabetico((prev) => ({
-                                      ...prev,
-                                      integridad_piel: active ? '' : opt.value,
-                                    }))
+                                    setPieDiabetico((prev) =>
+                                      applyDiabeticFootRiskFloor({
+                                        ...prev,
+                                        integridad_piel: active ? '' : opt.value,
+                                      })
+                                    )
                                   }
                                   className={`min-h-[36px] rounded-xl border px-3 text-xs font-bold transition ${
                                     active
@@ -2037,69 +2065,118 @@ export function VisitFormModal({
                         </div>
                       </div>
 
-                      {/* Clasificación de riesgo + notas */}
-                      <div className="grid grid-cols-1 gap-3.5 border-t border-slate-100 pt-3 md:grid-cols-2">
-                        <div>
-                          <label className="mb-1.5 block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-                            Clasificación de riesgo
-                          </label>
-                          <div className="flex flex-wrap gap-2">
-                            {(
-                              [
-                                { value: 'bajo', label: 'Riesgo Bajo', cls: 'border-emerald-700 bg-emerald-700 text-white' },
-                                { value: 'moderado', label: 'Riesgo Moderado', cls: 'border-amber-500 bg-amber-500 text-white' },
-                                { value: 'alto', label: 'Riesgo Alto', cls: 'border-red-600 bg-red-600 text-white' },
-                              ] as const
-                            ).map((opt) => {
-                              const active = pieDiabetico.riesgo_nivel === opt.value;
-                              return (
-                                <button
-                                  key={opt.value}
-                                  type="button"
-                                  onClick={() =>
-                                    setPieDiabetico((prev) => ({
-                                      ...prev,
-                                      riesgo_nivel: active ? '' : opt.value,
-                                    }))
-                                  }
-                                  className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition ${
-                                    active
-                                      ? opt.cls
-                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
+                      {/* Clasificación de riesgo (con validación clínica IWGDF) + notas */}
+                      {(() => {
+                        const iwgdf = evaluateDiabeticFootIwgdf(pieDiabetico);
+                        const riskRank: Record<string, number> = { '': 0, bajo: 1, moderado: 2, alto: 3 };
+                        const minRank = riskRank[iwgdf.minRisk] ?? 0;
+                        return (
+                          <div className="space-y-3 border-t border-slate-100 pt-3">
+                            {iwgdf.urgentIschemia && (
+                              <div className="flex items-start gap-2.5 rounded-xl border border-red-400 bg-red-50 px-3.5 py-2.5 text-xs font-extrabold text-red-900">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                                <div>
+                                  <p>
+                                    Derivación médica inmediata recomendada (posible isquemia): coexiste
+                                    lesión/úlcera con pulsos {pieDiabetico.pulsos_pedio_tibial}.
+                                  </p>
+                                  <p className="mt-0.5 font-semibold text-red-800">
+                                    {iwgdf.followUpSuggestion}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+                            {!iwgdf.urgentIschemia && iwgdf.minRisk === 'alto' && (
+                              <div className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-900">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                                <div>
+                                  <span>
+                                    Riesgo elevado automáticamente a <strong>ALTO (IWGDF)</strong> por
+                                    hallazgos críticos (lesión/úlcera, pulsos ausentes o sensibilidad
+                                    ausente).
+                                  </span>
+                                  {iwgdf.followUpSuggestion && (
+                                    <span className="ml-1 font-semibold text-red-800">
+                                      {iwgdf.followUpSuggestion}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                              <div>
+                                <label className="mb-1.5 block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                                  Clasificación de riesgo (IWGDF)
+                                </label>
+                                <div className="flex flex-wrap gap-2">
+                                  {(
+                                    [
+                                      { value: 'bajo', label: 'Riesgo Bajo', cls: 'border-emerald-700 bg-emerald-700 text-white' },
+                                      { value: 'moderado', label: 'Riesgo Moderado', cls: 'border-amber-500 bg-amber-500 text-white' },
+                                      { value: 'alto', label: 'Riesgo Alto', cls: 'border-red-600 bg-red-600 text-white' },
+                                    ] as const
+                                  ).map((opt) => {
+                                    const active = iwgdf.effectiveRisk === opt.value;
+                                    const belowFloor = riskRank[opt.value] < minRank;
+                                    return (
+                                      <button
+                                        key={opt.value}
+                                        type="button"
+                                        disabled={belowFloor}
+                                        title={
+                                          belowFloor
+                                            ? `No permitido por guía IWGDF: mínimo Riesgo ${iwgdf.minRisk.toUpperCase()}`
+                                            : undefined
+                                        }
+                                        onClick={() =>
+                                          setPieDiabetico((prev) =>
+                                            applyDiabeticFootRiskFloor({
+                                              ...prev,
+                                              riesgo_nivel: active && minRank === 0 ? '' : opt.value,
+                                            })
+                                          )
+                                        }
+                                        className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                                          active
+                                            ? opt.cls
+                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
 
-                        <div>
-                          <div className="mb-1.5 flex items-center justify-between gap-2">
-                            <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-                              Observaciones de pie diabético (opcional)
-                            </label>
-                            <VoiceDictationButton
-                              onTranscript={(text) =>
-                                setPieDiabetico((prev) => ({
-                                  ...prev,
-                                  notas: prev.notas?.trim() ? `${prev.notas.trim()} ${text}` : text,
-                                }))
-                              }
-                            />
+                              <div>
+                                <div className="mb-1.5 flex items-center justify-between gap-2">
+                                  <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                                    Observaciones de pie diabético (opcional)
+                                  </label>
+                                  <VoiceDictationButton
+                                    onTranscript={(text) =>
+                                      setPieDiabetico((prev) => ({
+                                        ...prev,
+                                        notas: prev.notas?.trim() ? `${prev.notas.trim()} ${text}` : text,
+                                      }))
+                                    }
+                                  />
+                                </div>
+                                <input
+                                  type="text"
+                                  value={pieDiabetico.notas ?? ''}
+                                  onChange={(e) =>
+                                    setPieDiabetico((prev) => ({ ...prev, notas: e.target.value }))
+                                  }
+                                  placeholder="Ej. Temperatura plantar, coloración, llenado capilar, educación en casa..."
+                                  className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </div>
+                            </div>
                           </div>
-                          <input
-                            type="text"
-                            value={pieDiabetico.notas ?? ''}
-                            onChange={(e) =>
-                              setPieDiabetico((prev) => ({ ...prev, notas: e.target.value }))
-                            }
-                            placeholder="Ej. Temperatura plantar, coloración, llenado capilar, educación en casa..."
-                            className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                      </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -2408,20 +2485,22 @@ export function VisitFormModal({
                       </button>
                     ))}
 
-                  {/* Special "Otro" chip that opens a Name + Price popup modal */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOtroError(null);
-                      setOtroNameInput('');
-                      setOtroPriceInput('');
-                      setOtroModalOpen(true);
-                    }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-extrabold text-emerald-900 transition hover:border-emerald-600 hover:bg-emerald-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Otro</span>
-                  </button>
+                  {/* Special "Otro" chip (Admin-only: prevents custom-price RBAC bypass by asistente) */}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtroError(null);
+                        setOtroNameInput('');
+                        setOtroPriceInput('');
+                        setOtroModalOpen(true);
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-extrabold text-emerald-900 transition hover:border-emerald-600 hover:bg-emerald-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Otro</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

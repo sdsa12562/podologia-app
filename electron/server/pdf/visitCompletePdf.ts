@@ -102,6 +102,8 @@ export interface VisitCompletePdfInput {
   riskAssessment: VisitCompleteRiskAssessmentRow | null;
   linkedTicket: VisitCompletePdfTicketInfo | null;
   profesionalNombre: string;
+  draftedByName?: string | null;
+  estadoClinico?: 'firmada' | 'borrador';
 }
 
 function formatMxn(amount: number): string {
@@ -157,18 +159,26 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
     };
 
     // 1. Unified Brand Header
+    const visitDateTimeLabel = input.visit.created_at
+      ? `Fecha y hora: ${input.visit.created_at}`
+      : `Fecha: ${input.visit.fecha}`;
     doc.y = drawUnifiedClinicHeader(doc, {
       leftX,
       pageWidth,
-      subtitle: 'Resumen Clínico Completo de Consulta',
-      rightTop: `Fecha: ${input.visit.fecha}`,
+      subtitle:
+        input.estadoClinico === 'borrador'
+          ? 'Resumen Clínico de Consulta (BORRADOR — Pendiente firma)'
+          : 'Resumen Clínico Completo de Consulta',
+      rightTop: visitDateTimeLabel,
       rightBottom: `Consulta #${input.visit.id} · Exp. #${input.patient.id}`,
     });
 
     // 2. Patient Summary Card
     const p = input.patient;
     const cardY = doc.y;
-    doc.roundedRect(leftX, cardY, pageWidth, 48, 6).fillAndStroke('#f8fafc', '#cbd5e1');
+    const hasDraftNote = Boolean(input.draftedByName || input.estadoClinico === 'borrador');
+    const cardH = hasDraftNote ? 60 : 48;
+    doc.roundedRect(leftX, cardY, pageWidth, cardH, 6).fillAndStroke('#f8fafc', '#cbd5e1');
     doc
       .fillColor('#0f172a')
       .font('Helvetica-Bold')
@@ -179,7 +189,7 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       p.edad !== null ? `Edad: ${p.edad} años` : null,
       p.sexo ? `Sexo: ${p.sexo}` : null,
       p.telefono ? `Tel: ${p.telefono}` : null,
-      `Atendió: ${input.profesionalNombre}`,
+      `Podóloga titular: ${input.profesionalNombre}`,
     ].filter(Boolean);
     doc
       .font('Helvetica')
@@ -188,7 +198,20 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       .text(sanitizePdfText(metaParts.join('   |   ')), leftX + 12, cardY + 26, {
         width: pageWidth - 24,
       });
-    doc.y = cardY + 56;
+    if (hasDraftNote) {
+      const authLine =
+        input.estadoClinico === 'borrador'
+          ? `BORRADOR redactado por ${input.draftedByName || 'Asistente'} — Pendiente firma de ${input.profesionalNombre}`
+          : `Redactado por: ${input.draftedByName}   |   Validado y firmado por: ${input.profesionalNombre}${input.visit.signed_at ? ` (${input.visit.signed_at})` : ''}`;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(input.estadoClinico === 'borrador' ? '#b45309' : '#065f46')
+        .text(sanitizePdfText(authLine), leftX + 12, cardY + 41, {
+          width: pageWidth - 24,
+        });
+    }
+    doc.y = cardY + cardH + 8;
 
     // 3. Medical Safety Alerts Ribbon (if any)
     const alertTags: string[] = [];

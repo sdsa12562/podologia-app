@@ -64,8 +64,8 @@ function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientReco
   const stats = db
     .prepare(
       `SELECT
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id) AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
     )
     .get({ id: patient.id, yearStartIso, yearEndIso }) as {
     last_visit_date: string | null;
@@ -375,6 +375,41 @@ router.post('/tickets', async (req, res, next) => {
     const db = getDb();
     const body = (req.body ?? {}) as Record<string, unknown>;
 
+    const idempotencyKey =
+      typeof body.idempotency_key === 'string' && body.idempotency_key.trim().length > 0
+        ? body.idempotency_key.trim().slice(0, 128)
+        : null;
+
+    if (idempotencyKey) {
+      const existingTicketRow = db
+        .prepare(
+          `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+           FROM tickets t
+           INNER JOIN patients p ON p.id = t.patient_id
+           LEFT JOIN users u ON u.id = t.created_by
+           WHERE t.idempotency_key = ?
+           LIMIT 1`
+        )
+        .get(idempotencyKey) as
+        | (TicketRecord & {
+            patient_apellidos: string;
+            patient_nombres: string;
+            created_by_name?: string | null;
+          })
+        | undefined;
+      if (existingTicketRow) {
+        const existingPat = db
+          .prepare('SELECT * FROM patients WHERE id = ?')
+          .get(existingTicketRow.patient_id) as PatientRecord;
+        res.status(200).json({
+          ticket: hydrateTicket(existingTicketRow),
+          patient: enrichBillingPatient(db, existingPat),
+          idempotent_replay: true,
+        });
+        return;
+      }
+    }
+
     const patientId = Number(body.patient_id);
     if (!Number.isInteger(patientId) || patientId <= 0) {
       res.status(400).json({ error: 'Selecciona un paciente para emitir el cobro.' });
@@ -476,13 +511,10 @@ router.post('/tickets', async (req, res, next) => {
       for (const item of validatedItems) {
         if (item.item_tipo === 'servicio') {
           if (item.reference_id === null) {
-            if (!/^otro\s*:/i.test(item.descripcion)) {
-              res.status(403).json({
-                error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
-              });
-              return;
-            }
-            continue;
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
+            });
+            return;
           }
           const svc = db
             .prepare('SELECT precio_base, precio_vip FROM services_catalog WHERE id = ? AND activo = 1')
@@ -610,10 +642,20 @@ router.post('/tickets', async (req, res, next) => {
     let visitId: number | null = null;
     if (body.visit_id !== null && body.visit_id !== undefined && body.visit_id !== '') {
       const parsedVisitId = Number(body.visit_id);
-      if (Number.isInteger(parsedVisitId) && parsedVisitId > 0) {
-        const vExists = db.prepare('SELECT id FROM visits WHERE id = ?').get(parsedVisitId);
-        if (vExists) visitId = parsedVisitId;
+      if (!Number.isInteger(parsedVisitId) || parsedVisitId <= 0) {
+        res.status(400).json({ error: 'El identificador de consulta no es válido.' });
+        return;
       }
+      const vOwned = db
+        .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
+        .get(parsedVisitId, patientId);
+      if (!vOwned) {
+        res.status(400).json({
+          error: 'La consulta seleccionada no pertenece a este paciente o no existe.',
+        });
+        return;
+      }
+      visitId = parsedVisitId;
     }
 
     // Verify product stock before opening the transaction
@@ -660,11 +702,11 @@ router.post('/tickets', async (req, res, next) => {
           `INSERT INTO tickets (
             folio, patient_id, visit_id, fecha, subtotal, descuento,
             uso_recompensa_lealtad, total, monto_pagado, saldo_generado,
-            metodo_pago, desglose_pago_json, pdf_path, created_by
+            metodo_pago, desglose_pago_json, pdf_path, created_by, idempotency_key
           ) VALUES (
             @folio, @patient_id, @visit_id, @fecha, @subtotal, @descuento,
             @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado,
-            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by
+            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by, @idempotency_key
           )`
         )
         .run({
@@ -682,6 +724,7 @@ router.post('/tickets', async (req, res, next) => {
           desglose_pago_json: JSON.stringify(desglose),
           pdf_path: relativePdfPath,
           created_by: req.user?.id ?? null,
+          idempotency_key: idempotencyKey,
         });
 
       const ticketId = Number(info.lastInsertRowid);
@@ -733,7 +776,41 @@ router.post('/tickets', async (req, res, next) => {
       return ticketId;
     });
 
-    const ticketId = createTx();
+    let ticketId: number;
+    try {
+      ticketId = createTx();
+    } catch (txErr) {
+      if (idempotencyKey) {
+        const raceRow = db
+          .prepare(
+            `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, u.nombre_completo AS created_by_name
+             FROM tickets t
+             INNER JOIN patients p ON p.id = t.patient_id
+             LEFT JOIN users u ON u.id = t.created_by
+             WHERE t.idempotency_key = ?
+             LIMIT 1`
+          )
+          .get(idempotencyKey) as
+          | (TicketRecord & {
+              patient_apellidos: string;
+              patient_nombres: string;
+              created_by_name?: string | null;
+            })
+          | undefined;
+        if (raceRow) {
+          const existingPat = db
+            .prepare('SELECT * FROM patients WHERE id = ?')
+            .get(raceRow.patient_id) as PatientRecord;
+          res.status(200).json({
+            ticket: hydrateTicket(raceRow),
+            patient: enrichBillingPatient(db, existingPat),
+            idempotent_replay: true,
+          });
+          return;
+        }
+      }
+      throw txErr;
+    }
 
     const rawUpdatedPatient = db
       .prepare('SELECT * FROM patients WHERE id = ?')
@@ -754,26 +831,32 @@ router.post('/tickets', async (req, res, next) => {
     };
     const hydrated = hydrateTicket(ticketRow);
 
-    await generateTicketPdf({
-      outputPath: fullPdfPath,
-      folio,
-      fecha,
-      patient: updatedPatient,
-      items: hydrated.items,
-      subtotal,
-      descuento,
-      usoRecompensaLealtad: usoRecompensa,
-      total,
-      montoPagado,
-      saldoGenerado,
-      saldoPendienteActual: updatedPatient.saldo_pendiente,
-      metodoPago,
-      desglosePago: desglose,
-      atendidoPor: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
-      contadorLealtadActual: updatedPatient.contador_lealtad,
-      recompensaDisponibleActual: updatedPatient.recompensa_disponible,
-      loyaltyThreshold,
-    });
+    let pdfWarning = false;
+    try {
+      await generateTicketPdf({
+        outputPath: fullPdfPath,
+        folio,
+        fecha,
+        patient: updatedPatient,
+        items: hydrated.items,
+        subtotal,
+        descuento,
+        usoRecompensaLealtad: usoRecompensa,
+        total,
+        montoPagado,
+        saldoGenerado,
+        saldoPendienteActual: updatedPatient.saldo_pendiente,
+        metodoPago,
+        desglosePago: desglose,
+        atendidoPor: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+        contadorLealtadActual: updatedPatient.contador_lealtad,
+        recompensaDisponibleActual: updatedPatient.recompensa_disponible,
+        loyaltyThreshold,
+      });
+    } catch (pdfErr) {
+      pdfWarning = true;
+      console.error(`[billing] Ticket ${folio} committed but PDF generation failed:`, pdfErr);
+    }
 
     logActivity({
       user: req.user,
@@ -782,10 +865,14 @@ router.post('/tickets', async (req, res, next) => {
       entityType: 'ticket',
       entityId: ticketId,
       summary: `Emitió cobro ${folio} para ${updatedPatient.apellidos}, ${updatedPatient.nombres} — Total: $${total.toFixed(2)}, Pagado: $${montoPagado.toFixed(2)} (${metodoPago})${saldoGenerado > 0 ? `, Saldo: $${saldoGenerado.toFixed(2)}` : ''}`,
-      details: { folio, total, monto_pagado: montoPagado, saldo_generado: saldoGenerado, metodo_pago: metodoPago },
+      details: { folio, total, monto_pagado: montoPagado, saldo_generado: saldoGenerado, metodo_pago: metodoPago, pdf_warning: pdfWarning },
     });
 
-    res.status(201).json({ ticket: hydrated, patient: updatedPatient });
+    res.status(201).json({
+      ticket: hydrated,
+      patient: updatedPatient,
+      ...(pdfWarning ? { pdf_warning: true } : {}),
+    });
   } catch (err) {
     next(err);
   }
@@ -1175,10 +1262,24 @@ router.post('/debt-payments', (req, res) => {
       ? body.fecha.trim()
       : getLocalTodayIso();
   const nota = toNullableText(body.nota);
-  const ticketId =
-    body.ticket_id !== null && body.ticket_id !== undefined && body.ticket_id !== ''
-      ? Number(body.ticket_id)
-      : null;
+  let ticketId: number | null = null;
+  if (body.ticket_id !== null && body.ticket_id !== undefined && body.ticket_id !== '') {
+    const parsedTicketId = Number(body.ticket_id);
+    if (!Number.isInteger(parsedTicketId) || parsedTicketId <= 0) {
+      res.status(400).json({ error: 'El comprobante seleccionado no es válido.' });
+      return;
+    }
+    const tkOwned = db
+      .prepare('SELECT id FROM tickets WHERE id = ? AND patient_id = ?')
+      .get(parsedTicketId, patientId);
+    if (!tkOwned) {
+      res.status(400).json({
+        error: 'El comprobante seleccionado no pertenece a este paciente o no existe.',
+      });
+      return;
+    }
+    ticketId = parsedTicketId;
+  }
 
   const payTx = db.transaction(() => {
     const info = db
@@ -1186,7 +1287,7 @@ router.post('/debt-payments', (req, res) => {
         `INSERT INTO debt_payments (patient_id, ticket_id, fecha, monto, metodo_pago, nota)
          VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(patientId, ticketId && Number.isInteger(ticketId) ? ticketId : null, fecha, monto, metodo_pago, nota);
+      .run(patientId, ticketId, fecha, monto, metodo_pago, nota);
 
     const nextSaldo = round2(Math.max(0, patient.saldo_pendiente - monto));
     db.prepare('UPDATE patients SET saldo_pendiente = ? WHERE id = ?').run(nextSaldo, patientId);

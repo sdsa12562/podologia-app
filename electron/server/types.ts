@@ -184,10 +184,21 @@ export interface VisitRecord {
   lesion_ancho_cm?: number | null;
   lesion_profundidad_cm?: number | null;
   created_by: number | null;
+  created_at?: string | null;
+  estado_clinico?: 'firmada' | 'borrador';
+  signed_by?: number | null;
+  signed_at?: string | null;
+  anulada?: number;
+  anulada_motivo?: string | null;
+  anulada_at?: string | null;
+  anulada_by?: number | null;
 }
 
 export interface VisitWithDetails extends VisitRecord {
   created_by_name: string | null;
+  created_by_role?: UserRole | null;
+  signed_by_name?: string | null;
+  anulada_by_name?: string | null;
   procedimientos: string[];
   podograma: PodogramaData;
   pie_diabetico?: DiabeticFootAssessment | null;
@@ -225,6 +236,7 @@ export interface AppointmentRecord {
   estado: AppointmentStatus;
   motivo: string | null;
   notas: string | null;
+  external_uid?: string | null;
   created_at: string;
 }
 

@@ -42,6 +42,8 @@ export interface VisitSummaryPdfInput {
   procedimientos: string[];
   podograma: PodogramaData;
   profesionalNombre: string;
+  draftedByName?: string | null;
+  estadoClinico?: 'firmada' | 'borrador';
 }
 
 /**
@@ -76,16 +78,22 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       : 'Hoja de Recomendaciones y Resumen de Consulta';
 
     // Unified Brand Header with circular logo
+    const dateTimeLabel = input.visit.created_at
+      ? `Fecha y hora: ${input.visit.created_at}`
+      : `Fecha: ${input.visit.fecha}`;
     doc.y = drawUnifiedClinicHeader(doc, {
       leftX,
       pageWidth,
-      subtitle: docTitle,
-      rightTop: `Fecha: ${input.visit.fecha}`,
+      subtitle:
+        input.estadoClinico === 'borrador' ? `${docTitle} (Borrador)` : docTitle,
+      rightTop: dateTimeLabel,
       rightBottom: `Exp. #${input.patient.id}`,
     });
 
     // Patient Card
-    doc.roundedRect(leftX, doc.y, pageWidth, 52, 6).fillAndStroke('#f8fafc', '#cbd5e1');
+    const hasDraftNote = Boolean(input.draftedByName || input.estadoClinico === 'borrador');
+    const cardHeight = hasDraftNote ? 64 : 52;
+    doc.roundedRect(leftX, doc.y, pageWidth, cardHeight, 6).fillAndStroke('#f8fafc', '#cbd5e1');
     const infoY = doc.y + 10;
     doc
       .fillColor('#0f172a')
@@ -102,14 +110,25 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
       .fillColor('#475569')
       .text(
         sanitizePdfText(
-          `Atendió: ${input.profesionalNombre}   |   Tel: ${input.patient.telefono || 'Sin registrar'}${
+          `Podóloga titular: ${input.profesionalNombre}   |   Tel: ${input.patient.telefono || 'Sin registrar'}${
             input.patient.edad !== null ? `   |   Edad: ${input.patient.edad} años` : ''
           }`
         ),
         leftX + 12,
         infoY + 18
       );
-    doc.y = infoY + 52;
+    if (hasDraftNote) {
+      const authNote =
+        input.estadoClinico === 'borrador'
+          ? `Borrador redactado por ${input.draftedByName || 'Asistente'} — Pendiente firma de ${input.profesionalNombre}`
+          : `Redactado por: ${input.draftedByName}   |   Validado por: ${input.profesionalNombre}`;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(input.estadoClinico === 'borrador' ? '#b45309' : '#065f46')
+        .text(sanitizePdfText(authNote), leftX + 12, infoY + 34, { width: pageWidth - 24 });
+    }
+    doc.y = infoY + cardHeight;
 
     const addSectionBox = (
       title: string,

@@ -84,6 +84,17 @@ function getLocalTodayIso(): string {
   return `${year}-${month}-${day}`;
 }
 
+function getLocalTimestamp(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hh}:${mm}:${ss}`;
+}
+
 function toNullableText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -166,6 +177,35 @@ function parseStoredProcedures(jsonStr: string | null): string[] {
   }
 }
 
+export function enforceDiabeticFootRiskFloor(
+  assessment: DiabeticFootAssessment
+): DiabeticFootAssessment {
+  const pulsos = assessment.pulsos_pedio_tibial ?? '';
+  const sens = assessment.sensibilidad_monofilamento ?? '';
+  const piel = assessment.integridad_piel ?? '';
+
+  let minRisk: '' | 'moderado' | 'alto' = '';
+  if (piel === 'lesion_ulcera' || pulsos === 'ausentes' || sens === 'ausente') {
+    minRisk = 'alto';
+  } else if (
+    pulsos === 'disminuidos' ||
+    sens === 'disminuida' ||
+    piel === 'hiperqueratosis_fisuras'
+  ) {
+    minRisk = 'moderado';
+  }
+
+  const rank: Record<string, number> = { '': 0, bajo: 1, moderado: 2, alto: 3 };
+  const current = assessment.riesgo_nivel ?? '';
+  const effectiveRisk =
+    minRisk && (rank[current] ?? 0) < rank[minRisk] ? minRisk : current;
+
+  return {
+    ...assessment,
+    riesgo_nivel: effectiveRisk as DiabeticFootAssessment['riesgo_nivel'],
+  };
+}
+
 function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -193,14 +233,14 @@ function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | nu
   if (!pulsos && !sens && !piel && !calzado && !riesgo && !notas) {
     return null;
   }
-  return {
+  return enforceDiabeticFootRiskFloor({
     pulsos_pedio_tibial: pulsos,
     sensibilidad_monofilamento: sens,
     integridad_piel: piel,
     calzado_adecuado: calzado,
     riesgo_nivel: riesgo,
     notas: notas || undefined,
-  };
+  });
 }
 
 function parseStoredDiabeticAssessment(jsonStr: string | null | undefined): DiabeticFootAssessment | null {
@@ -246,26 +286,50 @@ function safeUnlinkUpload(relativeFilePath: string): void {
   }
 }
 
-function hydrateVisit(visitRow: VisitRecord & { created_by_name?: string | null }): VisitWithDetails {
+const VISIT_SELECT_SQL = `
+  SELECT v.*,
+         u.nombre_completo AS created_by_name,
+         u.role AS created_by_role,
+         su.nombre_completo AS signed_by_name,
+         au.nombre_completo AS anulada_by_name
+  FROM visits v
+  LEFT JOIN users u ON u.id = v.created_by
+  LEFT JOIN users su ON su.id = v.signed_by
+  LEFT JOIN users au ON au.id = v.anulada_by
+`;
+
+type JoinedVisitRow = VisitRecord & {
+  created_by_name?: string | null;
+  created_by_role?: 'podologa' | 'asistente' | null;
+  signed_by_name?: string | null;
+  anulada_by_name?: string | null;
+};
+
+function hydrateVisit(visitRow: JoinedVisitRow): VisitWithDetails {
   const db = getDb();
   const photos = db
     .prepare(
       `SELECT *
        FROM visit_photos
-       WHERE visit_id = ?
+       WHERE visit_id = ? AND patient_id = ?
        ORDER BY
          CASE momento WHEN 'antes' THEN 1 WHEN 'despues' THEN 2 ELSE 3 END ASC,
          id ASC`
     )
-    .all(visitRow.id) as VisitPhotoRecord[];
+    .all(visitRow.id, visitRow.patient_id) as VisitPhotoRecord[];
 
   const comparisons = db
-    .prepare('SELECT * FROM photo_comparisons WHERE visit_id = ? ORDER BY id DESC')
-    .all(visitRow.id) as PhotoComparisonRecord[];
+    .prepare('SELECT * FROM photo_comparisons WHERE visit_id = ? AND patient_id = ? ORDER BY id DESC')
+    .all(visitRow.id, visitRow.patient_id) as PhotoComparisonRecord[];
 
   return {
     ...visitRow,
     created_by_name: visitRow.created_by_name ?? null,
+    created_by_role: visitRow.created_by_role ?? null,
+    signed_by_name: visitRow.signed_by_name ?? null,
+    anulada_by_name: visitRow.anulada_by_name ?? null,
+    estado_clinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
+    anulada: visitRow.anulada ? 1 : 0,
     procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
     podograma: parseStoredPodograma(visitRow.podograma_json),
     pie_diabetico: parseStoredDiabeticAssessment(visitRow.pie_diabetico_json),
@@ -277,13 +341,8 @@ function hydrateVisit(visitRow: VisitRecord & { created_by_name?: string | null 
 function getVisitById(visitId: number): VisitWithDetails | null {
   const db = getDb();
   const row = db
-    .prepare(
-      `SELECT v.*, u.nombre_completo AS created_by_name
-       FROM visits v
-       LEFT JOIN users u ON u.id = v.created_by
-       WHERE v.id = ?`
-    )
-    .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+    .prepare(`${VISIT_SELECT_SQL} WHERE v.id = ?`)
+    .get(visitId) as JoinedVisitRow | undefined;
 
   if (!row) {
     return null;
@@ -293,7 +352,8 @@ function getVisitById(visitId: number): VisitWithDetails | null {
 
 /**
  * GET /api/patients/:patientId/visits
- * Lists all clinical consultations for a patient, newest first, with podograma & photos.
+ * Lists clinical consultations for a patient, newest first.
+ * Excludes NOM-004 soft-voided consultations unless `?include_voided=1` is passed.
  */
 router.get('/patients/:patientId/visits', (req, res) => {
   const patientId = Number(req.params.patientId);
@@ -309,15 +369,15 @@ router.get('/patients/:patientId/visits', (req, res) => {
     return;
   }
 
+  const includeVoided = req.query.include_voided === '1' || req.query.include_voided === 'true';
   const rows = db
     .prepare(
-      `SELECT v.*, u.nombre_completo AS created_by_name
-       FROM visits v
-       LEFT JOIN users u ON u.id = v.created_by
+      `${VISIT_SELECT_SQL}
        WHERE v.patient_id = ?
+         ${includeVoided ? '' : 'AND COALESCE(v.anulada, 0) = 0'}
        ORDER BY v.fecha DESC, v.id DESC`
     )
-    .all(patientId) as (VisitRecord & { created_by_name?: string | null })[];
+    .all(patientId) as JoinedVisitRow[];
 
   const visits = rows.map(hydrateVisit);
   res.json({ visits });
@@ -375,14 +435,20 @@ router.post('/patients/:patientId/visits', (req, res) => {
   let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
     const parsedApptId = Number(body.appointment_id);
-    if (Number.isInteger(parsedApptId) && parsedApptId > 0) {
-      const apptExists = db
-        .prepare('SELECT id FROM appointments WHERE id = ?')
-        .get(parsedApptId);
-      if (apptExists) {
-        appointment_id = parsedApptId;
-      }
+    if (!Number.isInteger(parsedApptId) || parsedApptId <= 0) {
+      res.status(400).json({ error: 'El identificador de la cita no es válido.' });
+      return;
     }
+    const apptRow = db
+      .prepare('SELECT id, patient_id FROM appointments WHERE id = ?')
+      .get(parsedApptId) as { id: number; patient_id: number | null } | undefined;
+    if (!apptRow || (apptRow.patient_id !== null && apptRow.patient_id !== patientId)) {
+      res.status(400).json({
+        error: 'La cita seleccionada pertenece a otro paciente o no existe.',
+      });
+      return;
+    }
+    appointment_id = parsedApptId;
   }
 
   if (
@@ -403,6 +469,11 @@ router.post('/patients/:patientId/visits', (req, res) => {
   }
 
   const createdBy = req.user?.id ?? null;
+  const createdAt = getLocalTimestamp();
+  const isPodologa = req.user?.role === 'podologa';
+  const estadoClinico: 'firmada' | 'borrador' = isPodologa ? 'firmada' : 'borrador';
+  const signedBy = isPodologa ? createdBy : null;
+  const signedAt = isPodologa ? createdAt : null;
 
   const createTx = db.transaction(() => {
     const info = db
@@ -413,14 +484,16 @@ router.post('/patients/:patientId/visits', (req, res) => {
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
           pedigrafia, estudio_biomecanico, pie_diabetico_json,
           glucosa_capilar, presion_arterial, dolor_eva,
-          lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm, created_by
+          lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm,
+          created_by, created_at, estado_clinico, signed_by, signed_at
         ) VALUES (
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
           @pedigrafia, @estudio_biomecanico, @pie_diabetico_json,
           @glucosa_capilar, @presion_arterial, @dolor_eva,
-          @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm, @created_by
+          @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm,
+          @created_by, @created_at, @estado_clinico, @signed_by, @signed_at
         )`
       )
       .run({
@@ -445,17 +518,21 @@ router.post('/patients/:patientId/visits', (req, res) => {
         lesion_ancho_cm,
         lesion_profundidad_cm,
         created_by: createdBy,
+        created_at: createdAt,
+        estado_clinico: estadoClinico,
+        signed_by: signedBy,
+        signed_at: signedAt,
       });
 
     db.prepare(
       'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
     ).run(patientId);
 
-    // Auto-VIP rule: active within 1 year and >= 3 consultations in the current calendar year (01/01/YYYY..12/31/YYYY)
+    // Auto-VIP rule: active within 1 year and >= 3 active consultations in the current calendar year
     const currentYear = new Date().getFullYear();
     const yearCountRow = db
       .prepare(
-        'SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND fecha >= ? AND fecha <= ?'
+        'SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0 AND fecha >= ? AND fecha <= ?'
       )
       .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
     if (yearCountRow.cnt >= 3) {
@@ -513,11 +590,15 @@ router.put('/visits/:visitId', (req, res) => {
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT id, fecha FROM visits WHERE id = ?').get(visitId) as
-    | { id: number; fecha: string }
-    | undefined;
+  const existing = db
+    .prepare('SELECT id, patient_id, fecha, anulada FROM visits WHERE id = ?')
+    .get(visitId) as { id: number; patient_id: number; fecha: string; anulada: number } | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+  if (existing.anulada === 1) {
+    res.status(400).json({ error: 'No se puede editar una consulta que ya fue anulada.' });
     return;
   }
 
@@ -552,16 +633,18 @@ router.put('/visits/:visitId', (req, res) => {
   const lesion_ancho_cm = parseOptPosNum(body.lesion_ancho_cm, 50);
   const lesion_profundidad_cm = parseOptPosNum(body.lesion_profundidad_cm, 20);
 
-  let appointment_id: number | null = null;
   if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
     const parsedApptId = Number(body.appointment_id);
-    if (Number.isInteger(parsedApptId) && parsedApptId > 0) {
-      const apptExists = db
-        .prepare('SELECT id FROM appointments WHERE id = ?')
-        .get(parsedApptId);
-      if (apptExists) {
-        appointment_id = parsedApptId;
-      }
+    if (!Number.isInteger(parsedApptId) || parsedApptId <= 0) {
+      res.status(400).json({ error: 'El identificador de la cita no es válido.' });
+      return;
+    }
+    const apptRow = db
+      .prepare('SELECT id, patient_id FROM appointments WHERE id = ?')
+      .get(parsedApptId) as { id: number; patient_id: number | null } | undefined;
+    if (!apptRow || (apptRow.patient_id !== null && apptRow.patient_id !== existing.patient_id)) {
+      res.status(400).json({ error: 'La cita seleccionada pertenece a otro paciente o no existe.' });
+      return;
     }
   }
 
@@ -621,8 +704,140 @@ router.put('/visits/:visitId', (req, res) => {
 });
 
 /**
+ * POST /api/visits/:visitId/sign
+ * Podóloga-only: validates & signs a draft ('borrador') consultation created by asistente.
+ */
+router.post('/visits/:visitId/sign', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga titular puede firmar y validar consultas clínicas.',
+    });
+    return;
+  }
+
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT id, patient_id, fecha, estado_clinico, anulada FROM visits WHERE id = ?')
+    .get(visitId) as
+    | { id: number; patient_id: number; fecha: string; estado_clinico: string; anulada: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+  if (existing.anulada === 1) {
+    res.status(400).json({ error: 'No se puede firmar una consulta anulada.' });
+    return;
+  }
+
+  const signedAt = getLocalTimestamp();
+  db.prepare(
+    `UPDATE visits
+     SET estado_clinico = 'firmada', signed_by = ?, signed_at = ?
+     WHERE id = ?`
+  ).run(req.user.id, signedAt, visitId);
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'sign',
+    entityType: 'visit',
+    entityId: visitId,
+    summary: `Firmó y validó consulta clínica #${visitId} (Expediente #${existing.patient_id}, ${existing.fecha})`,
+  });
+
+  res.json({ visit: getVisitById(visitId) });
+});
+
+/**
+ * POST /api/visits/:visitId/void
+ * Podóloga-only: NOM-004 soft-void of a clinical consultation with mandatory reason.
+ * Preserves the medical record & clinical photos for 5-year compliance while excluding
+ * it from active counts, VIP calculations, reports, and active patient PDFs.
+ */
+router.post('/visits/:visitId/void', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga titular puede anular consultas clínicas.',
+    });
+    return;
+  }
+
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'El identificador de la consulta no es válido.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const motivo = typeof body.motivo === 'string' ? body.motivo.trim() : '';
+  if (motivo.length < 3) {
+    res.status(400).json({
+      error: 'Indica el motivo de anulación de la consulta (mínimo 3 caracteres).',
+    });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT id, patient_id, fecha, anulada FROM visits WHERE id = ?')
+    .get(visitId) as { id: number; patient_id: number; fecha: string; anulada: number } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+  if (existing.anulada === 1) {
+    res.status(409).json({ error: 'Esta consulta clínica ya fue anulada previamente.' });
+    return;
+  }
+
+  const anuladaAt = getLocalTimestamp();
+  const voidTx = db.transaction(() => {
+    db.prepare(
+      `UPDATE visits
+       SET anulada = 1, anulada_motivo = ?, anulada_at = ?, anulada_by = ?
+       WHERE id = ?`
+    ).run(motivo, anuladaAt, req.user?.id ?? null, visitId);
+
+    const activeCnt = db
+      .prepare('SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0')
+      .get(existing.patient_id) as { cnt: number };
+    db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
+      activeCnt.cnt,
+      existing.patient_id
+    );
+    return activeCnt.cnt;
+  });
+
+  const activeConsultas = voidTx();
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'void',
+    entityType: 'visit',
+    entityId: visitId,
+    summary: `Anuló consulta clínica #${visitId} (Expediente #${existing.patient_id}, ${existing.fecha}) — Motivo: ${motivo}`,
+    details: { patient_id: existing.patient_id, motivo },
+  });
+
+  res.json({
+    ok: true,
+    visit: getVisitById(visitId),
+    consultas_completadas: activeConsultas,
+  });
+});
+
+/**
  * DELETE /api/visits/:visitId
- * Podóloga-only: deletes a consultation, its photos on disk, and decrements consultas_completadas.
+ * Podóloga-only: hard-deletes ONLY unsigned draft ('borrador') consultations.
+ * Signed consultations are protected under NOM-004 and must be soft-voided via POST /visits/:visitId/void.
  */
 router.delete('/visits/:visitId', (req, res) => {
   if (req.user?.role !== 'podologa') {
@@ -639,11 +854,21 @@ router.delete('/visits/:visitId', (req, res) => {
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT id, patient_id FROM visits WHERE id = ?').get(visitId) as
-    | { id: number; patient_id: number }
+  const existing = db
+    .prepare('SELECT id, patient_id, estado_clinico, anulada FROM visits WHERE id = ?')
+    .get(visitId) as
+    | { id: number; patient_id: number; estado_clinico: string; anulada: number }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la consulta clínica solicitada.' });
+    return;
+  }
+
+  if (existing.estado_clinico === 'firmada') {
+    res.status(409).json({
+      error:
+        'Por cumplimiento NOM-004, las consultas firmadas no se pueden eliminar permanentemente. Usa "Anular consulta (con motivo)" para conservar el historial médico-legal.',
+    });
     return;
   }
 
@@ -662,9 +887,13 @@ router.delete('/visits/:visitId', (req, res) => {
       db.prepare('DELETE FROM photo_comparisons WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visit_photos WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visits WHERE id = ?').run(visitId);
-      db.prepare(
-        'UPDATE patients SET consultas_completadas = MAX(0, COALESCE(consultas_completadas, 0) - 1) WHERE id = ?'
-      ).run(existing.patient_id);
+      const activeCnt = db
+        .prepare('SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0')
+        .get(existing.patient_id) as { cnt: number };
+      db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
+        activeCnt.cnt,
+        existing.patient_id
+      );
     });
     deleteTx();
 
@@ -685,7 +914,7 @@ router.delete('/visits/:visitId', (req, res) => {
       action: 'delete',
       entityType: 'visit',
       entityId: visitId,
-      summary: `Eliminó consulta clínica #${visitId} (Expediente #${existing.patient_id})`,
+      summary: `Eliminó borrador de consulta #${visitId} (Expediente #${existing.patient_id})`,
     });
 
     res.json({
@@ -1019,16 +1248,15 @@ router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
 
     const db = getDb();
     const visitRow = db
-      .prepare(
-        `SELECT v.*, u.nombre_completo AS created_by_name
-         FROM visits v
-         LEFT JOIN users u ON u.id = v.created_by
-         WHERE v.id = ?`
-      )
-      .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+      .prepare(`${VISIT_SELECT_SQL} WHERE v.id = ?`)
+      .get(visitId) as JoinedVisitRow | undefined;
 
     if (!visitRow) {
       res.status(404).json({ error: 'No se encontró la consulta clínica.' });
+      return;
+    }
+    if (visitRow.anulada === 1) {
+      res.status(409).json({ error: 'Esta consulta fue anulada y no puede emitirse en PDF.' });
       return;
     }
 
@@ -1041,13 +1269,21 @@ router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
     }
 
     const hydrated = getVisitById(visitId);
+    const signingPodologa =
+      visitRow.signed_by_name ||
+      (visitRow.created_by_role === 'podologa' ? visitRow.created_by_name : null) ||
+      'Dinorah Salas Blancarte';
+    const draftedBy =
+      visitRow.created_by_role === 'asistente' ? visitRow.created_by_name ?? 'Asistente de Clínica' : null;
+
     const pdfBuf = await generateVisitSummaryPdfBuffer({
       patient,
       visit: visitRow,
       procedimientos: hydrated?.procedimientos ?? [],
       podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
-      profesionalNombre:
-        visitRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+      profesionalNombre: signingPodologa,
+      draftedByName: draftedBy,
+      estadoClinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
     });
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -1076,16 +1312,15 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
 
     const db = getDb();
     const visitRow = db
-      .prepare(
-        `SELECT v.*, u.nombre_completo AS created_by_name
-         FROM visits v
-         LEFT JOIN users u ON u.id = v.created_by
-         WHERE v.id = ?`
-      )
-      .get(visitId) as (VisitRecord & { created_by_name?: string | null }) | undefined;
+      .prepare(`${VISIT_SELECT_SQL} WHERE v.id = ?`)
+      .get(visitId) as JoinedVisitRow | undefined;
 
     if (!visitRow) {
       res.status(404).json({ error: 'No se encontró la consulta clínica.' });
+      return;
+    }
+    if (visitRow.anulada === 1) {
+      res.status(409).json({ error: 'Esta consulta fue anulada y no puede emitirse en PDF.' });
       return;
     }
 
@@ -1117,11 +1352,11 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
       (db
         .prepare(
           `SELECT * FROM risk_assessments
-           WHERE visit_id = ? OR (patient_id = ? AND fecha = ?)
+           WHERE (visit_id = ? AND patient_id = ?) OR (patient_id = ? AND fecha = ?)
            ORDER BY CASE WHEN visit_id = ? THEN 0 ELSE 1 END, id DESC
            LIMIT 1`
         )
-        .get(visitId, patient.id, visitRow.fecha, visitId) as
+        .get(visitId, patient.id, patient.id, visitRow.fecha, visitId) as
         | VisitCompleteRiskAssessmentRow
         | undefined) ?? null;
 
@@ -1129,10 +1364,10 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
       .prepare(
         `SELECT id, folio, fecha, total, monto_pagado, saldo_generado, metodo_pago, estado
          FROM tickets
-         WHERE visit_id = ? AND estado != 'cancelado'
+         WHERE visit_id = ? AND patient_id = ? AND estado != 'cancelado'
          ORDER BY id DESC LIMIT 1`
       )
-      .get(visitId) as
+      .get(visitId, patient.id) as
       | {
           id: number;
           folio: string;
@@ -1154,6 +1389,13 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
         }
       : null;
 
+    const signingPodologa =
+      visitRow.signed_by_name ||
+      (visitRow.created_by_role === 'podologa' ? visitRow.created_by_name : null) ||
+      'Dinorah Salas Blancarte';
+    const draftedBy =
+      visitRow.created_by_role === 'asistente' ? visitRow.created_by_name ?? 'Asistente de Clínica' : null;
+
     const pdfBuf = await generateVisitCompletePdfBuffer({
       patient,
       visit: visitRow,
@@ -1163,8 +1405,9 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
       comparisons,
       riskAssessment,
       linkedTicket,
-      profesionalNombre:
-        visitRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+      profesionalNombre: signingPodologa,
+      draftedByName: draftedBy,
+      estadoClinico: visitRow.estado_clinico === 'borrador' ? 'borrador' : 'firmada',
     });
 
     res.setHeader('Content-Type', 'application/pdf');

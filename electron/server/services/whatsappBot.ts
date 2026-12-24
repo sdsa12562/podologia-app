@@ -401,7 +401,19 @@ export function computeWhatsAppQueue(now = new Date()): {
   );
 
   const candidates: WhatsAppQueueCandidate[] = [];
-  const chosenPatientIds = new Set<number>(); // Never queue >1 automated reminder to the same patient on the same day
+  // 1-message-per-patient-per-day lock: pre-seed with every patient who already received
+  // ANY automated message today so consecutive 15-minute scheduler runs never double-message.
+  const sentTodayPatientRows = db
+    .prepare(
+      `SELECT DISTINCT patient_id
+       FROM whatsapp_logs
+       WHERE status = 'sent'
+         AND rule_type != 'test'
+         AND patient_id IS NOT NULL
+         AND substr(sent_at, 1, 10) = ?`
+    )
+    .all(todayIso) as { patient_id: number }[];
+  const chosenPatientIds = new Set<number>(sentTodayPatientRows.map((r) => r.patient_id));
 
   // -------------------------------------------------------------------------
   // RULE 1 (Highest priority): 24h Appointment Reminder (if enabled)
@@ -477,9 +489,9 @@ export function computeWhatsAppQueue(now = new Date()): {
         `SELECT p.id, p.apellidos, p.nombres, p.telefono, p.fecha_registro,
                 p.tiene_diabetes, p.es_recurrente, p.es_vip,
                 p.contador_lealtad, p.recompensa_disponible,
-                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visits_count,
-                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
-                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS visits_count,
+                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0) AS last_visit_date,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year,
                 (SELECT COUNT(*) FROM appointments a WHERE a.patient_id = p.id AND a.estado = 'programada' AND substr(a.fecha_hora, 1, 10) >= @todayIso) AS upcoming_appts
          FROM patients p
          WHERE COALESCE(p.archivado, 0) = 0
@@ -946,12 +958,43 @@ export async function runWhatsAppQueueNow(
   let skippedByLock = 0;
 
   try {
-    const { queue } = computeWhatsAppQueue(options?.now ?? new Date());
+    const runNow = options?.now ?? new Date();
+    const todayIso = getLocalTodayIso(runNow);
+    const { queue } = computeWhatsAppQueue(runNow);
     const toSend = queue.filter((c) => c.will_send_today);
     const db = getDb();
 
     for (const item of toSend) {
-      // Double-check duplicate lock right before network call
+      // 1. Pre-send safety recheck: patient must still be opted-in, active, and in-scope right before Meta API call
+      const stillEligible = db
+        .prepare(
+          `SELECT id FROM patients
+           WHERE id = ?
+             AND COALESCE(whatsapp_opt_out, 0) = 0
+             AND COALESCE(archivado, 0) = 0
+             AND COALESCE(fuera_de_competencia, 0) = 0
+           LIMIT 1`
+        )
+        .get(item.patient_id);
+      if (!stillEligible) {
+        skippedByLock++;
+        continue;
+      }
+
+      // 2. Re-check 1-message-per-patient-per-day lock right before network call
+      const alreadySentToday = db
+        .prepare(
+          `SELECT id FROM whatsapp_logs
+           WHERE patient_id = ? AND status = 'sent' AND rule_type != 'test' AND substr(sent_at, 1, 10) = ?
+           LIMIT 1`
+        )
+        .get(item.patient_id, todayIso);
+      if (alreadySentToday) {
+        skippedByLock++;
+        continue;
+      }
+
+      // 3. Double-check cycle duplicate lock right before network call
       const alreadyExists = db
         .prepare(
           `SELECT id FROM whatsapp_logs

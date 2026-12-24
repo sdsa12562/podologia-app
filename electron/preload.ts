@@ -21,6 +21,8 @@ export interface UpdateCheckResult {
   assetName?: string;
   assetSizeBytes?: number;
   downloadUrl?: string;
+  latestYmlAssetId?: number;
+  latestYmlDownloadUrl?: string;
   needsToken?: boolean;
   error?: string;
 }
@@ -49,6 +51,8 @@ contextBridge.exposeInMainWorld('podologiaAPI', {
     assetId?: number;
     assetName?: string;
     version?: string;
+    latestYmlAssetId?: number;
+    latestYmlDownloadUrl?: string;
   }): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('app:downloadAndInstallUpdate', payload),
   installLocalUpdateExe: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> =>

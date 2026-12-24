@@ -350,6 +350,7 @@ function buildPersistentMobileHtml(): string {
     let selectedMode = 'active';
     let selectedMoment = 'antes';
     let latestContext = null;
+    let pinnedDestination = null;
     const pending = [];
 
     const connBadge = document.getElementById('connBadge');
@@ -365,15 +366,32 @@ function buildPersistentMobileHtml(): string {
     const sendBtn = document.getElementById('sendBtn');
     const statusEl = document.getElementById('status');
 
+    function snapshotActiveDestination() {
+      const at = latestContext && latestContext.activeTarget;
+      if (!at) return null;
+      return {
+        target: at.target || 'ocr',
+        visitId: at.visitId || null,
+        patientId: at.patientId || null,
+        momento: at.momento || 'antes',
+        patientName: at.patientName || 'Escáner OCR',
+        targetUpdatedAt: at.updatedAt || '',
+      };
+    }
+
     function updateNotaVisibility() {
+      const refTarget = (selectedMode === 'active' && pinnedDestination) ? pinnedDestination : (latestContext && latestContext.activeTarget);
       const isVisit =
         selectedMode === 'visit' ||
-        (selectedMode === 'active' && latestContext && latestContext.activeTarget && latestContext.activeTarget.target === 'visit');
+        (selectedMode === 'active' && refTarget && refTarget.target === 'visit');
       notaInput.classList.toggle('hidden', !isVisit);
     }
 
     function setMode(mode) {
       selectedMode = mode;
+      if (mode !== 'active') {
+        pinnedDestination = null;
+      }
       document.querySelectorAll('.tab').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.mode === mode);
       });
@@ -409,6 +427,7 @@ function buildPersistentMobileHtml(): string {
         rm.textContent = '×';
         rm.onclick = () => {
           pending.splice(idx, 1);
+          if (pending.length === 0) pinnedDestination = null;
           renderPreview();
           sendBtn.disabled = pending.length === 0;
           statusEl.textContent = pending.length ? pending.length + ' foto(s) lista(s) para enviar.' : '';
@@ -517,6 +536,9 @@ function buildPersistentMobileHtml(): string {
     }
 
     async function handleFiles(files) {
+      if (selectedMode === 'active' && !pinnedDestination) {
+        pinnedDestination = snapshotActiveDestination();
+      }
       statusEl.className = '';
       statusEl.textContent = 'Preparando imagen...';
       for (const f of Array.from(files || [])) {
@@ -527,7 +549,11 @@ function buildPersistentMobileHtml(): string {
       }
       renderPreview();
       sendBtn.disabled = pending.length === 0;
-      statusEl.textContent = pending.length + ' foto(s) lista(s) para enviar.';
+      const pinNote =
+        selectedMode === 'active' && pinnedDestination
+          ? ' (destino fijado: ' + pinnedDestination.patientName + ')'
+          : '';
+      statusEl.textContent = pending.length + ' foto(s) lista(s) para enviar' + pinNote + '.';
     }
 
     document.getElementById('cameraInput').addEventListener('change', (e) => {
@@ -539,11 +565,15 @@ function buildPersistentMobileHtml(): string {
       e.target.value = '';
     });
 
-    sendBtn.addEventListener('click', async () => {
+    async function dispatchPendingBatch(forcePinned) {
       if (pending.length === 0 || !pairToken) return;
       sendBtn.disabled = true;
       statusEl.className = '';
       statusEl.textContent = 'Enviando a la computadora...';
+
+      if (selectedMode === 'active' && !pinnedDestination) {
+        pinnedDestination = snapshotActiveDestination();
+      }
 
       const payloadBase = {
         mode: selectedMode,
@@ -559,12 +589,22 @@ function buildPersistentMobileHtml(): string {
         }
         payloadBase.visitId = vid;
         payloadBase.momento = selectedMoment;
+      } else if (selectedMode === 'active' && pinnedDestination) {
+        payloadBase.pinnedTarget = pinnedDestination.target;
+        payloadBase.pinnedVisitId = pinnedDestination.visitId;
+        payloadBase.pinnedPatientId = pinnedDestination.patientId;
+        payloadBase.pinnedMomento = pinnedDestination.momento;
+        payloadBase.pinnedTargetUpdatedAt = pinnedDestination.targetUpdatedAt;
+        if (forcePinned) {
+          payloadBase.forcePinned = true;
+        }
       }
 
       let sent = 0;
       let lastLabel = '';
       try {
-        for (const item of pending) {
+        while (pending.length > 0) {
+          const item = pending[0];
           const res = await fetch('/mobile/api/upload', {
             method: 'POST',
             headers: {
@@ -578,12 +618,33 @@ function buildPersistentMobileHtml(): string {
             }),
           });
           const data = await res.json();
+          if (res.status === 409) {
+            statusEl.className = 'err';
+            statusEl.textContent =
+              '⚠️ ' +
+              (data.error || 'La PC cambió de paciente/consulta durante el envío.') +
+              ' Revisa la pantalla de la PC antes de reintentar.';
+            const keepOriginal = window.confirm(
+              (data.error || 'La PC cambió de paciente/consulta.') +
+                '\n\nPulsa Aceptar para enviar las fotos restantes al destino original (' +
+                (pinnedDestination ? pinnedDestination.patientName : 'original') +
+                '), o Cancelar para actualizar al nuevo paciente activo.'
+            );
+            if (keepOriginal) {
+              await dispatchPendingBatch(true);
+              return;
+            }
+            pinnedDestination = snapshotActiveDestination();
+            sendBtn.disabled = false;
+            return;
+          }
           if (!res.ok) throw new Error(data.error || 'Error al subir');
           lastLabel = data.destinationLabel || '';
+          pending.shift();
+          renderPreview();
           sent++;
         }
-        pending.length = 0;
-        renderPreview();
+        pinnedDestination = null;
         notaInput.value = '';
         statusEl.className = 'ok';
         statusEl.textContent = '✅ ¡Listo! Se enviaron ' + sent + ' foto(s)' + (lastLabel ? ' a ' + lastLabel : '') + '. Puedes seguir enviando más.';
@@ -592,6 +653,10 @@ function buildPersistentMobileHtml(): string {
         statusEl.textContent = '❌ ' + (err.message || 'No se pudo enviar. Verifica que la app esté abierta en la PC y en el mismo Wi-Fi.');
         sendBtn.disabled = false;
       }
+    }
+
+    sendBtn.addEventListener('click', () => {
+      void dispatchPendingBatch(false);
     });
 
     refreshContext();
@@ -725,12 +790,81 @@ export async function ensureLanBridgeServer(): Promise<number> {
       momento =
         body.momento === 'despues' || body.momento === 'seguimiento' ? body.momento : 'antes';
       destinationLabel = `${row.apellidos}, ${row.nombres} (${momento})`;
-    } else if (mode === 'active' && activeTarget.target === 'visit' && activeTarget.visitId && activeTarget.patientId) {
-      resolvedTarget = 'visit';
-      visitId = activeTarget.visitId;
-      patientId = activeTarget.patientId;
-      momento = activeTarget.momento;
-      destinationLabel = `${activeTarget.patientName} (${momento})`;
+    } else if (mode === 'active') {
+      const pinnedTarget =
+        body.pinnedTarget === 'visit' || body.pinnedTarget === 'ocr' ? body.pinnedTarget : null;
+      const pinnedVisitIdRaw =
+        body.pinnedVisitId !== undefined && body.pinnedVisitId !== null && body.pinnedVisitId !== ''
+          ? Number(body.pinnedVisitId)
+          : null;
+      const pinnedVisitId =
+        pinnedVisitIdRaw && Number.isInteger(pinnedVisitIdRaw) && pinnedVisitIdRaw > 0
+          ? pinnedVisitIdRaw
+          : null;
+      const pinnedMomento: PhotoMoment =
+        body.pinnedMomento === 'despues' || body.pinnedMomento === 'seguimiento'
+          ? body.pinnedMomento
+          : body.pinnedMomento === 'antes'
+            ? 'antes'
+            : activeTarget.momento;
+      const pinnedUpdatedAt =
+        typeof body.pinnedTargetUpdatedAt === 'string' ? body.pinnedTargetUpdatedAt.trim() : '';
+      const forcePinned = body.forcePinned === true;
+
+      if (pinnedTarget) {
+        const switchedTarget =
+          activeTarget.target !== pinnedTarget ||
+          (pinnedTarget === 'visit' && pinnedVisitId !== null && activeTarget.visitId !== pinnedVisitId) ||
+          (pinnedUpdatedAt !== '' &&
+            activeTarget.updatedAt !== pinnedUpdatedAt &&
+            (activeTarget.target !== pinnedTarget || activeTarget.visitId !== pinnedVisitId));
+
+        if (switchedTarget && !forcePinned) {
+          res.status(409).json({
+            error: `La computadora cambió el destino activo a "${activeTarget.patientName}". Confirma el destino antes de continuar para no mezclar fotos entre pacientes.`,
+            code: 'TARGET_CHANGED',
+            currentTarget: activeTarget,
+          });
+          return;
+        }
+
+        if (pinnedTarget === 'visit' && pinnedVisitId) {
+          const db = getDb();
+          const row = db
+            .prepare(
+              `SELECT v.id, v.patient_id, p.apellidos, p.nombres
+               FROM visits v
+               INNER JOIN patients p ON p.id = v.patient_id
+               WHERE v.id = ?`
+            )
+            .get(pinnedVisitId) as
+            | { id: number; patient_id: number; apellidos: string; nombres: string }
+            | undefined;
+          if (!row) {
+            res.status(404).json({ error: 'La consulta fijada ya no existe en el sistema.' });
+            return;
+          }
+          resolvedTarget = 'visit';
+          visitId = row.id;
+          patientId = row.patient_id;
+          momento = pinnedMomento;
+          destinationLabel = `${row.apellidos}, ${row.nombres} (${momento})`;
+        } else {
+          resolvedTarget = 'ocr';
+          destinationLabel = 'Escáner OCR';
+        }
+      } else if (activeTarget.target === 'visit' && activeTarget.visitId && activeTarget.patientId) {
+        resolvedTarget = 'visit';
+        visitId = activeTarget.visitId;
+        patientId = activeTarget.patientId;
+        momento = activeTarget.momento;
+        destinationLabel = `${activeTarget.patientName} (${momento})`;
+      } else {
+        resolvedTarget = 'ocr';
+        destinationLabel = activeTarget.patientName
+          ? `Escáner OCR (${activeTarget.patientName})`
+          : 'Escáner OCR';
+      }
     } else {
       resolvedTarget = 'ocr';
       destinationLabel = activeTarget.patientName

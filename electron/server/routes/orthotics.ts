@@ -94,15 +94,33 @@ router.post('/', (req, res) => {
   const costo = costoNum !== null && Number.isFinite(costoNum) && costoNum >= 0 ? costoNum : null;
   const notas = typeof body.notas === 'string' && body.notas.trim() ? body.notas.trim() : null;
 
+  let visitId: number | null = null;
+  if (body.visit_id !== undefined && body.visit_id !== null && body.visit_id !== '') {
+    const parsedVid = Number(body.visit_id);
+    if (!Number.isInteger(parsedVid) || parsedVid <= 0) {
+      res.status(400).json({ error: 'Identificador de consulta inválido.' });
+      return;
+    }
+    const vOwned = db
+      .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
+      .get(parsedVid, patientId);
+    if (!vOwned) {
+      res.status(400).json({ error: 'La consulta seleccionada no pertenece a este paciente.' });
+      return;
+    }
+    visitId = parsedVid;
+  }
+
   const info = db
     .prepare(
       `INSERT INTO orthotic_orders (
-         patient_id, tipo, talla, material_notas, fecha_orden, fecha_entrega_estimada,
+         patient_id, visit_id, tipo, talla, material_notas, fecha_orden, fecha_entrega_estimada,
          estado, costo, notas, created_by
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       patientId,
+      visitId,
       tipo,
       talla,
       material_notas,
@@ -197,12 +215,33 @@ router.put('/:id', (req, res) => {
         : null
       : existing.notas;
 
+  let nextVisitId: number | null = existing.visit_id;
+  if (body.visit_id !== undefined) {
+    if (body.visit_id === null || body.visit_id === '') {
+      nextVisitId = null;
+    } else {
+      const parsedVid = Number(body.visit_id);
+      if (!Number.isInteger(parsedVid) || parsedVid <= 0) {
+        res.status(400).json({ error: 'Identificador de consulta inválido.' });
+        return;
+      }
+      const vOwned = db
+        .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
+        .get(parsedVid, existing.patient_id);
+      if (!vOwned) {
+        res.status(400).json({ error: 'La consulta seleccionada no pertenece a este paciente.' });
+        return;
+      }
+      nextVisitId = parsedVid;
+    }
+  }
+
   db.prepare(
     `UPDATE orthotic_orders
-     SET tipo = ?, talla = ?, material_notas = ?, fecha_entrega_estimada = ?,
+     SET visit_id = ?, tipo = ?, talla = ?, material_notas = ?, fecha_entrega_estimada = ?,
          estado = ?, costo = ?, notas = ?, updated_at = datetime('now', 'localtime')
      WHERE id = ?`
-  ).run(tipo, talla, material_notas, fecha_entrega_estimada, estado, costo, notas, id);
+  ).run(nextVisitId, tipo, talla, material_notas, fecha_entrega_estimada, estado, costo, notas, id);
 
   const updated = db
     .prepare(

@@ -252,6 +252,17 @@ export interface Visit {
   lesion_profundidad_cm?: number | null;
   created_by: number | null;
   created_by_name: string | null;
+  created_by_role?: UserRole | null;
+  created_at?: string | null;
+  estado_clinico?: 'firmada' | 'borrador';
+  signed_by?: number | null;
+  signed_by_name?: string | null;
+  signed_at?: string | null;
+  anulada?: number;
+  anulada_motivo?: string | null;
+  anulada_at?: string | null;
+  anulada_by?: number | null;
+  anulada_by_name?: string | null;
   photos: VisitPhoto[];
   comparisons?: PhotoComparison[];
 }
@@ -554,6 +565,7 @@ export interface CreateTicketPayload {
   monto_pagado: number;
   metodo_pago: PaymentMethod;
   desglose_pago?: PaymentBreakdown;
+  idempotency_key?: string;
 }
 
 export interface DebtPayment {
@@ -761,6 +773,8 @@ export interface UpdateCheckResult {
   assetName?: string;
   assetSizeBytes?: number;
   downloadUrl?: string;
+  latestYmlAssetId?: number;
+  latestYmlDownloadUrl?: string;
   needsToken?: boolean;
   error?: string;
 }
@@ -1075,6 +1089,8 @@ declare global {
         assetId?: number;
         assetName?: string;
         version?: string;
+        latestYmlAssetId?: number;
+        latestYmlDownloadUrl?: string;
       }) => Promise<{ ok: boolean; error?: string }>;
       installLocalUpdateExe?: () => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
       onUpdateProgress?: (cb: (progress: UpdateProgressEvent) => void) => () => void;

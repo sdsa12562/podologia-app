@@ -288,7 +288,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.5.2');
+  const [appVersion, setAppVersion] = useState<string>('1.5.3');
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
@@ -377,6 +377,8 @@ export function SettingsModal({
         assetId: updateResult.assetId,
         assetName: updateResult.assetName,
         version: updateResult.latestVersion || undefined,
+        latestYmlAssetId: updateResult.latestYmlAssetId,
+        latestYmlDownloadUrl: updateResult.latestYmlDownloadUrl,
       });
       if (!res.ok) {
         setFeedback({

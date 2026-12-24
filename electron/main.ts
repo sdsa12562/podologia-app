@@ -10,6 +10,7 @@ import { runAutoDailyBackupIfNeeded } from './server/backup';
 import { closeDb, getSetting, initDb } from './server/db';
 import { closeMobileBridgeServer, ensureLanBridgeServer } from './server/routes/mobileBridge';
 import { runScheduledWhatsAppBotIfNeeded } from './server/services/whatsappBot';
+import { parseLatestYmlSha512, verifyFileSha512 } from './updaterVerify';
 
 const GITHUB_OWNER = 'sdsa12562';
 const GITHUB_REPO = 'podologia-app';
@@ -71,6 +72,57 @@ function fetchGitHubJson<T>(
     req.on('error', (err) => {
       resolve({ status: 0, data: null, error: err.message });
     });
+    req.end();
+  });
+}
+
+function fetchTextWithRedirects(
+  urlStr: string,
+  headers: Record<string, string>,
+  redirectsLeft = 5
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const parsedUrl = new URL(urlStr);
+    const client = parsedUrl.protocol === 'http:' ? http : https;
+    const isGitHubApi = parsedUrl.hostname === 'api.github.com';
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'CuidandoTusPies-Updater',
+      ...(isGitHubApi ? headers : {}),
+    };
+
+    const req = client.request(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || undefined,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'GET',
+        headers: reqHeaders,
+        timeout: 20000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            reject(new Error('Demasiadas redirecciones al descargar latest.yml.'));
+            return;
+          }
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          fetchTextWithRedirects(nextUrl, headers, redirectsLeft - 1).then(resolve).catch(reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Error HTTP ${status} al descargar latest.yml para verificación SHA-512.`));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Tiempo de espera agotado al descargar latest.yml.')));
+    req.on('error', reject);
     req.end();
   });
 }
@@ -395,6 +447,9 @@ async function bootstrap(): Promise<void> {
       const exeAsset = (relRes.data.assets || []).find((a) =>
         a.name.toLowerCase().endsWith('.exe')
       );
+      const ymlAsset = (relRes.data.assets || []).find(
+        (a) => a.name.toLowerCase() === 'latest.yml'
+      );
       const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
       return {
         ok: true,
@@ -410,6 +465,8 @@ async function bootstrap(): Promise<void> {
         assetName: exeAsset?.name,
         assetSizeBytes: exeAsset?.size,
         downloadUrl: exeAsset?.browser_download_url,
+        latestYmlAssetId: ymlAsset?.id,
+        latestYmlDownloadUrl: ymlAsset?.browser_download_url,
       };
     }
 
@@ -472,7 +529,14 @@ async function bootstrap(): Promise<void> {
     'app:downloadAndInstallUpdate',
     async (
       _event,
-      payload: { downloadUrl?: string; assetId?: number; assetName?: string; version?: string }
+      payload: {
+        downloadUrl?: string;
+        assetId?: number;
+        assetName?: string;
+        version?: string;
+        latestYmlAssetId?: number;
+        latestYmlDownloadUrl?: string;
+      }
     ) => {
       const token = getSetting('github_update_token', '').trim();
       const targetUrl =
@@ -484,6 +548,26 @@ async function bootstrap(): Promise<void> {
         return { ok: false, error: 'Este release no contiene un instalador .exe descargable.' };
       }
 
+      // Resolve latest.yml URL for mandatory SHA-512 verification
+      let ymlTargetUrl =
+        payload.latestYmlAssetId && token
+          ? `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/assets/${payload.latestYmlAssetId}`
+          : payload.latestYmlDownloadUrl || '';
+
+      if (!ymlTargetUrl) {
+        const relLookup = await fetchGitHubJson<{
+          assets?: { id: number; name: string; browser_download_url: string }[];
+        }>(`/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, token);
+        const ymlAsset = (relLookup.data?.assets || []).find(
+          (a) => a.name.toLowerCase() === 'latest.yml'
+        );
+        if (ymlAsset) {
+          ymlTargetUrl = token
+            ? `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/assets/${ymlAsset.id}`
+            : ymlAsset.browser_download_url;
+        }
+      }
+
       const safeName = (payload.assetName || `CuidandoTusPies-Update-${payload.version || 'latest'}.exe`).replace(
         /[^a-zA-Z0-9._-]/g,
         '_'
@@ -492,12 +576,29 @@ async function bootstrap(): Promise<void> {
       cleanupStaleUpdateInstallers(safeName);
       const destPath = path.join(os.tmpdir(), safeName);
       const headers: Record<string, string> = {};
-      if (token && targetUrl.startsWith('https://api.github.com/')) {
+      if (token) {
         headers.Authorization = `Bearer ${token}`;
         headers.Accept = 'application/octet-stream';
       }
 
       try {
+        if (!ymlTargetUrl) {
+          return {
+            ok: false,
+            error:
+              'El release de GitHub no contiene el manifiesto latest.yml requerido para verificar la integridad SHA-512 del instalador.',
+          };
+        }
+
+        const ymlText = await fetchTextWithRedirects(ymlTargetUrl, headers);
+        const expectedSha512 = parseLatestYmlSha512(ymlText, payload.assetName);
+        if (!expectedSha512) {
+          return {
+            ok: false,
+            error: 'No se encontró una firma SHA-512 válida en latest.yml. Actualización abortada por seguridad.',
+          };
+        }
+
         await downloadFileWithRedirects(targetUrl, destPath, headers, (downloadedBytes, totalBytes) => {
           const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
           mainWindow?.webContents.send('app:updateProgress', {
@@ -520,6 +621,17 @@ async function bootstrap(): Promise<void> {
           return {
             ok: false,
             error: 'El archivo descargado no es un instalador de Windows válido.',
+          };
+        }
+
+        // Mandatory byte-for-byte SHA-512 integrity check before executing the downloaded installer
+        const integrity = await verifyFileSha512(destPath, expectedSha512);
+        if (!integrity.ok) {
+          fs.rmSync(destPath, { force: true });
+          return {
+            ok: false,
+            error:
+              'La verificación de integridad SHA-512 del instalador falló (archivo corrupto o alterado). Se eliminó el archivo descargado; intenta nuevamente.',
           };
         }
 

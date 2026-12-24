@@ -619,6 +619,7 @@ router.delete('/:id', (req, res) => {
 });
 
 interface ParsedConfirmafyEvent {
+  uid: string | null;
   fecha_hora: string;
   summary: string;
   description: string;
@@ -742,13 +743,17 @@ function parseIcsContent(icsText: string): ParsedConfirmafyEvent[] {
   for (const rawBlock of blocks) {
     const block = rawBlock.split(/END:VEVENT/i)[0] || '';
     const lines = block.split(/\r?\n/);
+    let uid = '';
     let dtStart = '';
     let summary = '';
     let description = '';
     let icsStatus = '';
 
     for (const line of lines) {
-      if (/^DTSTART[;:]/i.test(line)) {
+      if (/^UID[;:]/i.test(line)) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) uid = unescapeIcsText(line.slice(idx + 1)).slice(0, 255);
+      } else if (/^DTSTART[;:]/i.test(line)) {
         const idx = line.indexOf(':');
         if (idx >= 0) dtStart = line.slice(idx + 1).trim();
       } else if (/^SUMMARY[;:]/i.test(line)) {
@@ -768,7 +773,7 @@ function parseIcsContent(icsText: string): ParsedConfirmafyEvent[] {
 
     const phone = extractPhoneDigits(`${summary} ${description}`);
     const estado = inferStatusFromConfirmafyText(summary, description, icsStatus);
-    events.push({ fecha_hora, summary, description, phone, estado });
+    events.push({ uid: uid || null, fecha_hora, summary, description, phone, estado });
   }
 
   return events;
@@ -803,7 +808,7 @@ function parseCsvConfirmafyContent(csvText: string): ParsedConfirmafyEvent[] {
     const phone = extractPhoneDigits(joined);
     const summary = cols.find((c) => /[a-zA-ZÁÉÍÓÚÑáéíóúñ]{3,}/.test(c)) || 'Cita Confirmafy';
     const estado = inferStatusFromConfirmafyText(summary, joined, '');
-    events.push({ fecha_hora, summary, description: joined, phone, estado });
+    events.push({ uid: null, fecha_hora, summary, description: joined, phone, estado });
   }
   return events;
 }
@@ -814,33 +819,54 @@ function importConfirmafyEventsIntoDb(
 ): { imported: number; updated: number; matchedPatients: number; skippedDuplicates: number; totalParsed: number } {
   const db = getDb();
   const patients = db
-    .prepare('SELECT id, apellidos, nombres, telefono FROM patients')
+    .prepare('SELECT id, apellidos, nombres, telefono FROM patients WHERE COALESCE(archivado, 0) = 0')
     .all() as { id: number; apellidos: string; nombres: string; telefono: string | null }[];
 
-  const byPhone = new Map<string, number>();
+  // Safe family-phone matching: only auto-match by phone when the 10-digit number is unique across patients
+  const phoneCounts = new Map<string, number>();
+  const phoneFirstId = new Map<string, number>();
   const normalizedPatients = patients.map((p) => {
     const digits = (p.telefono || '').replace(/\D/g, '');
     if (digits.length >= 10) {
-      byPhone.set(digits.slice(-10), p.id);
+      const last10 = digits.slice(-10);
+      phoneCounts.set(last10, (phoneCounts.get(last10) ?? 0) + 1);
+      if (!phoneFirstId.has(last10)) {
+        phoneFirstId.set(last10, p.id);
+      }
     }
     return {
       id: p.id,
+      phone10: digits.length >= 10 ? digits.slice(-10) : null,
       full1: normalizeSpanish(`${p.nombres} ${p.apellidos}`),
       full2: normalizeSpanish(`${p.apellidos} ${p.nombres}`),
     };
   });
 
-  function findPatientId(ev: ParsedConfirmafyEvent): number | null {
-    if (ev.phone && byPhone.has(ev.phone)) {
-      return byPhone.get(ev.phone)!;
+  function findPatientId(ev: ParsedConfirmafyEvent): { patientId: number | null; ambiguousPhone: boolean } {
+    const phoneCount = ev.phone ? (phoneCounts.get(ev.phone) ?? 0) : 0;
+    if (ev.phone && phoneCount === 1) {
+      return { patientId: phoneFirstId.get(ev.phone)!, ambiguousPhone: false };
     }
     const normHay = normalizeSpanish(`${ev.summary} ${ev.description}`);
+    // If multiple family members share a phone, try matching full name among them first
+    if (ev.phone && phoneCount > 1) {
+      for (const np of normalizedPatients) {
+        if (
+          np.phone10 === ev.phone &&
+          np.full1.length >= 5 &&
+          (normHay.includes(np.full1) || normHay.includes(np.full2))
+        ) {
+          return { patientId: np.id, ambiguousPhone: false };
+        }
+      }
+      return { patientId: null, ambiguousPhone: true };
+    }
     for (const np of normalizedPatients) {
       if (np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))) {
-        return np.id;
+        return { patientId: np.id, ambiguousPhone: false };
       }
     }
-    return null;
+    return { patientId: null, ambiguousPhone: false };
   }
 
   let imported = 0;
@@ -849,51 +875,99 @@ function importConfirmafyEventsIntoDb(
   let skippedDuplicates = 0;
 
   const insertStmt = db.prepare(`
-    INSERT INTO appointments (patient_id, fecha_hora, origen, estado, motivo, notas)
-    VALUES (@patient_id, @fecha_hora, 'confirmafy', @estado, @motivo, @notas)
+    INSERT INTO appointments (patient_id, fecha_hora, origen, estado, motivo, notas, external_uid)
+    VALUES (@patient_id, @fecha_hora, 'confirmafy', @estado, @motivo, @notas, @external_uid)
   `);
-  const updateStatusStmt = db.prepare(`
+  const updateReconciledStmt = db.prepare(`
     UPDATE appointments
-    SET estado = @estado, patient_id = COALESCE(patient_id, @patient_id)
+    SET fecha_hora = @fecha_hora,
+        estado = @estado,
+        patient_id = COALESCE(patient_id, @patient_id),
+        motivo = @motivo,
+        external_uid = COALESCE(external_uid, @external_uid)
     WHERE id = @id
   `);
 
   const tx = db.transaction(() => {
     for (const ev of events) {
-      if (ev.fecha_hora.slice(0, 10) < minDateIso) continue;
-      const patientId = findPatientId(ev);
-      if (patientId) matchedPatients++;
-
+      const { patientId, ambiguousPhone } = findPatientId(ev);
       const motivo = ev.summary.slice(0, 160);
       const notas = [
         ev.description ? ev.description.slice(0, 400) : '',
-        ev.phone && !patientId ? `Tel. Confirmafy: ${ev.phone}` : '',
+        ev.phone && !patientId
+          ? ambiguousPhone
+            ? `Tel. Confirmafy compartido (${ev.phone}) — vincular expediente manualmente`
+            : `Tel. Confirmafy: ${ev.phone}`
+          : '',
         '[Sincronizado con Confirmafy]',
       ]
         .filter(Boolean)
         .join('\n');
 
-      // Duplicate check by same fecha_hora + (patient_id or matching motivo)
-      const existing = db
-        .prepare(
-          `SELECT id, estado, patient_id FROM appointments
-           WHERE fecha_hora = ?
-             AND (
-               (? IS NOT NULL AND patient_id = ?)
-               OR LOWER(COALESCE(motivo, '')) = LOWER(?)
-             )
-           LIMIT 1`
-        )
-        .get(ev.fecha_hora, patientId, patientId, motivo) as
-        | { id: number; estado: AppointmentStatus; patient_id: number | null }
+      // 1. Primary reconciliation by RFC 5545 UID (handles rescheduling & cancellation without duplicates!)
+      let existing:
+        | {
+            id: number;
+            fecha_hora: string;
+            estado: AppointmentStatus;
+            patient_id: number | null;
+            external_uid: string | null;
+          }
         | undefined;
 
+      if (ev.uid) {
+        existing = db
+          .prepare(
+            `SELECT id, fecha_hora, estado, patient_id, external_uid
+             FROM appointments
+             WHERE external_uid = ?
+             LIMIT 1`
+          )
+          .get(ev.uid) as typeof existing;
+      }
+
+      if (!existing && ev.fecha_hora.slice(0, 10) < minDateIso) {
+        continue;
+      }
+
+      if (!existing) {
+        // Legacy fallback match by fecha_hora + (patient_id or matching motivo)
+        existing = db
+          .prepare(
+            `SELECT id, fecha_hora, estado, patient_id, external_uid
+             FROM appointments
+             WHERE fecha_hora = ?
+               AND (
+                 (? IS NOT NULL AND patient_id = ?)
+                 OR LOWER(COALESCE(motivo, '')) = LOWER(?)
+               )
+             LIMIT 1`
+          )
+          .get(ev.fecha_hora, patientId, patientId, motivo) as typeof existing;
+      }
+
+      if (patientId) matchedPatients++;
+
       if (existing) {
-        if (existing.estado !== ev.estado || (patientId && !existing.patient_id)) {
-          updateStatusStmt.run({
+        // NEVER overwrite locally recorded clinical attendance ('asistio' or 'no_asistio')
+        const preserveLocalAttendance =
+          existing.estado === 'asistio' || existing.estado === 'no_asistio';
+        const nextEstado: AppointmentStatus = preserveLocalAttendance ? existing.estado : ev.estado;
+
+        const changed =
+          existing.fecha_hora !== ev.fecha_hora ||
+          existing.estado !== nextEstado ||
+          (patientId !== null && existing.patient_id === null) ||
+          (ev.uid !== null && existing.external_uid === null);
+
+        if (changed) {
+          updateReconciledStmt.run({
             id: existing.id,
-            estado: ev.estado,
+            fecha_hora: ev.fecha_hora,
+            estado: nextEstado,
             patient_id: patientId,
+            motivo,
+            external_uid: ev.uid,
           });
           updated++;
         } else {
@@ -908,6 +982,7 @@ function importConfirmafyEventsIntoDb(
         estado: ev.estado,
         motivo,
         notas,
+        external_uid: ev.uid,
       });
       imported++;
     }
