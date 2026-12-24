@@ -176,10 +176,23 @@ export function checkWindowsAuthenticodeSignature(filePath: string): Authenticod
       `$ProgressPreference = 'SilentlyContinue'; ` +
       `$sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'; ` +
       `[PSCustomObject]@{ Status = $sig.Status.ToString(); Subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' } } | ConvertTo-Json -Compress`;
+
+    // Strip PSModulePath so Windows PowerShell 5.1 does not inherit PowerShell 7 (pwsh) module paths
+    // (which causes Microsoft.PowerShell.Security autoload to fail with CouldNotAutoloadMatchingModule).
+    const cleanEnv: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.toLowerCase() !== 'psmodulepath') {
+        cleanEnv[k] = v;
+      }
+    }
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const psExe = `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+    const psBinary = fs.existsSync(psExe) ? psExe : 'powershell.exe';
+
     const raw = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
-      { encoding: 'utf8', timeout: 30000 }
+      psBinary,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      { encoding: 'utf8', timeout: 30000, env: cleanEnv }
     ).trim();
     const jsonStart = raw.lastIndexOf('{');
     const jsonSlice = jsonStart >= 0 ? raw.slice(jsonStart) : raw;
