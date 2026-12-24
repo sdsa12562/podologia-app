@@ -93,6 +93,26 @@
   [role='button'] {
     touch-action: manipulation;
   }
+
+  /* Consistent keyboard-only :focus-visible rings using the active clinic accent (hidden on mouse clicks) */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--acc-600, #059669);
+    outline-offset: 2px;
+  }
+
+  html.dark button:focus-visible,
+  html.dark a:focus-visible,
+  html.dark input:focus-visible,
+  html.dark textarea:focus-visible,
+  html.dark select:focus-visible,
+  html.dark [tabindex]:focus-visible {
+    outline-color: var(--acc-dark-text-mid, #6ee7b7);
+  }
 }
 
 /* ============================================================================
@@ -349,7 +369,10 @@ html[data-accent='terracotta'] {
 }
 
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/90,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/80,
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/70,
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/60,
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/50,
 html[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/40 {
   background-color: var(--acc-50) !important;
@@ -538,12 +561,19 @@ html.dark .hover\:bg-slate-100:hover {
 
 /* Primary accent tinted cards & banners in dark mode (default emerald) */
 html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/90,
+html.dark .bg-emerald-50\/80,
 html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-50\/60,
 html.dark .bg-emerald-50\/50,
-html.dark .bg-emerald-50\/40 {
+html.dark .bg-emerald-50\/40,
+html.dark .hover\:bg-emerald-50:hover,
+html.dark .hover\:bg-emerald-50\/60:hover,
+html.dark .hover\:bg-emerald-50\/70:hover {
   background-color: rgba(6, 78, 59, 0.42) !important;
 }
-html.dark .bg-emerald-100 {
+html.dark .bg-emerald-100,
+html.dark .hover\:bg-emerald-100:hover {
   background-color: rgba(6, 95, 70, 0.55) !important;
 }
 html.dark .border-emerald-200,
@@ -559,14 +589,21 @@ html.dark .text-emerald-700 {
   color: #6ee7b7 !important;
 }
 
-/* Dark mode overrides for non-emerald accent presets */
+/* Dark mode overrides for non-emerald accent presets (e.g. Palo de Rosa, Lavanda, Terracota, Custom) */
 html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/90,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/80,
 html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/70,
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/60,
 html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/50,
-html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/40 {
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-50\/40,
+html.dark[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-50:hover,
+html.dark[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-50\/60:hover,
+html.dark[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-50\/70:hover {
   background-color: var(--acc-dark-50) !important;
 }
-html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-100 {
+html.dark[data-accent]:not([data-accent='emerald']) .bg-emerald-100,
+html.dark[data-accent]:not([data-accent='emerald']) .hover\:bg-emerald-100:hover {
   background-color: var(--acc-dark-100) !important;
 }
 html.dark[data-accent]:not([data-accent='emerald']) .border-emerald-200,
@@ -585,7 +622,9 @@ html.dark[data-accent]:not([data-accent='emerald']) .text-emerald-700 {
 /* Amber / Golden VIP cards, badges & buttons in dark mode */
 html.dark .bg-amber-50,
 html.dark .bg-amber-50\/70,
-html.dark .bg-amber-50\/40 {
+html.dark .bg-amber-50\/50,
+html.dark .bg-amber-50\/40,
+html.dark .bg-amber-50\/30 {
   background-color: rgba(120, 53, 15, 0.42) !important;
 }
 html.dark .bg-amber-100,
@@ -614,32 +653,49 @@ html.dark .from-amber-200 {
   color: #451a03 !important;
 }
 
-/* Red medical alerts & voided tickets in dark mode */
+/* Red & Rose medical alerts, diabetic foot cards & voided tickets in dark mode */
 html.dark .bg-red-50,
 html.dark .bg-red-50\/70,
-html.dark .bg-red-50\/60 {
+html.dark .bg-red-50\/60,
+html.dark .bg-red-50\/30,
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/70,
+html.dark .bg-rose-50\/50,
+html.dark .bg-rose-50\/40 {
   background-color: rgba(127, 29, 29, 0.42) !important;
 }
-html.dark .bg-red-100 {
+html.dark .bg-red-100,
+html.dark .bg-rose-100 {
   background-color: rgba(153, 27, 27, 0.55) !important;
 }
 html.dark .border-red-200,
-html.dark .border-red-300 {
+html.dark .border-red-300,
+html.dark .border-rose-200,
+html.dark .border-rose-300 {
   border-color: rgba(248, 113, 113, 0.45) !important;
 }
 html.dark .text-red-900,
 html.dark .text-red-800,
-html.dark .text-red-700 {
+html.dark .text-red-700,
+html.dark .text-rose-950,
+html.dark .text-rose-900,
+html.dark .text-rose-800,
+html.dark .text-rose-700 {
   color: #fecaca !important;
 }
-html.dark .text-red-600 {
+html.dark .text-red-600,
+html.dark .text-rose-600 {
   color: #f87171 !important;
 }
 
-/* Sky / Cyan / Teal clinical cards & badges in dark mode */
+/* Sky / Cyan / Teal clinical cards & badges in dark mode (Mapa Podal & Factor de Riesgo) */
 html.dark .bg-sky-50,
+html.dark .bg-sky-50\/50,
 html.dark .bg-cyan-50,
-html.dark .bg-teal-50 {
+html.dark .bg-cyan-50\/50,
+html.dark .bg-teal-50,
+html.dark .bg-teal-50\/70,
+html.dark .bg-teal-50\/50 {
   background-color: rgba(12, 74, 110, 0.4) !important;
 }
 html.dark .bg-sky-100,
@@ -728,15 +784,15 @@ html.dark .text-teal-800 {
 }
 
 .animate-tab-enter {
-  animation: ctpTabEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpTabEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-accordion-open {
-  animation: ctpAccordionOpen 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpAccordionOpen 190ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-modal-pop {
-  animation: ctpModalPop 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpModalPop 190ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-section-shine {
@@ -961,11 +1017,110 @@ html.dark .animate-section-shine::after {
 }
 
 .animate-page-enter {
-  animation: ctpPageEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpPageEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-step-enter {
-  animation: ctpStepEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpStepEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Symmetrical 110ms modal exit fade (SettingsModal, QuickSearchModal, ScreenLockOverlay) */
+@keyframes ctpModalBackdropOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes ctpModalPanelOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+.modal-backdrop-exit {
+  animation: ctpModalBackdropOut 110ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
+  pointer-events: none;
+}
+
+.modal-backdrop-exit > div {
+  animation: ctpModalPanelOut 110ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
+}
+
+/* Crisp 120ms right-click context menu pop-in (Custom Hallazgos) */
+@keyframes ctpContextPop {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-context-pop {
+  transform-origin: top left;
+  animation: ctpContextPop 120ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Smooth 140ms soft fade on patient sort / filter chip changes */
+@keyframes ctpListReorder {
+  from {
+    opacity: 0.4;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-list-reorder {
+  animation: ctpListReorder 140ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Animated SVG Checkmark Draw (280ms crisp stroke-dashoffset) */
+@keyframes ctpCheckCircle {
+  from {
+    stroke-dashoffset: 64;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ctpCheckPath {
+  from {
+    stroke-dashoffset: 22;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-check-circle {
+  stroke-dasharray: 64;
+  stroke-dashoffset: 64;
+  animation: ctpCheckCircle 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-check-path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: ctpCheckPath 260ms cubic-bezier(0.16, 1, 0.3, 1) 70ms forwards;
+}
+
+/* Sliding underline bar in Night Mode stays high-contrast with active accent */
+html.dark .sliding-tab-indicator {
+  background-color: var(--acc-dark-text-mid, #34d399) !important;
 }
 
 .animate-pin-pop {
@@ -1004,7 +1159,7 @@ html.dark .animate-section-shine::after {
 }
 
 .animate-card-stagger {
-  animation: ctpCardStagger 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ctpCardStagger 230ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-shake {
@@ -1072,4 +1227,22 @@ html[data-reduced-motion='true'] *::after {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
+}
+
+/* Stress-test polish: Dark Mode + Custom Accent + Square Corners + Large Font */
+html.dark .bg-white\/95 {
+  background-color: rgba(22, 32, 51, 0.96) !important;
+}
+html.dark .border-slate-200\/90 {
+  border-color: #334155 !important;
+}
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/70 {
+  background-color: rgba(15, 23, 42, 0.85) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .bg-emerald-900 {
+  background-color: var(--acc-900) !important;
+}
+html[data-accent]:not([data-accent='emerald']) .border-emerald-900 {
+  border-color: var(--acc-900) !important;
 }

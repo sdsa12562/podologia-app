@@ -288,7 +288,9 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.5.0');
+  const [appVersion, setAppVersion] = useState<string>('1.5.1');
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
     initialTab ?? 'appearance'
   );
@@ -453,6 +455,11 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
+    setClosing(false);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
     if (initialTab) {
       setActiveSettingsTab(initialTab);
     }
@@ -1130,17 +1137,49 @@ export function SettingsModal({
     }
   }
 
+  function requestClose() {
+    if (restoring || closing) return;
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setClosing(false);
+      onClose();
+    }, 110);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !restoring && !pendingRestore) {
+        e.preventDefault();
+        requestClose();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, restoring, pendingRestore, closing]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-md"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-md ${
+        closing ? 'modal-backdrop-exit' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Configuración del sistema"
       onClick={(e) => {
         if (e.target === e.currentTarget && !restoring) {
-          onClose();
+          requestClose();
         }
       }}
     >
@@ -1160,7 +1199,7 @@ export function SettingsModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={restoring}
             aria-label="Cerrar configuración"
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"

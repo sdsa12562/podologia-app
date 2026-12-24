@@ -28,6 +28,7 @@ export function ScreenLockOverlay({
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
+  const [closing, setClosing] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -55,7 +56,10 @@ export function ScreenLockOverlay({
     try {
       await apiClient.verifyPassword(password);
       setPassword('');
-      onUnlock();
+      setClosing(true);
+      window.setTimeout(() => {
+        onUnlock();
+      }, 110);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Contraseña incorrecta. Intenta nuevamente.'
@@ -74,7 +78,9 @@ export function ScreenLockOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-slate-950/75 p-4 backdrop-blur-2xl"
+      className={`fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-slate-950/75 p-4 backdrop-blur-2xl ${
+        closing ? 'modal-backdrop-exit' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Pantalla bloqueada"

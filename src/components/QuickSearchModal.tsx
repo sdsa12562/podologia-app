@@ -64,14 +64,48 @@ export function QuickSearchModal({
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
+
+  function requestClose(afterClose?: () => void) {
+    if (closing) return;
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setClosing(false);
+      afterClose?.();
+      onClose();
+    }, 110);
+  }
 
   useEffect(() => {
     if (!open) return;
+    setClosing(false);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
     setQuery('');
     setSelectedIndex(0);
     window.setTimeout(() => inputRef.current?.focus(), 20);
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Smoothly keep the keyboard-highlighted item in view when navigating with ↑ / ↓
+  useEffect(() => {
+    if (!open) return;
+    const node = itemRefs.current.get(selectedIndex);
+    node?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [open, selectedIndex]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,7 +170,7 @@ export function QuickSearchModal({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        requestClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => (entries.length > 0 ? (prev + 1) % entries.length : 0));
@@ -148,17 +182,18 @@ export function QuickSearchModal({
       } else if (e.key === 'Enter' && entries[selectedIndex]) {
         e.preventDefault();
         const chosen = entries[selectedIndex];
-        if (chosen.kind === 'patient') {
-          onOpenPatient(chosen.patient.id);
-        } else {
-          onSelectNav(chosen.module.key);
-        }
-        onClose();
+        requestClose(() => {
+          if (chosen.kind === 'patient') {
+            onOpenPatient(chosen.patient.id);
+          } else {
+            onSelectNav(chosen.module.key);
+          }
+        });
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, entries, selectedIndex, onClose, onOpenPatient, onSelectNav]);
+  }, [open, entries, selectedIndex, closing, onClose, onOpenPatient, onSelectNav]);
 
   if (!open) return null;
 
@@ -166,12 +201,14 @@ export function QuickSearchModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 px-4 pt-[10vh] backdrop-blur-sm"
+      className={`fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 px-4 pt-[10vh] backdrop-blur-sm ${
+        closing ? 'modal-backdrop-exit' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Búsqueda rápida de pacientes y módulos"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div className="flex max-h-[74vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
@@ -197,7 +234,7 @@ export function QuickSearchModal({
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => requestClose()}
             aria-label="Cerrar búsqueda rápida"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
           >
@@ -228,15 +265,15 @@ export function QuickSearchModal({
                   return (
                     <button
                       key={p.id}
+                      ref={(el) => {
+                        itemRefs.current.set(idx, el);
+                      }}
                       type="button"
                       onMouseEnter={() => setSelectedIndex(idx)}
-                      onClick={() => {
-                        onOpenPatient(p.id);
-                        onClose();
-                      }}
-                      className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition ${
+                      onClick={() => requestClose(() => onOpenPatient(p.id))}
+                      className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                         isSelected
-                          ? 'bg-emerald-50 text-emerald-950 ring-1 ring-emerald-300'
+                          ? 'translate-x-[2px] bg-emerald-50 text-emerald-950 shadow-sm ring-1 ring-emerald-300'
                           : 'text-slate-800 hover:bg-slate-50'
                       }`}
                     >
@@ -298,15 +335,15 @@ export function QuickSearchModal({
                   return (
                     <button
                       key={mod.key}
+                      ref={(el) => {
+                        itemRefs.current.set(globalIdx, el);
+                      }}
                       type="button"
                       onMouseEnter={() => setSelectedIndex(globalIdx)}
-                      onClick={() => {
-                        onSelectNav(mod.key);
-                        onClose();
-                      }}
-                      className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-left transition ${
+                      onClick={() => requestClose(() => onSelectNav(mod.key))}
+                      className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-left transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                         isSelected
-                          ? 'bg-emerald-50 text-emerald-950 ring-1 ring-emerald-300'
+                          ? 'translate-x-[2px] bg-emerald-50 text-emerald-950 shadow-sm ring-1 ring-emerald-300'
                           : 'text-slate-700 hover:bg-slate-50'
                       }`}
                     >

@@ -557,7 +557,10 @@ export function PatientsPage({
           </div>
         </div>
       ) : (
-        <div className={`animate-tab-enter ${density === 'compact' ? 'space-y-1.5' : 'space-y-3'}`}>
+        <div
+          key={`${sortBy}-${activeFilter}-${activeLetter}`}
+          className={`animate-list-reorder ${density === 'compact' ? 'space-y-1.5' : 'space-y-3'}`}
+        >
           {patients.map((patient) => {
             const hasDiabetes = patient.tiene_diabetes === 1;
             const hasAnticoag = patient.toma_anticoagulantes === 1;

@@ -30,7 +30,9 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
+import { AnimatedCheckmark } from './AnimatedCheckmark';
 import type {
   DiabeticFootAssessment,
   FactorDeRiesgoData,
@@ -1425,7 +1427,7 @@ export function VisitFormModal({
 
   const selectedSuppliesCount = Object.values(usedSupplies).reduce((a, b) => a + b, 0);
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
@@ -1667,7 +1669,7 @@ export function VisitFormModal({
               {signedConsentDoc && !showNewConsentForm ? (
                 <div className="space-y-4 rounded-3xl border-2 border-emerald-300 bg-emerald-50/70 p-6">
                   <div className="flex items-start gap-3">
-                    <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
+                    <AnimatedCheckmark size={26} className="mt-0.5" />
                     <div>
                       <h3 className="text-base font-extrabold text-slate-900">
                         Carta de consentimiento firmada registrada
@@ -3611,13 +3613,14 @@ export function VisitFormModal({
                   )}
 
                   {isLoyaltyEligible && (
-                    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-2.5">
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50 p-2.5">
                       <input
                         type="checkbox"
                         checked={useLoyaltyReward}
                         onChange={(e) => setUseLoyaltyReward(e.target.checked)}
                         className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
                       />
+                      <AnimatedCheckmark size={18} />
                       <span className="text-[11px] font-bold text-emerald-900">
                         Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00
                         (productos se cobran normal)
@@ -3798,8 +3801,8 @@ export function VisitFormModal({
               )}
 
               <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50 p-5">
-                <div className="flex items-start gap-3">
-                  <CheckCircle2 className="mt-0.5 h-7 w-7 shrink-0 text-emerald-700" />
+                <div className="flex items-start gap-3.5">
+                  <AnimatedCheckmark size={30} className="mt-0.5" />
                   <div>
                     <h3 className="text-lg font-extrabold text-slate-900">
                       ¡Consulta registrada correctamente!
@@ -4143,6 +4146,7 @@ export function VisitFormModal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

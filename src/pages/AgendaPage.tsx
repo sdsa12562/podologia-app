@@ -32,6 +32,7 @@ import { apiClient } from '../api/client';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { SetupGuidesModal } from '../components/SetupGuidesModal';
 import { SkeletonCardList } from '../components/Skeletons';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   AbsencesReportResponse,
@@ -217,6 +218,7 @@ export function AgendaPage({
   onStartVisitForAppointment,
 }: AgendaPageProps) {
   const [activeTab, setActiveTab] = useState<AgendaTab>('schedule');
+  const { listRef: agendaTabsRef, indicator: agendaTabBar } = useSlidingTabIndicator(activeTab);
   const [rangeMode, setRangeMode] = useState<RangeMode>('day');
   const [selectedDate, setSelectedDate] = useState<string>(getLocalTodayIso());
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'all'>('all');
@@ -584,21 +586,22 @@ export function AgendaPage({
         </div>
       </header>
 
-      {/* Sleek Underline Module Tabs */}
+      {/* Sleek Underline Module Tabs with smooth sliding active indicator */}
       <div
+        ref={agendaTabsRef}
         role="tablist"
         aria-label="Secciones de agenda"
-        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+        className="relative flex items-center gap-1 overflow-x-auto border-b border-slate-200"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'schedule'}
           onClick={() => setActiveTab('schedule')}
-          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-2.5 text-sm transition-colors duration-150 ${
             activeTab === 'schedule'
-              ? 'border-emerald-700 font-extrabold text-emerald-800'
-              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+              ? 'font-extrabold text-emerald-800'
+              : 'font-semibold text-slate-500 hover:text-slate-800'
           }`}
         >
           <Calendar className={`h-4 w-4 ${activeTab === 'schedule' ? 'text-emerald-700' : 'text-slate-400'}`} />
@@ -619,10 +622,10 @@ export function AgendaPage({
           role="tab"
           aria-selected={activeTab === 'absences'}
           onClick={() => setActiveTab('absences')}
-          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-2.5 text-sm transition-colors duration-150 ${
             activeTab === 'absences'
-              ? 'border-emerald-700 font-extrabold text-emerald-800'
-              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+              ? 'font-extrabold text-emerald-800'
+              : 'font-semibold text-slate-500 hover:text-slate-800'
           }`}
         >
           <UserX className={`h-4 w-4 ${activeTab === 'absences' ? 'text-emerald-700' : 'text-slate-400'}`} />
@@ -634,10 +637,10 @@ export function AgendaPage({
           role="tab"
           aria-selected={activeTab === 'recurrent'}
           onClick={() => setActiveTab('recurrent')}
-          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+          className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-2.5 text-sm transition-colors duration-150 ${
             activeTab === 'recurrent'
-              ? 'border-emerald-700 font-extrabold text-emerald-800'
-              : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+              ? 'font-extrabold text-emerald-800'
+              : 'font-semibold text-slate-500 hover:text-slate-800'
           }`}
         >
           <RefreshCw className={`h-4 w-4 ${activeTab === 'recurrent' ? 'text-emerald-700' : 'text-slate-400'}`} />
@@ -648,6 +651,16 @@ export function AgendaPage({
             </span>
           )}
         </button>
+        {agendaTabBar.ready && (
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translateX(${agendaTabBar.left}px)`,
+              width: `${agendaTabBar.width}px`,
+            }}
+            className="sliding-tab-indicator pointer-events-none absolute bottom-0 left-0 h-[2.5px] rounded-full bg-emerald-700 transition-[transform,width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          />
+        )}
       </div>
 
       {error && (

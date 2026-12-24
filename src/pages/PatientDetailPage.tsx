@@ -38,8 +38,11 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
+import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { ConsentModal, PdfViewerModal } from '../components/ConsentModal';
 import {
   CrossVisitPhotoCompareModal,
@@ -211,6 +214,7 @@ export function PatientDetailPage({
   const [error, setError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<DetailTab>('visits');
+  const { listRef: detailTabsRef, indicator: detailTabBar } = useSlidingTabIndicator(activeTab);
   const [expandedVisitIds, setExpandedVisitIds] = useState<Set<number>>(new Set());
 
   const [editSection, setEditSection] = useState<'personal' | 'alerts' | 'family' | 'tracking' | null>(
@@ -1102,8 +1106,9 @@ export function PatientDetailPage({
               {patient.contador_lealtad} / {loyaltyThreshold}
             </p>
             {patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold ? (
-              <p className="mt-0.5 text-xs font-bold text-emerald-700">
-                ¡{loyaltyThreshold + 1}° servicio gratis listo!
+              <p className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                <AnimatedCheckmark size={16} />
+                <span>¡{loyaltyThreshold + 1}° servicio gratis listo!</span>
               </p>
             ) : (
               <p className="mt-0.5 text-xs font-medium text-slate-500">
@@ -1168,11 +1173,12 @@ export function PatientDetailPage({
         </div>
       </header>
 
-      {/* Sleek Underline Tabs — clear 3-tier hierarchy (Sidebar → Primary CTA → Underline View Switch) */}
+      {/* Sleek Underline Tabs with smooth sliding horizontal active indicator */}
       <div
+        ref={detailTabsRef}
         role="tablist"
         aria-label="Secciones del expediente"
-        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+        className="relative flex items-center gap-1 overflow-x-auto border-b border-slate-200"
       >
         {(
           [
@@ -1204,10 +1210,10 @@ export function PatientDetailPage({
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-2.5 text-sm transition-colors duration-150 ${
                 active
-                  ? 'border-emerald-700 font-extrabold text-emerald-800'
-                  : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+                  ? 'font-extrabold text-emerald-800'
+                  : 'font-semibold text-slate-500 hover:text-slate-800'
               }`}
             >
               <Icon className={`h-4 w-4 ${active ? 'text-emerald-700' : 'text-slate-400'}`} />
@@ -1224,6 +1230,16 @@ export function PatientDetailPage({
             </button>
           );
         })}
+        {detailTabBar.ready && (
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translateX(${detailTabBar.left}px)`,
+              width: `${detailTabBar.width}px`,
+            }}
+            className="sliding-tab-indicator pointer-events-none absolute bottom-0 left-0 h-[2.5px] rounded-full bg-emerald-700 transition-[transform,width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          />
+        )}
       </div>
 
       {/* TAB 1: Clinical Visits Vertical Medical Timeline */}
@@ -2656,93 +2672,105 @@ export function PatientDetailPage({
         />
       )}
 
-      {/* Delete Patient Confirmation Modal */}
-      {confirmDelete && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este expediente?</h3>
-            <p className="mt-2 text-sm text-slate-600">
-              Se eliminará permanentemente el expediente de{' '}
-              <span className="font-bold text-slate-900">
-                {patient.apellidos}, {patient.nombres}
-              </span>
-              . Esta acción no se puede deshacer.
-            </p>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setConfirmDelete(false)}
-                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => void handleDeletePatient()}
-                className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
-              >
-                {deleting ? 'Eliminando...' : 'Sí, eliminar expediente'}
-              </button>
+      {/* Delete Patient Confirmation Modal (portaled to document.body so it always centers in viewport) */}
+      {confirmDelete &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deleting) setConfirmDelete(false);
+            }}
+          >
+            <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este expediente?</h3>
+              <p className="mt-2 text-sm text-slate-600">
+                Se eliminará permanentemente el expediente de{' '}
+                <span className="font-bold text-slate-900">
+                  {patient.apellidos}, {patient.nombres}
+                </span>
+                . Esta acción no se puede deshacer.
+              </p>
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleDeletePatient()}
+                  className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+                >
+                  {deleting ? 'Eliminando...' : 'Sí, eliminar expediente'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Delete Visit Confirmation Modal */}
-      {confirmDeleteVisit && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar esta consulta?</h3>
-            <p className="mt-2 text-sm text-slate-600">
-              Se eliminará la consulta del{' '}
-              <span className="font-bold text-slate-900">
-                {formatDateEs(confirmDeleteVisit.fecha)}
-              </span>{' '}
-              junto con su podograma y fotografías asociadas.
-            </p>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                disabled={deletingVisit}
-                onClick={() => setConfirmDeleteVisit(null)}
-                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={deletingVisit}
-                onClick={() => void handleConfirmDeleteVisit()}
-                className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
-              >
-                {deletingVisit ? 'Eliminando...' : 'Sí, eliminar consulta'}
-              </button>
+      {confirmDeleteVisit &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingVisit) setConfirmDeleteVisit(null);
+            }}
+          >
+            <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar esta consulta?</h3>
+              <p className="mt-2 text-sm text-slate-600">
+                Se eliminará la consulta del{' '}
+                <span className="font-bold text-slate-900">
+                  {formatDateEs(confirmDeleteVisit.fecha)}
+                </span>{' '}
+                junto con su podograma y fotografías asociadas.
+              </p>
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={deletingVisit}
+                  onClick={() => setConfirmDeleteVisit(null)}
+                  className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingVisit}
+                  onClick={() => void handleConfirmDeleteVisit()}
+                  className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+                >
+                  {deletingVisit ? 'Eliminando...' : 'Sí, eliminar consulta'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Direct Abono / Balance Payment Modal */}
-      {abonoModalOpen && patient && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Registrar abono a saldo pendiente"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !savingAbono) setAbonoModalOpen(false);
-          }}
-        >
+      {abonoModalOpen &&
+        patient &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Registrar abono a saldo pendiente"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !savingAbono) setAbonoModalOpen(false);
+            }}
+          >
           <form
             onSubmit={(e) => void handleSubmitAbono(e)}
             className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
@@ -2875,44 +2903,50 @@ export function PatientDetailPage({
               </button>
             </div>
           </form>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* Delete Document Confirmation Modal */}
-      {confirmDeleteDoc && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este documento?</h3>
-            <p className="mt-2 text-sm text-slate-600">
-              Se eliminará permanentemente{' '}
-              <span className="font-bold text-slate-900">{confirmDeleteDoc.titulo}</span> del
-              expediente.
-            </p>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                disabled={deletingDoc}
-                onClick={() => setConfirmDeleteDoc(null)}
-                className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={deletingDoc}
-                onClick={() => void handleConfirmDeleteDoc()}
-                className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
-              >
-                {deletingDoc ? 'Eliminando...' : 'Sí, eliminar documento'}
-              </button>
+      {confirmDeleteDoc &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingDoc) setConfirmDeleteDoc(null);
+            }}
+          >
+            <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <h3 className="text-lg font-extrabold text-slate-900">¿Eliminar este documento?</h3>
+              <p className="mt-2 text-sm text-slate-600">
+                Se eliminará permanentemente{' '}
+                <span className="font-bold text-slate-900">{confirmDeleteDoc.titulo}</span> del
+                expediente.
+              </p>
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={deletingDoc}
+                  onClick={() => setConfirmDeleteDoc(null)}
+                  className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingDoc}
+                  onClick={() => void handleConfirmDeleteDoc()}
+                  className="min-h-[48px] rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
+                >
+                  {deletingDoc ? 'Eliminando...' : 'Sí, eliminar documento'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

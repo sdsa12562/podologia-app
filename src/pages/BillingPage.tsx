@@ -28,8 +28,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { SkeletonKpiGrid, SkeletonTableRows } from '../components/Skeletons';
 import { toast } from '../components/ToastProvider';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
@@ -182,13 +184,16 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
     >
       <div className="flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
-          <div>
-            <h3 className="text-base font-extrabold text-slate-900">
-              Comprobante {ticket.folio}
-            </h3>
-            <p className="text-xs text-slate-500">
-              {ticket.patient_apellidos}, {ticket.patient_nombres} • Total: {formatMxn(ticket.total)}
-            </p>
+          <div className="flex items-center gap-2.5">
+            <AnimatedCheckmark size={26} />
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                Comprobante {ticket.folio}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {ticket.patient_apellidos}, {ticket.patient_nombres} • Total: {formatMxn(ticket.total)}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             {pdfUrl && (
@@ -273,6 +278,7 @@ export function BillingPage({
 }: BillingPageProps) {
   const isAdmin = currentUser.role === 'podologa';
   const [activeTab, setActiveTab] = useState<BillingTab>('pos');
+  const { listRef: billingTabsRef, indicator: billingTabBar } = useSlidingTabIndicator(activeTab);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -946,11 +952,12 @@ export function BillingPage({
         </p>
       </header>
 
-      {/* Sleek Underline Tabs */}
+      {/* Sleek Underline Tabs with smooth sliding active indicator */}
       <div
+        ref={billingTabsRef}
         role="tablist"
         aria-label="Secciones de cobros"
-        className="flex items-center gap-1 overflow-x-auto border-b border-slate-200"
+        className="relative flex items-center gap-1 overflow-x-auto border-b border-slate-200"
       >
         {(
           [
@@ -969,10 +976,10 @@ export function BillingPage({
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm transition ${
+              className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-2.5 text-sm transition-colors duration-150 ${
                 active
-                  ? 'border-emerald-700 font-extrabold text-emerald-800'
-                  : 'border-transparent font-semibold text-slate-500 hover:border-slate-300 hover:text-slate-800'
+                  ? 'font-extrabold text-emerald-800'
+                  : 'font-semibold text-slate-500 hover:text-slate-800'
               }`}
             >
               <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-emerald-700' : 'text-slate-400'}`} />
@@ -980,6 +987,16 @@ export function BillingPage({
             </button>
           );
         })}
+        {billingTabBar.ready && (
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translateX(${billingTabBar.left}px)`,
+              width: `${billingTabBar.width}px`,
+            }}
+            className="sliding-tab-indicator pointer-events-none absolute bottom-0 left-0 h-[2.5px] rounded-full bg-emerald-700 transition-[transform,width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          />
+        )}
       </div>
 
       {error && (
@@ -1436,6 +1453,7 @@ export function BillingPage({
                     onChange={(e) => handleToggleLoyalty(e.target.checked)}
                     className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
                   />
+                  <AnimatedCheckmark size={20} />
                   <span className="text-xs font-bold text-emerald-900">
                     Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00 (productos
                     de inventario se cobran normal)

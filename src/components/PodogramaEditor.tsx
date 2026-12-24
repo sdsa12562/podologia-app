@@ -656,7 +656,7 @@ export function PodogramaEditor({
             top: Math.min(contextMenu.y, window.innerHeight - 90),
           }}
           onClick={(e) => e.stopPropagation()}
-          className="animate-modal-pop fixed z-[90] min-w-[200px] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+          className="animate-context-pop fixed z-[90] min-w-[205px] rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-2xl backdrop-blur-md"
         >
           <div className="flex items-center gap-2 border-b border-slate-100 px-2.5 py-1.5 text-[11px] font-bold text-slate-500">
             <span

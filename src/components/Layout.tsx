@@ -329,6 +329,12 @@ export function Layout({
                               : 'text-slate-600 hover:scale-105 hover:bg-slate-100 hover:text-slate-900'
                           }`}
                         >
+                          {active && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -left-2 top-2 bottom-2 w-1 rounded-r-full bg-emerald-700 transition-all duration-200"
+                            />
+                          )}
                           <Icon className="h-5 w-5" />
                           {dotCount > 0 && (
                             <span
@@ -346,12 +352,18 @@ export function Layout({
                         key={item.key}
                         type="button"
                         onClick={() => onSelectNav(item.key)}
-                        className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-sm font-semibold transition-all duration-150 active:scale-[0.98] ${
+                        className={`relative flex min-h-[46px] w-full items-center justify-between gap-2 overflow-hidden rounded-xl px-3.5 py-2 text-left text-sm font-semibold transition-all duration-150 active:scale-[0.98] ${
                           active
                             ? 'bg-emerald-700 text-white shadow-sm'
                             : 'text-slate-700 hover:translate-x-[2px] hover:bg-slate-100'
                         }`}
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-0 top-2 bottom-2 w-[3.5px] rounded-r-full transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                            active ? 'scale-y-100 bg-white/90 opacity-100' : 'scale-y-0 bg-emerald-600 opacity-0'
+                          }`}
+                        />
                         <span className="flex min-w-0 items-center gap-3">
                           <Icon className="h-[18px] w-[18px] shrink-0" />
                           <span className="truncate">{item.label}</span>

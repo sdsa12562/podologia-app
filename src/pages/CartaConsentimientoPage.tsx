@@ -1,6 +1,5 @@
 import {
   Check,
-  CheckCircle2,
   Download,
   Eye,
   FileCheck2,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
+import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { PdfViewerModal } from '../components/ConsentModal';
 import { SignaturePad } from '../components/SignaturePad';
 import { toast } from '../components/ToastProvider';
@@ -368,9 +368,12 @@ export function CartaConsentimientoPage({
       )}
 
       {lastSavedDoc && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+        <div
+          key={lastSavedDoc.id}
+          className="animate-tab-enter flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900"
+        >
+          <div className="flex items-center gap-2.5">
+            <AnimatedCheckmark size={24} />
             <span>{notice || 'Carta de consentimiento guardada en el expediente.'}</span>
           </div>
           <button

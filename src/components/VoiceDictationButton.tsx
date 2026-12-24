@@ -1,5 +1,5 @@
 import { Mic, MicOff } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { getDictationEnabled, subscribeDictationEnabled } from '../utils/appPrefs';
 
 interface SpeechRecognitionEventLike {
@@ -57,6 +57,25 @@ function syncFieldValueToReact(field: HTMLInputElement | HTMLTextAreaElement, va
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+// Single-active-mic coordinator: ensures starting dictation on another field never leaves
+// a previous optional/primary mic button stuck in the red listening state.
+let currentActiveMicId: string | null = null;
+const micResetHandlers = new Map<string, () => void>();
+
+function claimActiveMic(id: string) {
+  if (currentActiveMicId && currentActiveMicId !== id) {
+    const prevReset = micResetHandlers.get(currentActiveMicId);
+    prevReset?.();
+  }
+  currentActiveMicId = id;
+}
+
+function releaseActiveMic(id: string) {
+  if (currentActiveMicId === id) {
+    currentActiveMicId = null;
+  }
+}
+
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
   /** 'md' for primary clinical notes; 'sm' for compact non-intrusive optional fields */
@@ -68,9 +87,11 @@ interface VoiceDictationButtonProps {
  * - Respects the global Settings toggle to disable/hide dictation completely.
  * - Uses onMouseDown preventDefault so clicking Start/Stop NEVER steals focus from the
  *   active input/textarea (which would otherwise cancel Windows Voice Typing's utterance).
- * - Syncs the final DOM value back into React state on stop so dictated text is always saved.
+ * - Automatically resets the red active indicator when focus leaves the field, Escape is pressed,
+ *   another mic is started, or the form submits — never staying stuck red.
  */
 export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictationButtonProps) {
+  const instanceId = useId();
   const [dictationAllowed, setDictationAllowed] = useState<boolean>(() => getDictationEnabled());
   const [listening, setListening] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -83,8 +104,24 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
 
+  // Register reset callback so another mic button can cleanly deactivate this one
   useEffect(() => {
+    micResetHandlers.set(instanceId, () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      latestDictatedValueRef.current = null;
+      setStopping(false);
+      setListening(false);
+    });
     return () => {
+      micResetHandlers.delete(instanceId);
+      releaseActiveMic(instanceId);
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -94,24 +131,78 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
         recognitionRef.current = null;
       }
     };
-  }, []);
+  }, [instanceId]);
 
-  // Track real-time DOM updates while native dictation is active so we never lose spoken text
+  // Track real-time DOM updates & auto-clear red state when focus leaves the field or Esc is pressed
   useEffect(() => {
-    if (!listening || !activeFieldRef.current) return;
+    if (!listening) return;
     const field = activeFieldRef.current;
 
     const handleDomUpdate = () => {
-      latestDictatedValueRef.current = field.value;
+      if (field) {
+        latestDictatedValueRef.current = field.value;
+      }
     };
 
-    field.addEventListener('input', handleDomUpdate);
-    field.addEventListener('compositionend', handleDomUpdate);
-    return () => {
-      field.removeEventListener('input', handleDomUpdate);
-      field.removeEventListener('compositionend', handleDomUpdate);
+    const handleFinishQuietly = () => {
+      if (field) {
+        const domNow = field.value;
+        const preserved =
+          domNow.trim().length > 0
+            ? domNow
+            : latestDictatedValueRef.current && latestDictatedValueRef.current.trim().length > 0
+              ? latestDictatedValueRef.current
+              : domNow;
+        if (preserved !== domNow) {
+          syncFieldValueToReact(field, preserved);
+        }
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      latestDictatedValueRef.current = null;
+      releaseActiveMic(instanceId);
+      setStopping(false);
+      setListening(false);
     };
-  }, [listening]);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleFinishQuietly();
+      }
+    };
+
+    const form = field?.closest('form') ?? null;
+
+    if (field) {
+      field.addEventListener('input', handleDomUpdate);
+      field.addEventListener('compositionend', handleDomUpdate);
+      // Because the mic button uses onMouseDown preventDefault, clicking the mic button itself
+      // does NOT blur the field; blurring means the user moved on to another field/action!
+      field.addEventListener('blur', handleFinishQuietly);
+    }
+    if (form) {
+      form.addEventListener('submit', handleFinishQuietly);
+    }
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      if (field) {
+        field.removeEventListener('input', handleDomUpdate);
+        field.removeEventListener('compositionend', handleDomUpdate);
+        field.removeEventListener('blur', handleFinishQuietly);
+      }
+      if (form) {
+        form.removeEventListener('submit', handleFinishQuietly);
+      }
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [listening, instanceId]);
 
   function findAssociatedField(): HTMLInputElement | HTMLTextAreaElement | null {
     const btn = btnRef.current;
@@ -137,6 +228,7 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
     if (stopping) return;
 
     if (listening) {
+      releaseActiveMic(instanceId);
       // Web Speech API fallback stop
       if (recognitionRef.current) {
         try {
@@ -186,6 +278,7 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
     }
 
     // Start dictation
+    claimActiveMic(instanceId);
     const field = findAssociatedField();
     activeFieldRef.current = field;
     latestDictatedValueRef.current = field ? field.value : null;
@@ -196,16 +289,24 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
         focusFieldAtEnd(field);
       }
       setListening(true);
-      const res = await window.podologiaAPI.triggerNativeDictation();
-      if (res?.ok) {
-        return;
+      try {
+        const res = await window.podologiaAPI.triggerNativeDictation();
+        if (res?.ok) {
+          return;
+        }
+      } catch {
+        // fall through to Web Speech API fallback
       }
+      releaseActiveMic(instanceId);
       setListening(false);
     }
 
     // 2. Fallback: browser Web Speech API
     const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) return;
+    if (!Ctor) {
+      releaseActiveMic(instanceId);
+      return;
+    }
     try {
       const recognition = new Ctor();
       recognition.lang = 'es-MX';
@@ -226,9 +327,11 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
       };
 
       recognition.onerror = () => {
+        releaseActiveMic(instanceId);
         setListening(false);
       };
       recognition.onend = () => {
+        releaseActiveMic(instanceId);
         setListening(false);
         recognitionRef.current = null;
       };
@@ -237,6 +340,7 @@ export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictati
       recognition.start();
       setListening(true);
     } catch {
+      releaseActiveMic(instanceId);
       setListening(false);
     }
   }
