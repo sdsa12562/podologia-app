@@ -695,7 +695,7 @@ export function CartaConsentimientoPage({
                   type="text"
                   value={enfermedad}
                   onChange={(e) => setEnfermedad(e.target.value)}
-                  placeholder="Ej. Onicocriptosis, hiperqueratosis plantar, heloma, onicomicosis..."
+                  placeholder="Ej. Onicocriptosis, hiperkeratosis plantar, heloma, onicomicosis..."
                   className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm"
                 />
               </div>

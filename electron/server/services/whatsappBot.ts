@@ -338,30 +338,67 @@ export function computeWhatsAppQueue(now = new Date()): {
     scheduleNote = 'Horario nocturno (no se envían mensajes después de las 21:00 h).';
   }
 
-  // Load all existing sent/skipped log records for fast in-memory duplicate lock checking
+  // Load all existing sent/skipped/error log records for fast in-memory duplicate lock & 24h error cooldown
   const historyRows = db
     .prepare(
-      `SELECT patient_id, rule_type, cycle_key, status, substr(sent_at, 1, 10) AS sent_date
+      `SELECT patient_id, rule_type, cycle_key, status, sent_at, substr(sent_at, 1, 10) AS sent_date
        FROM whatsapp_logs
-       WHERE status IN ('sent', 'skipped') AND patient_id IS NOT NULL`
+       WHERE status IN ('sent', 'skipped', 'error') AND patient_id IS NOT NULL`
     )
     .all() as {
     patient_id: number;
     rule_type: string;
     cycle_key: string;
     status: string;
+    sent_at: string;
     sent_date: string;
   }[];
 
   const cycleLockSet = new Set<string>();
   const historyByPatientRule = new Map<string, { cycle_key: string; sent_date: string }[]>();
+  const errorStatsByCycle = new Map<string, { count: number; lastTsMs: number }>();
+
+  const parseSqliteLocalTs = (raw: string): number => {
+    const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
   for (const h of historyRows) {
-    cycleLockSet.add(`${h.patient_id}|${h.rule_type}|${h.cycle_key}`);
+    const cycleComposite = `${h.patient_id}|${h.rule_type}|${h.cycle_key}`;
+    if (h.status === 'error') {
+      const ts = parseSqliteLocalTs(h.sent_at);
+      const prev = errorStatsByCycle.get(cycleComposite);
+      errorStatsByCycle.set(cycleComposite, {
+        count: (prev?.count ?? 0) + 1,
+        lastTsMs: Math.max(prev?.lastTsMs ?? 0, ts),
+      });
+      continue;
+    }
+    cycleLockSet.add(cycleComposite);
     const key = `${h.patient_id}|${h.rule_type}`;
     const arr = historyByPatientRule.get(key) ?? [];
     arr.push({ cycle_key: h.cycle_key, sent_date: h.sent_date });
     historyByPatientRule.set(key, arr);
   }
+
+  // Prevents infinite 15-minute error retry storms: max 2 error attempts per cycle & 24h cooldown after any error
+  const isCycleBlocked = (patientId: number, ruleType: string, cycleKey: string): boolean => {
+    const composite = `${patientId}|${ruleType}|${cycleKey}`;
+    if (cycleLockSet.has(composite)) return true;
+    const errStat = errorStatsByCycle.get(composite);
+    if (!errStat) return false;
+    if (errStat.count >= 2) return true;
+    if (errStat.lastTsMs > 0 && now.getTime() - errStat.lastTsMs < 24 * 60 * 60 * 1000) {
+      return true;
+    }
+    return false;
+  };
+
+  const loyaltyThreshold = Math.max(
+    2,
+    Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+  );
 
   const candidates: WhatsAppQueueCandidate[] = [];
   const chosenPatientIds = new Set<number>(); // Never queue >1 automated reminder to the same patient on the same day
@@ -405,7 +442,7 @@ export function computeWhatsAppQueue(now = new Date()): {
       const phoneE164 = normalizeWhatsAppPhone(appt.telefono);
       if (!phoneE164) continue;
       const cycleKey = `appt:${appt.appt_id}`;
-      if (cycleLockSet.has(`${appt.patient_id}|appointment_24h|${cycleKey}`)) continue;
+      if (isCycleBlocked(appt.patient_id, 'appointment_24h', cycleKey)) continue;
 
       const { dateText, timeText } = formatDateFriendlyEs(appt.fecha_hora);
       chosenPatientIds.add(appt.patient_id);
@@ -491,7 +528,7 @@ export function computeWhatsAppQueue(now = new Date()): {
         if (daysSince > 540) continue;
 
         const cycleKey = `diab:${refDate}:${Math.floor(daysSince / config.diabetes_days)}`;
-        if (cycleLockSet.has(`${p.id}|diabetes|${cycleKey}`)) continue;
+        if (isCycleBlocked(p.id, 'diabetes', cycleKey)) continue;
         if (hasRecentRuleLog(p.id, 'diabetes', config.diabetes_days)) continue;
 
         const isVip = p.es_vip === 1 || p.visits_current_year >= 3;
@@ -518,18 +555,22 @@ export function computeWhatsAppQueue(now = new Date()): {
       }
     }
 
-    // Pass B: Loyalty 6+1 Reward Ready (7th visit free)
+    // Pass B: Dynamic Loyalty X+1 Reward Ready (supports lowered threshold & recompensa_disponible)
     if (config.rule_loyalty) {
       for (const p of patientRows) {
         if (chosenPatientIds.has(p.id)) continue;
-        if ((p.recompensa_disponible ?? 0) < 1) continue;
+        const rewardCount = Math.max(
+          p.recompensa_disponible ?? 0,
+          (p.contador_lealtad ?? 0) >= loyaltyThreshold ? 1 : 0
+        );
+        if (rewardCount < 1) continue;
         if (p.upcoming_appts > 0) continue;
         if (config.require_visit && p.visits_count < 1) continue;
         const phoneE164 = normalizeWhatsAppPhone(p.telefono);
         if (!phoneE164) continue;
 
-        const cycleKey = `loyalty:${p.last_visit_date || p.fecha_registro}:r${p.recompensa_disponible}`;
-        if (cycleLockSet.has(`${p.id}|loyalty|${cycleKey}`)) continue;
+        const cycleKey = `loyalty:${p.last_visit_date || p.fecha_registro}:r${rewardCount}`;
+        if (isCycleBlocked(p.id, 'loyalty', cycleKey)) continue;
         if (hasRecentRuleLog(p.id, 'loyalty', 60)) continue;
 
         const isVip = p.es_vip === 1 || p.visits_current_year >= 3;
@@ -542,8 +583,8 @@ export function computeWhatsAppQueue(now = new Date()): {
           phone_raw: p.telefono || '',
           phone_e164: phoneE164,
           rule_type: 'loyalty',
-          rule_label: 'Recompensa Lealtad 6+1 lista',
-          reason: `Tiene ${p.recompensa_disponible} consulta(s) de cortesía lista(s) para canjear`,
+          rule_label: `Recompensa Lealtad ${loyaltyThreshold}+1 lista`,
+          reason: `Tiene ${rewardCount} consulta(s) de cortesía (${loyaltyThreshold + 1}ª gratis) lista(s) para canjear`,
           cycle_key: cycleKey,
           template_name: config.tpl_loyalty,
           body_params: [firstName],
@@ -589,7 +630,7 @@ export function computeWhatsAppQueue(now = new Date()): {
         if (attemptNum === 2 && daysSince < 180) continue;
 
         const cycleKey = `inactive:${refDate}:a${attemptNum}`;
-        if (cycleLockSet.has(`${p.id}|inactive|${cycleKey}`)) continue;
+        if (isCycleBlocked(p.id, 'inactive', cycleKey)) continue;
 
         const firstName = p.nombres.split(/\s+/)[0] || p.nombres;
         chosenPatientIds.add(p.id);
@@ -757,6 +798,10 @@ export async function sendMetaTemplateMessage(
   };
 
   try {
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(15000)
+        : undefined;
     const response = await fetchImpl(url, {
       method: 'POST',
       headers: {
@@ -764,6 +809,7 @@ export async function sendMetaTemplateMessage(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     });
 
     const data = (await response.json().catch(() => ({}))) as {

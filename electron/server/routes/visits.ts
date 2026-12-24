@@ -656,6 +656,9 @@ router.delete('/visits/:visitId', (req, res) => {
 
   try {
     const deleteTx = db.transaction(() => {
+      db.prepare('UPDATE tickets SET visit_id = NULL WHERE visit_id = ?').run(visitId);
+      db.prepare('UPDATE risk_assessments SET visit_id = NULL WHERE visit_id = ?').run(visitId);
+      db.prepare('UPDATE orthotic_orders SET visit_id = NULL WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM photo_comparisons WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visit_photos WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visits WHERE id = ?').run(visitId);

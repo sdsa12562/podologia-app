@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import { SetupGuidesModal } from './SetupGuidesModal';
 import { toast } from './ToastProvider';
+import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 
 interface WhatsAppBotPanelProps {
   onEnabledChange?: (enabled: boolean) => void;
@@ -57,6 +58,10 @@ function formatLogDate(iso: string): string {
 
 export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
   const [data, setData] = useState<WhatsAppBotStatusResponse | null>(null);
+  const [loyaltyThreshold, setLoyaltyThresholdState] = useState<number>(() =>
+    getLoyaltyThreshold()
+  );
+  useEffect(() => subscribeLoyaltyThreshold(setLoyaltyThresholdState), []);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -510,7 +515,7 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                Plantilla · Recompensa Lealtad 6+1
+                Plantilla · Recompensa Lealtad {loyaltyThreshold}+1
               </label>
               <input
                 type="text"
@@ -765,11 +770,12 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
               />
               <div>
                 <span className="text-xs font-extrabold text-slate-900">
-                  Recompensa Lealtad 6+1 lista (7ma consulta gratis)
+                  Recompensa Lealtad {loyaltyThreshold}+1 lista ({loyaltyThreshold + 1}ª consulta
+                  gratis)
                 </span>
                 <p className="text-[11px] text-slate-500">
-                  Avisa automáticamente cuando un paciente completa 6 consultas y tiene su cortesía
-                  disponible.
+                  Avisa automáticamente cuando un paciente completa {loyaltyThreshold} consultas y
+                  tiene su cortesía disponible.
                 </p>
               </div>
             </label>

@@ -469,13 +469,14 @@ export function BillingPage({
         selectedPatient.contador_lealtad >= loyaltyThreshold)
   );
 
-  // Auto-enable Loyalty 6+1 reward whenever an eligible (6/6) patient is selected
+  // Auto-enable Loyalty reward for Admin whenever an eligible patient is selected
   useEffect(() => {
-    setUseLoyaltyReward(isSelectedPatientLoyaltyEligible);
-    if (isSelectedPatientLoyaltyEligible) {
+    const enable = isAdmin && isSelectedPatientLoyaltyEligible;
+    setUseLoyaltyReward(enable);
+    if (enable) {
       setDescuentoInput('');
     }
-  }, [selectedPatient?.id, isSelectedPatientLoyaltyEligible]);
+  }, [isAdmin, selectedPatient?.id, isSelectedPatientLoyaltyEligible]);
 
   // Cart totals (when Loyalty 6+1 is active, ALL clinical services are $0.00; inventory products keep normal price)
   const effectiveLinePrice = (line: CartLine) =>
@@ -947,8 +948,8 @@ export function BillingPage({
           Cobros
         </h2>
         <p className="mt-1 text-sm text-slate-500">
-          Cobro de consultas y productos con lealtad 6+1, tarifas VIP, pagos mixtos, abonos de
-          adeudos, gastos y corte de caja.
+          Cobro de consultas y productos con lealtad {loyaltyThreshold}+1, tarifas VIP, pagos
+          mixtos, abonos de adeudos, gastos y corte de caja.
         </p>
       </header>
 
@@ -1027,8 +1028,10 @@ export function BillingPage({
                         {selectedPatient.apellidos}, {selectedPatient.nombres}
                       </p>
                       <p className="text-xs text-slate-600">
-                        Expediente #{selectedPatient.id} • Lealtad 6+1:{' '}
-                        <strong>{selectedPatient.contador_lealtad}/6</strong>
+                        Expediente #{selectedPatient.id} • Lealtad {loyaltyThreshold}+1:{' '}
+                        <strong>
+                          {selectedPatient.contador_lealtad}/{loyaltyThreshold}
+                        </strong>
                       </p>
                     </div>
                     <button
@@ -1055,10 +1058,10 @@ export function BillingPage({
                           : ''}
                       </span>
                     )}
-                    {selectedPatient.recompensa_disponible === 1 && (
+                    {isSelectedPatientLoyaltyEligible && (
                       <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-bold text-white">
                         <Award className="h-3.5 w-3.5" />
-                        ¡7mo servicio gratis disponible!
+                        ¡{loyaltyThreshold + 1}° servicio gratis disponible!
                       </span>
                     )}
                     {selectedPatient.saldo_pendiente > 0 && (
@@ -1094,7 +1097,9 @@ export function BillingPage({
                           </span>
                           <span className="text-slate-500">
                             {p.es_vip === 1 ? 'VIP • ' : ''}
-                            {p.recompensa_disponible === 1 ? '6+1 LISTO' : `${p.contador_lealtad}/6`}
+                            {p.recompensa_disponible === 1 || p.contador_lealtad >= loyaltyThreshold
+                              ? `${loyaltyThreshold}+1 LISTO`
+                              : `${p.contador_lealtad}/${loyaltyThreshold}`}
                           </span>
                         </button>
                       ))}
@@ -1444,19 +1449,28 @@ export function BillingPage({
                 </div>
               )}
 
-              {/* Loyalty 6+1 Reward Toggle (auto-enabled when 6/6 achieved; zeros ALL clinical services, keeps inventory products) */}
+              {/* Loyalty Reward Toggle (Admin-only; zeros ALL clinical services, keeps inventory products) */}
               {isSelectedPatientLoyaltyEligible && (
-                <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-emerald-300 bg-emerald-50 p-3">
+                <label
+                  className={`flex items-center gap-2.5 rounded-2xl border p-3 ${
+                    isAdmin
+                      ? 'cursor-pointer border-emerald-300 bg-emerald-50'
+                      : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-80'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    checked={useLoyaltyReward}
+                    disabled={!isAdmin}
+                    checked={isAdmin && useLoyaltyReward}
                     onChange={(e) => handleToggleLoyalty(e.target.checked)}
-                    className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
+                    className="h-5 w-5 rounded border-emerald-400 text-emerald-700 disabled:opacity-50"
                   />
                   <AnimatedCheckmark size={20} />
                   <span className="text-xs font-bold text-emerald-900">
-                    Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00 (productos
-                    de inventario se cobran normal)
+                    Recompensa Lealtad {loyaltyThreshold}+1 disponible — Servicios en $0.00
+                    {isAdmin
+                      ? ' (productos de inventario se cobran normal)'
+                      : ' (Solo administradora puede canjear)'}
                   </span>
                 </label>
               )}

@@ -10,7 +10,7 @@ const DEFAULT_CONSENT_PROCEDURES = [
   'Tratamiento de onicocriptosis (uña encarnada / espiculotomía)',
   'Atención podológica especializada de pie diabético',
   'Tratamiento podológico de onicomicosis y fresado ungueal',
-  'Tratamiento de helomas, hiperqueratosis o verruga plantar',
+  'Tratamiento de helomas, hiperkeratosis o verruga plantar',
 ];
 
 function getLocalTodayIso(): string {

@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { getSetting } from '../db';
 import type { PatientRecord, PodogramaData, PodogramaReportRecord, VisitRecord } from '../types';
 import {
   drawUnifiedClinicHeader,
@@ -67,11 +68,24 @@ export interface FullChartRiskAssessment {
   assessment_json: string;
 }
 
+export interface FullChartOrthoticOrder {
+  id: number;
+  tipo: string;
+  talla: string | null;
+  material_notas: string | null;
+  fecha_orden: string;
+  fecha_entrega_estimada: string | null;
+  estado: string;
+  costo: number | null;
+  notas: string | null;
+}
+
 export interface FullChartPdfInput {
   patient: PatientRecord;
   visits: VisitRecord[];
   podogramaReports: PodogramaReportRecord[];
   riskAssessments?: FullChartRiskAssessment[];
+  orthoticOrders?: FullChartOrthoticOrder[];
   generatedDate: string;
   generatedBy: string;
 }
@@ -139,11 +153,15 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
       .fontSize(14)
       .text(sanitizePdfText(`${p.apellidos}, ${p.nombres}`), leftX);
 
+    const loyaltyThreshold = Math.max(
+      2,
+      Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+    );
     const statusTags = [
       p.estado_expediente === 'activo' ? 'ACTIVO' : 'INACTIVO',
       p.es_vip === 1 ? 'VIP' : null,
       `Consultas: ${p.consultas_completadas}`,
-      `Lealtad 6+1: ${p.contador_lealtad}/6`,
+      `Lealtad ${loyaltyThreshold}+1: ${p.contador_lealtad}/${loyaltyThreshold}`,
       `Saldo pendiente: $${(p.saldo_pendiente || 0).toFixed(2)} MXN`,
     ]
       .filter(Boolean)
@@ -155,12 +173,12 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
       .fillColor('#047857')
       .text(sanitizePdfText(statusTags), leftX);
 
-    // 1. Demographics
+    // 1. Demographics (now includes fecha_nacimiento alongside edad)
     drawSectionTitle('1. Datos generales y contacto');
     const demoLines = [
       `Fecha de registro: ${p.fecha_registro || '-'}   |   Telefono: ${p.telefono || 'Sin registrar'}   |   Edad: ${
         p.edad !== null ? `${p.edad} anos` : '-'
-      }   |   Sexo: ${p.sexo || '-'}`,
+      }${p.fecha_nacimiento ? ` (Nac.: ${p.fecha_nacimiento})` : ''}   |   Sexo: ${p.sexo || '-'}`,
       `Domicilio: ${p.domicilio || '-'}`,
       `Ocupacion: ${p.ocupacion || '-'}   |   Estado civil: ${p.estado_civil || '-'}   |   Calzado: ${
         p.numero_calzado || '-'
@@ -374,6 +392,44 @@ export function generateFullChartPdfBuffer(input: FullChartPdfInput): Promise<Bu
             });
         }
         doc.moveDown(0.35);
+      }
+    }
+
+    // 3B. Plantillas / Ortesis Orders
+    if (input.orthoticOrders && input.orthoticOrders.length > 0) {
+      drawSectionTitle(`Ordenes de Plantillas / Ortesis (${input.orthoticOrders.length})`);
+      const stageLabels: Record<string, string> = {
+        molde: 'Molde tomado',
+        laboratorio: 'En laboratorio',
+        lista: 'Lista para entrega',
+        entregada: 'Entregada',
+      };
+      for (const ord of input.orthoticOrders) {
+        ensureSpace(34);
+        const stage = stageLabels[ord.estado] || ord.estado;
+        const head = `${ord.fecha_orden} - ${ord.tipo} [${stage}]${
+          ord.talla ? ` | Talla: ${ord.talla}` : ''
+        }${ord.costo != null ? ` | Costo: $${Number(ord.costo).toFixed(2)} MXN` : ''}`;
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8.6)
+          .fillColor('#0f172a')
+          .text(sanitizePdfText(head), leftX, doc.y, { width: pageWidth });
+        const detailParts = [
+          ord.material_notas ? `Material: ${ord.material_notas}` : '',
+          ord.fecha_entrega_estimada ? `Entrega est.: ${ord.fecha_entrega_estimada}` : '',
+          ord.notas ? `Notas: ${ord.notas}` : '',
+        ].filter(Boolean);
+        if (detailParts.length > 0) {
+          doc
+            .font('Helvetica')
+            .fontSize(8.2)
+            .fillColor('#475569')
+            .text(sanitizePdfText(`   ${detailParts.join(' | ')}`), leftX, doc.y, {
+              width: pageWidth,
+            });
+        }
+        doc.moveDown(0.25);
       }
     }
 

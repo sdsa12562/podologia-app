@@ -466,6 +466,12 @@ router.post('/tickets', async (req, res, next) => {
     }
 
     const isAdmin = req.user?.role === 'podologa';
+    if (!isAdmin && usoRecompensa) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede aplicar la recompensa de lealtad en cobros.',
+      });
+      return;
+    }
     if (!isAdmin) {
       for (const item of validatedItems) {
         if (item.item_tipo === 'servicio') {
@@ -525,14 +531,14 @@ router.post('/tickets', async (req, res, next) => {
       }
     }
 
-    // When Loyalty 6+1 reward is redeemed, ALL clinical services are $0.00 (inventory products stay regular price)
+    // When Loyalty X+1 reward is redeemed, ALL clinical services are $0.00 (inventory products stay regular price)
     if (usoRecompensa) {
       for (const item of validatedItems) {
         if (item.item_tipo === 'servicio') {
           item.precio_unitario = 0;
           item.subtotal = 0;
           if (!/lealtad|gratis/i.test(item.descripcion)) {
-            item.descripcion = `${item.descripcion} (Lealtad 6+1 gratis)`;
+            item.descripcion = `${item.descripcion} (Lealtad ${loyaltyThreshold}+1 gratis)`;
           }
         }
       }
@@ -766,6 +772,7 @@ router.post('/tickets', async (req, res, next) => {
       atendidoPor: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
       contadorLealtadActual: updatedPatient.contador_lealtad,
       recompensaDisponibleActual: updatedPatient.recompensa_disponible,
+      loyaltyThreshold,
     });
 
     logActivity({
@@ -849,6 +856,10 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
     .prepare('SELECT * FROM ticket_items WHERE ticket_id = ?')
     .all(ticketId) as TicketItemRecord[];
   const hasServiceItem = items.some((i) => i.item_tipo === 'servicio');
+  const loyaltyThreshold = Math.max(
+    2,
+    Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+  );
 
   const voidTx = db.transaction(() => {
     db.prepare(
@@ -900,11 +911,11 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
       let nextLoyalty = pat.contador_lealtad;
       let nextReward = pat.recompensa_disponible;
       if (ticket.uso_recompensa_lealtad === 1) {
-        nextLoyalty = 6;
+        nextLoyalty = loyaltyThreshold;
         nextReward = 1;
       } else if (hasServiceItem && ticket.total > 0) {
         nextLoyalty = Math.max(0, pat.contador_lealtad - 1);
-        if (nextLoyalty < 6) {
+        if (nextLoyalty < loyaltyThreshold) {
           nextReward = 0;
         }
       }
@@ -961,6 +972,7 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
           atendidoPor: updatedRow.created_by_name || 'Dinorah Salas Blancarte',
           contadorLealtadActual: rawPat.contador_lealtad,
           recompensaDisponibleActual: rawPat.recompensa_disponible,
+          loyaltyThreshold,
           cancelado: true,
           canceladoMotivo: motivo,
           canceladoAt: updatedRow.cancelado_at ?? null,
@@ -1042,6 +1054,10 @@ router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
         return;
       }
       const hydrated = hydrateTicket(ticketRow);
+      const loyaltyThreshold = Math.max(
+        2,
+        Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+      );
       await generateTicketPdf({
         outputPath: fullPath,
         folio: ticketRow.folio,
@@ -1060,6 +1076,7 @@ router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
         atendidoPor: ticketRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
         contadorLealtadActual: patient.contador_lealtad,
         recompensaDisponibleActual: patient.recompensa_disponible,
+        loyaltyThreshold,
         cancelado: ticketRow.estado === 'cancelado',
         canceladoMotivo: ticketRow.cancelado_motivo ?? null,
         canceladoAt: ticketRow.cancelado_at ?? null,

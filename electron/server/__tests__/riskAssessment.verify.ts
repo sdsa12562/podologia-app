@@ -137,6 +137,7 @@ async function runRiskAssessmentVerification(): Promise<void> {
       }),
     });
     assert.strictEqual(oldEvalRes.status, 201);
+    const createdOld = (await oldEvalRes.json()) as { assessment: { id: number } };
 
     const semiannualRes = await fetch(`${baseUrl}/api/risk-assessments/patient/${patient.id}`, {
       headers: podHeaders,
@@ -363,46 +364,55 @@ async function runRiskAssessmentVerification(): Promise<void> {
       assert.strictEqual(r.status, 201);
     }
 
-    // Redeem with assistant role: 2 clinical services MUST become $0.00, retail product stays $250.00!
-    const loyaltyTicketRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+    // v1.5.2 RBAC: asistente CANNOT redeem loyalty reward (403); podologa CAN (201)
+    const loyaltyPayload = {
+      patient_id: patient.id,
+      visit_id: visit.id,
+      fecha: isoDaysAgo(0),
+      items: [
+        {
+          item_tipo: 'servicio',
+          reference_id: services[0].id,
+          descripcion: services[0].nombre,
+          cantidad: 1,
+          precio_unitario: 0,
+        },
+        {
+          item_tipo: 'servicio',
+          reference_id: services[1].id,
+          descripcion: services[1].nombre,
+          cantidad: 1,
+          precio_unitario: 0,
+        },
+        {
+          item_tipo: 'producto',
+          reference_id: retailItem.id,
+          descripcion: 'Crema Urea 20%',
+          cantidad: 1,
+          precio_unitario: 250,
+        },
+      ],
+      descuento: 0,
+      uso_recompensa_lealtad: true,
+      monto_pagado: 250,
+      metodo_pago: 'efectivo',
+    };
+
+    const asisLoyaltyRes = await fetch(`${baseUrl}/api/billing/tickets`, {
       method: 'POST',
       headers: asisHeaders,
-      body: JSON.stringify({
-        patient_id: patient.id,
-        visit_id: visit.id,
-        fecha: isoDaysAgo(0),
-        items: [
-          {
-            item_tipo: 'servicio',
-            reference_id: services[0].id,
-            descripcion: services[0].nombre,
-            cantidad: 1,
-            precio_unitario: 0,
-          },
-          {
-            item_tipo: 'servicio',
-            reference_id: services[1].id,
-            descripcion: services[1].nombre,
-            cantidad: 1,
-            precio_unitario: 0,
-          },
-          {
-            item_tipo: 'producto',
-            reference_id: retailItem.id,
-            descripcion: 'Crema Urea 20%',
-            cantidad: 1,
-            precio_unitario: 250,
-          },
-        ],
-        descuento: 0,
-        uso_recompensa_lealtad: true,
-        monto_pagado: 250,
-        metodo_pago: 'efectivo',
-      }),
+      body: JSON.stringify(loyaltyPayload),
+    });
+    assert.strictEqual(asisLoyaltyRes.status, 403, 'Asistente must be blocked from redeeming loyalty reward');
+
+    const loyaltyTicketRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify(loyaltyPayload),
     });
     assert.strictEqual(loyaltyTicketRes.status, 201);
     const loyaltyJson = (await loyaltyTicketRes.json()) as {
-      ticket: { total: number; items: Array<{ item_tipo: string; precio_unitario: number; subtotal: number }> };
+      ticket: { id: number; total: number; items: Array<{ item_tipo: string; precio_unitario: number; subtotal: number }> };
       patient: { contador_lealtad: number; recompensa_disponible: number };
     };
     assert.strictEqual(loyaltyJson.ticket.total, 250, 'All clinical services must be $0.00; only $250 product charged');
@@ -410,9 +420,9 @@ async function runRiskAssessmentVerification(): Promise<void> {
     assert.ok(svcItems.every((it) => it.precio_unitario === 0 && it.subtotal === 0));
     assert.strictEqual(loyaltyJson.patient.contador_lealtad, 0);
     assert.strictEqual(loyaltyJson.patient.recompensa_disponible, 0);
-    console.log('[risk-verify] PASS: Loyalty 6+1 zeros ALL services ($0.00) while keeping inventory products charged.');
+    console.log('[risk-verify] PASS: Loyalty redemption is Admin-only and zeros ALL services ($0.00) while keeping inventory products charged.');
 
-    // 4C. Orthotics (Plantillas / Órtesis) 4-stage lifecycle + Admin-only delete RBAC
+    // 4C. Orthotics (Plantillas / Órtesis) 4-stage lifecycle + Admin-only PUT & DELETE RBAC
     const createOrdRes = await fetch(`${baseUrl}/api/orthotics`, {
       method: 'POST',
       headers: podHeaders,
@@ -429,9 +439,16 @@ async function runRiskAssessmentVerification(): Promise<void> {
     const { order } = (await createOrdRes.json()) as { order: { id: number; estado: string } };
     assert.strictEqual(order.estado, 'molde');
 
-    const stageRes = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
+    const asisStageRes = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
       method: 'PUT',
       headers: asisHeaders,
+      body: JSON.stringify({ estado: 'lista' }),
+    });
+    assert.strictEqual(asisStageRes.status, 403, 'Asistente must be blocked from editing orthotics');
+
+    const stageRes = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
+      method: 'PUT',
+      headers: podHeaders,
       body: JSON.stringify({ estado: 'lista' }),
     });
     assert.strictEqual(stageRes.status, 200);
@@ -444,12 +461,20 @@ async function runRiskAssessmentVerification(): Promise<void> {
     });
     assert.strictEqual(asisOrdDel.status, 403);
 
+    // 5A. Verify Full Chart PDF renders fecha_nacimiento + Factor de Riesgo + Orthotic Orders cleanly
+    const pdfWithOrdRes = await fetch(`${baseUrl}/api/patients/${patient.id}/full-chart-pdf`, {
+      headers: { Authorization: `Bearer ${podToken}` },
+    });
+    assert.strictEqual(pdfWithOrdRes.status, 200);
+    const pdfWithOrdBuf = Buffer.from(await pdfWithOrdRes.arrayBuffer());
+    assert.strictEqual(pdfWithOrdBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
     const podOrdDel = await fetch(`${baseUrl}/api/orthotics/${order.id}`, {
       method: 'DELETE',
       headers: podHeaders,
     });
     assert.strictEqual(podOrdDel.status, 200);
-    console.log('[risk-verify] PASS: Orthotics 4-stage lifecycle & RBAC verified.');
+    console.log('[risk-verify] PASS: Orthotics 4-stage lifecycle, Admin-only PUT/DELETE RBAC & Full Chart PDF verified.');
 
     const upToDateRes = await fetch(`${baseUrl}/api/risk-assessments/patient/${patient.id}`, {
       headers: podHeaders,
@@ -701,7 +726,159 @@ async function runRiskAssessmentVerification(): Promise<void> {
     assert.strictEqual(podTplDel.status, 200);
 
     console.log('[risk-verify] PASS: v1.5.0 Personalization, Branding, Avatars, Minimal PDF & Recommendation Templates verified.');
-    console.log('[risk-verify] ALL FACTOR DE RIESGO & CLINICAL V1.5.0 CHECKS PASSED!');
+
+    // 8. v1.5.2 Verification:
+    // 8A. PUT /api/risk-assessments/:id RBAC + Bitácora audit log
+    const asisRiskClinicalEdit = await fetch(`${baseUrl}/api/risk-assessments/${createdOld.assessment.id}`, {
+      method: 'PUT',
+      headers: asisHeaders,
+      body: JSON.stringify({ observaciones: 'Intento asistente' }),
+    });
+    assert.strictEqual(asisRiskClinicalEdit.status, 403, 'Asistente must be blocked from editing risk assessment clinical fields');
+
+    const asisRiskLinkOnly = await fetch(`${baseUrl}/api/risk-assessments/${createdOld.assessment.id}`, {
+      method: 'PUT',
+      headers: asisHeaders,
+      body: JSON.stringify({ visit_id: visit.id }),
+    });
+    assert.strictEqual(asisRiskLinkOnly.status, 200, 'Asistente may link visit_id only');
+
+    const podRiskEdit = await fetch(`${baseUrl}/api/risk-assessments/${createdOld.assessment.id}`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ observaciones: 'Actualizada por podóloga titular' }),
+    });
+    assert.strictEqual(podRiskEdit.status, 200);
+
+    const logsRes = await fetch(`${baseUrl}/api/logs?module=visits`, {
+      headers: podHeaders,
+    });
+    assert.strictEqual(logsRes.status, 200);
+    const logsJson = (await logsRes.json()) as {
+      logs: Array<{ action: string; entity_id: number | null }>;
+    };
+    assert.ok(
+      logsJson.logs.some(
+        (l) => l.action === 'risk_assessment_update' && l.entity_id === createdOld.assessment.id
+      ),
+      'PUT /api/risk-assessments/:id must log a risk_assessment_update entry to Bitácora'
+    );
+
+    // 8B. Deleting a BILLED consultation must NOT fail with SQLite FK constraint error
+    const delBilledVisitRes = await fetch(`${baseUrl}/api/visits/${visit.id}`, {
+      method: 'DELETE',
+      headers: podHeaders,
+    });
+    assert.strictEqual(
+      delBilledVisitRes.status,
+      200,
+      'Deleting a visit linked to a ticket & risk assessment must succeed without FK error'
+    );
+
+    // Verify ticket still exists with visit_id = null
+    const patientTicketsRes = await fetch(`${baseUrl}/api/billing/tickets?patient_id=${patient.id}`, {
+      headers: podHeaders,
+    });
+    assert.strictEqual(patientTicketsRes.status, 200);
+    const patientTicketsJson = (await patientTicketsRes.json()) as {
+      tickets: Array<{ id: number; visit_id: number | null }>;
+    };
+    const linkedTicket = patientTicketsJson.tickets.find((t) => t.id === loyaltyJson.ticket.id);
+    assert.ok(linkedTicket, 'Ticket must survive visit deletion');
+    assert.strictEqual(linkedTicket!.visit_id, null, 'Deleted visit link must be nulled on ticket');
+
+    // 8C. Dynamic loyalty_threshold on ticket void (e.g. threshold = 4 -> void restores contador_lealtad = 4, NOT 6)
+    const setThreshRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ loyalty_threshold: 4 }),
+    });
+    assert.strictEqual(setThreshRes.status, 200);
+
+    const dynPatientRes = await fetch(`${baseUrl}/api/patients`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        nombres: 'Lucía',
+        apellidos: 'Lealtad Dinámica',
+        telefono: '6674445566',
+        edad: 42,
+      }),
+    });
+    assert.strictEqual(dynPatientRes.status, 201);
+    const dynPatient = ((await dynPatientRes.json()) as { patient: { id: number } }).patient;
+
+    for (let i = 0; i < 4; i++) {
+      const r = await fetch(`${baseUrl}/api/billing/tickets`, {
+        method: 'POST',
+        headers: podHeaders,
+        body: JSON.stringify({
+          patient_id: dynPatient.id,
+          fecha: isoDaysAgo(0),
+          items: [
+            {
+              item_tipo: 'servicio',
+              reference_id: services[0].id,
+              descripcion: services[0].nombre,
+              cantidad: 1,
+              precio_unitario: services[0].precio_base,
+            },
+          ],
+          descuento: 0,
+          uso_recompensa_lealtad: false,
+          monto_pagado: services[0].precio_base,
+          metodo_pago: 'efectivo',
+        }),
+      });
+      assert.strictEqual(r.status, 201);
+    }
+
+    const redeemDynRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        patient_id: dynPatient.id,
+        fecha: isoDaysAgo(0),
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: services[0].id,
+            descripcion: services[0].nombre,
+            cantidad: 1,
+            precio_unitario: 0,
+          },
+        ],
+        descuento: 0,
+        uso_recompensa_lealtad: true,
+        monto_pagado: 0,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(redeemDynRes.status, 201);
+    const redeemDynJson = (await redeemDynRes.json()) as {
+      ticket: { id: number };
+      patient: { contador_lealtad: number; recompensa_disponible: number };
+    };
+    assert.strictEqual(redeemDynJson.patient.contador_lealtad, 0);
+
+    const voidDynRes = await fetch(`${baseUrl}/api/billing/tickets/${redeemDynJson.ticket.id}/void`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({ motivo: 'Error de prueba dinámica 4+1' }),
+    });
+    assert.strictEqual(voidDynRes.status, 200);
+    const voidDynJson = (await voidDynRes.json()) as {
+      patient: { contador_lealtad: number; recompensa_disponible: number };
+    };
+    assert.strictEqual(
+      voidDynJson.patient.contador_lealtad,
+      4,
+      'Voiding a loyalty ticket with threshold=4 must restore contador_lealtad=4 (not hardcoded 6)'
+    );
+    assert.strictEqual(voidDynJson.patient.recompensa_disponible, 1);
+
+    console.log('[risk-verify] PASS: v1.5.2 Billed-visit deletion (no FK crash), Risk Assessment RBAC+Audit & dynamic loyalty void math verified.');
+    console.log('[risk-verify] ALL FACTOR DE RIESGO & CLINICAL V1.5.2 CHECKS PASSED!');
   } finally {
     closeMobileBridgeServer();
     if (serverHandle) {

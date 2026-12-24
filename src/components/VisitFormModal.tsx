@@ -66,267 +66,24 @@ import { PodogramaEditor } from './PodogramaEditor';
 import { SignaturePad } from './SignaturePad';
 import { VisitPhotosPanel } from './VisitPhotosPanel';
 import { VoiceDictationButton } from './VoiceDictationButton';
-
-const COMMON_PROCEDURES = [
-  'Quiropodia completa',
-  'Corte y fresado ungueal',
-  'Espiculotomía (uña encarnada)',
-  'Deslaminación de hiperqueratosis / helomas',
-  'Atención de pie diabético',
-  'Tratamiento de onicomicosis',
-  'Curación y vendaje',
-  'Ortonixia / Corrección ungueal',
-  'Tratamiento de verruga plantar',
-  'Pedigrafía',
-  'Estudio biomecánico',
-  'Hidratación profunda',
-];
-
-const CONSENT_PROCEDURES = [
-  'QUIROPODIA',
-  'ONICOTOMIA',
-  'AVULSION O ABLANDACION QUIMICA',
-  'ABORDAJE QUIRURGICO',
-  'DESPICULACION O ESPICULOTOMIA',
-  'DEBRIDACION',
-  'ORTESIOLOGIA Y ANALISIS BIOMECANICO',
-  'PEDIGRAFIA',
-  'ORTONIXIA',
-  'OTRO (S)',
-];
-
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getLocalOffsetIso(daysFromNow: number): string {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + daysFromNow);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
-    dt.getDate()
-  ).padStart(2, '0')}`;
-}
-
-function formatMxn(amount: number): string {
-  return new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    minimumFractionDigits: 2,
-  }).format(amount);
-}
-
-function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
-
-function sanitizeMoneyInput(raw: string): string {
-  const normalized = raw.replace(',', '.').replace(/[^\d.]/g, '');
-  const parts = normalized.split('.');
-  if (parts.length <= 1) return normalized;
-  return `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}`;
-}
-
-function parseMoneyInput(raw: string): number {
-  const cleaned = raw.trim().replace(',', '.');
-  if (!cleaned) return 0;
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-function normText(s: string): string {
-  return s
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
-
-function matchProceduresToServices(
-  procs: string[],
-  services: ServiceCatalogItem[]
-): ServiceCatalogItem[] {
-  const active = services.filter((s) => s.activo === 1);
-  const matched = new Map<number, ServiceCatalogItem>();
-
-  for (const proc of procs) {
-    const pNorm = normText(proc);
-    if (!pNorm) continue;
-
-    // 1. Exact or substring match
-    let hit = active.find((s) => {
-      const sNorm = normText(s.nombre);
-      return sNorm === pNorm || sNorm.includes(pNorm) || pNorm.includes(sNorm);
-    });
-
-    // 2. Clinical keyword match
-    if (!hit) {
-      const keywords = [
-        'quiropodia',
-        'diabetico',
-        'espiculotomia',
-        'encarnada',
-        'onicomicosis',
-        'verruga',
-        'curacion',
-        'ortonixia',
-        'pedigrafia',
-        'biomecanico',
-      ];
-      for (const kw of keywords) {
-        if (pNorm.includes(kw)) {
-          hit = active.find((s) => normText(s.nombre).includes(kw));
-          if (hit) break;
-        }
-      }
-    }
-
-    if (hit) {
-      matched.set(hit.id, hit);
-    }
-  }
-
-  return Array.from(matched.values());
-}
-
-function getEffectiveServicePrice(svc: ServiceCatalogItem, pat: Patient): number {
-  if (pat.es_vip === 1) {
-    if (svc.precio_vip !== null && svc.precio_vip !== undefined && svc.precio_vip >= 0) {
-      return svc.precio_vip;
-    }
-    if (pat.precio_congelado_vip !== null && pat.precio_congelado_vip >= 0) {
-      return pat.precio_congelado_vip;
-    }
-  }
-  return svc.precio_base;
-}
-
-function readImageFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
-    reader.onload = () => {
-      const rawUrl = String(reader.result ?? '');
-      if (file.size <= 1.5 * 1024 * 1024 && /^data:image\/(jpeg|png|webp);base64,/.test(rawUrl)) {
-        resolve(rawUrl);
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => reject(new Error('Archivo de imagen inválido.'));
-      img.onload = () => {
-        const maxDim = 1600;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.88));
-      };
-      img.src = rawUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function buildInlineBeforeAfterPng(params: {
-  beforeUrl: string;
-  afterUrl: string;
-  title: string;
-  note?: string;
-}): Promise<string> {
-  const loadImg = (src: string) =>
-    new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('No se pudo generar la comparativa.'));
-      img.src = src;
-    });
-  const [beforeImg, afterImg] = await Promise.all([
-    loadImg(params.beforeUrl),
-    loadImg(params.afterUrl),
-  ]);
-  const width = 1440;
-  const headerH = 82;
-  const footerH = params.note?.trim() ? 66 : 44;
-  const photoAreaH = 660;
-  const height = headerH + photoAreaH + footerH;
-  const gap = 24;
-  const padX = 28;
-  const halfW = (width - padX * 2 - gap) / 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('No se pudo inicializar el lienzo.');
-
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, width, headerH);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 28px system-ui, -apple-system, Segoe UI, sans-serif';
-  ctx.fillText(params.title || 'Comparativa Antes vs. Después', padX, 46);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 16px system-ui, -apple-system, Segoe UI, sans-serif';
-  ctx.fillText('Cuidando Tus Pies · Podología Clínica', padX, 68);
-
-  const drawPanel = (img: HTMLImageElement, x: number, label: string, pillBg: string, pillText: string) => {
-    const y = headerH + 16;
-    const h = photoAreaH - 32;
-    ctx.fillStyle = '#020617';
-    ctx.fillRect(x, y, halfW, h);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, halfW, h);
-    const scale = Math.min((halfW - 16) / img.width, (h - 16) / img.height);
-    const dw = img.width * scale;
-    const dh = img.height * scale;
-    ctx.drawImage(img, x + (halfW - dw) / 2, y + (h - dh) / 2, dw, dh);
-    ctx.fillStyle = pillBg;
-    ctx.fillRect(x + 16, y + 16, 148, 40);
-    ctx.fillStyle = pillText;
-    ctx.font = 'bold 20px system-ui, -apple-system, Segoe UI, sans-serif';
-    ctx.fillText(label, x + 32, y + 43);
-  };
-
-  drawPanel(beforeImg, padX, 'ANTES', '#fef3c7', '#92400e');
-  drawPanel(afterImg, padX + halfW + gap, 'DESPUÉS', '#d1fae5', '#065f46');
-
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, height - footerH, width, footerH);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '600 18px system-ui, -apple-system, Segoe UI, sans-serif';
-  const footerText = params.note?.trim()
-    ? `Nota: ${params.note.trim()}`
-    : `Generado el ${new Date().toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' })}`;
-  ctx.fillText(footerText, padX, height - Math.round(footerH / 2) + 6);
-  return canvas.toDataURL('image/png');
-}
-
-function hasDiabeticFootData(d: DiabeticFootAssessment | null | undefined): boolean {
-  if (!d) return false;
-  return Boolean(
-    d.pulsos_pedio_tibial ||
-      d.sensibilidad_monofilamento ||
-      d.integridad_piel ||
-      d.calzado_adecuado ||
-      d.riesgo_nivel ||
-      (d.notas && d.notas.trim())
-  );
-}
+import {
+  buildInlineBeforeAfterPng,
+  COMMON_PROCEDURES,
+  CONSENT_PROCEDURES,
+  evaluateBloodPressure,
+  evaluateGlucose,
+  formatMxn,
+  getEffectiveServicePrice,
+  getLocalOffsetIso,
+  getLocalTodayIso,
+  hasDiabeticFootData,
+  matchProceduresToServices,
+  normText,
+  parseMoneyInput,
+  readImageFileAsDataUrl,
+  round2,
+  sanitizeMoneyInput,
+} from './visit/visitHelpers';
 
 interface CheckoutCartLine {
   key: string;
@@ -533,10 +290,12 @@ export function VisitFormModal({
   useEffect(() => subscribeLoyaltyThreshold(setLoyaltyThresholdState), []);
   const isLoyaltyEligible =
     patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
-  const [useLoyaltyReward, setUseLoyaltyReward] = useState<boolean>(isLoyaltyEligible);
+  const [useLoyaltyReward, setUseLoyaltyReward] = useState<boolean>(
+    isAdmin && isLoyaltyEligible
+  );
   useEffect(() => {
-    setUseLoyaltyReward(isLoyaltyEligible);
-  }, [isLoyaltyEligible]);
+    setUseLoyaltyReward(isAdmin && isLoyaltyEligible);
+  }, [isAdmin, isLoyaltyEligible]);
   const [descuentoInput, setDescuentoInput] = useState('');
   const [montoPagadoInput, setMontoPagadoInput] = useState('0.00');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
@@ -1421,8 +1180,8 @@ export function VisitFormModal({
     glucosaCapilarInput.trim() !== '' && Number.isFinite(Number(glucosaCapilarInput))
       ? Number(glucosaCapilarInput)
       : null;
-  const glucoseAlert =
-    numericGlucose !== null && (numericGlucose > 250 || numericGlucose < 70);
+  const glucoseEval = evaluateGlucose(numericGlucose);
+  const bpEval = evaluateBloodPressure(presionArterial);
   const hasUlcerMarker = podograma.markers.some((m) => m.type === 'ulcera');
 
   const selectedSuppliesCount = Object.values(usedSupplies).reduce((a, b) => a + b, 0);
@@ -1748,7 +1507,7 @@ export function VisitFormModal({
                         type="text"
                         value={consentEnfermedad}
                         onChange={(e) => setConsentEnfermedad(e.target.value)}
-                        placeholder="Ej. Onicocriptosis, hiperqueratosis, pie diabético..."
+                        placeholder="Ej. Onicocriptosis, hiperkeratosis, pie diabético..."
                         className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
                       />
                     </div>
@@ -2190,7 +1949,7 @@ export function VisitFormModal({
                                 { value: 'integra', label: 'Íntegra', tone: 'emerald' },
                                 {
                                   value: 'hiperqueratosis_fisuras',
-                                  label: 'Hiperqueratosis / fisuras',
+                                  label: 'Hiperkeratosis / fisuras',
                                   tone: 'amber',
                                 },
                                 {
@@ -2423,16 +2182,20 @@ export function VisitFormModal({
                       onChange={(e) => setGlucosaCapilarInput(e.target.value)}
                       placeholder="Ej. 115"
                       className={`min-h-[42px] w-full rounded-xl border px-3 text-sm font-bold tabular-nums focus:outline-none ${
-                        glucoseAlert
+                        glucoseEval.level === 'danger'
                           ? 'border-red-500 bg-red-50 text-red-900 focus:border-red-600'
-                          : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-600'
+                          : glucoseEval.level === 'warning'
+                            ? 'border-amber-500 bg-amber-50 text-amber-950 focus:border-amber-600'
+                            : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-600'
                       }`}
                     />
-                    {glucoseAlert && (
-                      <p className="mt-1 text-[11px] font-extrabold text-red-700">
-                        {numericGlucose! > 250
-                          ? '⚠ Hiperglucemia (> 250 mg/dL)'
-                          : '⚠ Hipoglucemia (< 70 mg/dL)'}
+                    {glucoseEval.label && (
+                      <p
+                        className={`mt-1 text-[11px] font-extrabold ${
+                          glucoseEval.level === 'danger' ? 'text-red-700' : 'text-amber-800'
+                        }`}
+                      >
+                        {glucoseEval.label}
                       </p>
                     )}
                   </div>
@@ -2447,8 +2210,23 @@ export function VisitFormModal({
                       value={presionArterial}
                       onChange={(e) => setPresionArterial(e.target.value)}
                       placeholder="Ej. 120/80"
-                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className={`min-h-[42px] w-full rounded-xl border px-3 text-sm font-bold tabular-nums focus:outline-none ${
+                        bpEval.level === 'danger'
+                          ? 'border-red-500 bg-red-50 text-red-900 focus:border-red-600'
+                          : bpEval.level === 'warning'
+                            ? 'border-amber-500 bg-amber-50 text-amber-950 focus:border-amber-600'
+                            : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-600'
+                      }`}
                     />
+                    {bpEval.label && (
+                      <p
+                        className={`mt-1 text-[11px] font-extrabold ${
+                          bpEval.level === 'danger' ? 'text-red-700' : 'text-amber-800'
+                        }`}
+                      >
+                        {bpEval.label}
+                      </p>
+                    )}
                   </div>
 
                   {/* Dolor EVA 0–10 */}
@@ -3613,17 +3391,26 @@ export function VisitFormModal({
                   )}
 
                   {isLoyaltyEligible && (
-                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50 p-2.5">
+                    <label
+                      className={`flex items-center gap-2.5 rounded-xl border p-2.5 ${
+                        isAdmin
+                          ? 'cursor-pointer border-emerald-300 bg-emerald-50'
+                          : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-80'
+                      }`}
+                    >
                       <input
                         type="checkbox"
-                        checked={useLoyaltyReward}
+                        disabled={!isAdmin}
+                        checked={isAdmin && useLoyaltyReward}
                         onChange={(e) => setUseLoyaltyReward(e.target.checked)}
-                        className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
+                        className="h-4 w-4 rounded border-emerald-400 text-emerald-700 disabled:opacity-50"
                       />
                       <AnimatedCheckmark size={18} />
                       <span className="text-[11px] font-bold text-emerald-900">
-                        Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00
-                        (productos se cobran normal)
+                        Recompensa Lealtad {loyaltyThreshold}+1 disponible — Servicios en $0.00
+                        {isAdmin
+                          ? ' (productos se cobran normal)'
+                          : ' (Solo administradora puede canjear)'}
                       </span>
                     </label>
                   )}

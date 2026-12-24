@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { getSetting } from '../db';
 import type { PatientRecord, PaymentBreakdown, TicketItemRecord } from '../types';
 import {
   drawUnifiedClinicHeader,
@@ -27,6 +28,7 @@ export interface TicketPdfInput {
   atendidoPor: string;
   contadorLealtadActual: number;
   recompensaDisponibleActual: number;
+  loyaltyThreshold?: number;
   cancelado?: boolean;
   canceladoMotivo?: string | null;
   canceladoAt?: string | null;
@@ -145,11 +147,21 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
       doc.moveDown(0.25);
     };
 
+    const loyaltyThreshold = Math.max(
+      2,
+      Math.min(
+        20,
+        input.loyaltyThreshold ?? (Number(getSetting('loyalty_threshold', '6')) || 6)
+      )
+    );
+
     doc.y = totalsY;
     addTotalRow('Subtotal:', formatMxn(input.subtotal));
     if (input.descuento > 0) {
       addTotalRow(
-        input.usoRecompensaLealtad ? 'Descuento (Lealtad 6+1):' : 'Descuento:',
+        input.usoRecompensaLealtad
+          ? `Descuento (Lealtad ${loyaltyThreshold}+1):`
+          : 'Descuento:',
         `- ${formatMxn(input.descuento)}`,
         false,
         '#047857'
@@ -198,9 +210,9 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
     }
 
     const loyaltyLine =
-      input.recompensaDisponibleActual === 1
-        ? 'Programa Lealtad 6+1: ¡RECOMPENSA LISTA! (7mo servicio gratis disponible)'
-        : `Programa Lealtad 6+1: ${input.contadorLealtadActual} de 6 servicios acumulados`;
+      input.recompensaDisponibleActual === 1 || input.contadorLealtadActual >= loyaltyThreshold
+        ? `Programa Lealtad ${loyaltyThreshold}+1: ¡RECOMPENSA LISTA! (${loyaltyThreshold + 1}° servicio gratis disponible)`
+        : `Programa Lealtad ${loyaltyThreshold}+1: ${input.contadorLealtadActual} de ${loyaltyThreshold} servicios acumulados`;
     doc
       .font('Helvetica-Bold')
       .fillColor('#047857')

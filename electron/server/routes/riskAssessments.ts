@@ -246,6 +246,19 @@ router.put('/:id', (req, res) => {
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  const isClinicalEdit =
+    body.fecha !== undefined ||
+    body.assessment !== undefined ||
+    body.sensibilidad_conservada !== undefined ||
+    body.observaciones !== undefined;
+
+  if (req.user?.role !== 'podologa' && isClinicalEdit) {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede editar evaluaciones de Factor de Riesgo existentes.',
+    });
+    return;
+  }
+
   const nextVisitId =
     body.visit_id !== undefined
       ? body.visit_id === null || body.visit_id === ''
@@ -287,6 +300,17 @@ router.put('/:id', (req, res) => {
        WHERE r.id = ?`
     )
     .get(id) as RiskAssessmentRow;
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'risk_assessment_update',
+    entityType: 'risk_assessment',
+    entityId: id,
+    summary: isClinicalEdit
+      ? `Editó evaluación de Factor de Riesgo #${id} (${nextFecha})`
+      : `Vinculó Factor de Riesgo #${id} con consulta #${nextVisitId ?? 'sin asignar'}`,
+  });
 
   res.json({ assessment: hydrateRow(updated) });
 });

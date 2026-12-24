@@ -322,7 +322,79 @@ async function runWhatsAppBotVerification(): Promise<void> {
     );
     console.log('[wa-verify] PASS: whatsapp_api_token backup scrubbing & same-PC restore preservation verified.');
 
-    console.log('[wa-verify] ALL WHATSAPP BOT V1.1.0 CHECKS PASSED!');
+    // 10. v1.5.2 Verification: Dynamic loyalty_threshold eligibility + 24h error retry cooldown & max-2-error cap
+    setSetting('whatsapp_api_token', 'EAAG_RETRY_TEST_TOKEN');
+    setSetting('whatsapp_enabled', '1');
+    setSetting('whatsapp_daily_cap', '20');
+    setSetting('whatsapp_monthly_cap', '100');
+    setSetting('loyalty_threshold', '3');
+
+    const pDynLoyalty = Number(
+      getDb()
+        .prepare(
+          `INSERT INTO patients (fecha_registro, nombres, apellidos, telefono, contador_lealtad, recompensa_disponible)
+           VALUES (?, 'Camila', 'Dinámica Tres', '6677778899', 3, 0)`
+        )
+        .run(isoDaysAgo(30)).lastInsertRowid
+    );
+    getDb()
+      .prepare(`INSERT INTO visits (patient_id, fecha, motivo_consulta) VALUES (?, ?, 'Control')`)
+      .run(pDynLoyalty, isoDaysAgo(10));
+
+    const dynQueue = computeWhatsAppQueue();
+    const dynHit = dynQueue.queue.find((q) => q.patient_id === pDynLoyalty && q.rule_type === 'loyalty');
+    assert.ok(dynHit, 'Patient with contador_lealtad=3 must be queued when loyalty_threshold=3 even if recompensa_disponible=0');
+    assert.ok(dynHit!.rule_label.includes('3+1'), `Expected dynamic 3+1 rule_label, got: ${dynHit!.rule_label}`);
+    assert.ok(dynHit!.reason.includes('4ª gratis'), `Expected dynamic 4ª gratis reason, got: ${dynHit!.reason}`);
+
+    // Failing Meta fetch: 1st error must trigger 24h cooldown immediately
+    const failingFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ error: { message: 'Recipient phone not on WhatsApp' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    // Ensure only pDynLoyalty is sent by skipping others or running queue
+    const failRun1 = await runWhatsAppQueueNow({ manual: true, fetchImpl: failingFetch });
+    assert.ok(failRun1.failed >= 1, 'Expected at least 1 failed attempt');
+
+    const afterErr1 = computeWhatsAppQueue();
+    assert.ok(
+      !afterErr1.queue.some((q) => q.patient_id === pDynLoyalty && q.rule_type === 'loyalty'),
+      'Failed patient must be cooled down for 24h and NOT retried immediately'
+    );
+
+    // Backdate the 1st error to 25 hours ago -> eligible for 2nd (final) retry
+    getDb()
+      .prepare(
+        `UPDATE whatsapp_logs SET sent_at = datetime('now', 'localtime', '-25 hours')
+         WHERE patient_id = ? AND rule_type = 'loyalty' AND status = 'error'`
+      )
+      .run(pDynLoyalty);
+
+    const afterCooldown = computeWhatsAppQueue();
+    assert.ok(
+      afterCooldown.queue.some((q) => q.patient_id === pDynLoyalty && q.rule_type === 'loyalty'),
+      'After 24h cooldown with only 1 error, patient should be eligible for 1 final retry'
+    );
+
+    // 2nd error -> permanently blocked for this cycle even after 24h cooldown!
+    await runWhatsAppQueueNow({ manual: true, fetchImpl: failingFetch });
+    getDb()
+      .prepare(
+        `UPDATE whatsapp_logs SET sent_at = datetime('now', 'localtime', '-30 hours')
+         WHERE patient_id = ? AND rule_type = 'loyalty' AND status = 'error'`
+      )
+      .run(pDynLoyalty);
+
+    const afterMaxErrors = computeWhatsAppQueue();
+    assert.ok(
+      !afterMaxErrors.queue.some((q) => q.patient_id === pDynLoyalty && q.rule_type === 'loyalty'),
+      'After 2 errors in the same cycle, patient must NOT be retried again'
+    );
+
+    console.log('[wa-verify] PASS: v1.5.2 Dynamic loyalty_threshold + 24h error retry cooldown & max-2-error cap verified.');
+    console.log('[wa-verify] ALL WHATSAPP BOT V1.5.2 CHECKS PASSED!');
   } finally {
     closeMobileBridgeServer();
     if (serverHandle) {

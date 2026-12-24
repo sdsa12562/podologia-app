@@ -63,6 +63,7 @@ import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import { toast } from '../components/ToastProvider';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
+import { evaluateBloodPressure, evaluateGlucose } from '../components/visit/visitHelpers';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { TicketPdfModal } from './BillingPage';
@@ -1343,22 +1344,40 @@ export function PatientDetailPage({
                                 {visit.photos.length} foto(s)
                               </span>
                             )}
-                            {visit.glucosa_capilar != null && (
-                              <span
-                                className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
-                                  visit.glucosa_capilar > 250 || visit.glucosa_capilar < 70
-                                    ? 'bg-red-100 text-red-900'
-                                    : 'bg-teal-100 text-teal-900'
-                                }`}
-                              >
-                                Glucosa {visit.glucosa_capilar}
-                              </span>
-                            )}
-                            {visit.presion_arterial && (
-                              <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold tabular-nums text-slate-700">
-                                T.A. {visit.presion_arterial}
-                              </span>
-                            )}
+                            {visit.glucosa_capilar != null && (() => {
+                              const gEval = evaluateGlucose(visit.glucosa_capilar);
+                              return (
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                                    gEval.level === 'danger'
+                                      ? 'bg-red-100 text-red-900'
+                                      : gEval.level === 'warning'
+                                        ? 'bg-amber-100 text-amber-900'
+                                        : 'bg-teal-100 text-teal-900'
+                                  }`}
+                                  title={gEval.label ?? undefined}
+                                >
+                                  Glucosa {visit.glucosa_capilar}
+                                </span>
+                              );
+                            })()}
+                            {visit.presion_arterial && (() => {
+                              const bpEval = evaluateBloodPressure(visit.presion_arterial);
+                              return (
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                    bpEval.level === 'danger'
+                                      ? 'bg-red-100 text-red-900'
+                                      : bpEval.level === 'warning'
+                                        ? 'bg-amber-100 text-amber-900'
+                                        : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                  title={bpEval.label ?? undefined}
+                                >
+                                  T.A. {visit.presion_arterial}
+                                </span>
+                              );
+                            })()}
                             {visit.dolor_eva != null && (
                               <span
                                 className={`rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
@@ -1634,7 +1653,7 @@ export function PatientDetailPage({
                                       ? 'Íntegra'
                                       : visit.pie_diabetico.integridad_piel ===
                                           'hiperqueratosis_fisuras'
-                                        ? 'Hiperqueratosis / fisuras'
+                                        ? 'Hiperkeratosis / fisuras'
                                         : 'Lesión / úlcera'}
                                   </p>
                                 </div>

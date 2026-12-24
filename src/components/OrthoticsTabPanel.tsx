@@ -410,9 +410,14 @@ export function OrthoticsTabPanel({
                       <button
                         key={st.id}
                         type="button"
-                        disabled={busyId === order.id}
+                        disabled={busyId === order.id || currentUserRole !== 'podologa'}
+                        title={
+                          currentUserRole !== 'podologa'
+                            ? 'Solo la podóloga (administradora) puede cambiar etapa'
+                            : undefined
+                        }
                         onClick={() => void handleChangeStage(order, st.id)}
-                        className={`min-h-[38px] rounded-xl border px-3 text-xs font-extrabold transition ${
+                        className={`min-h-[38px] rounded-xl border px-3 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-70 ${
                           isCurrent
                             ? `${st.activeCls} shadow-sm`
                             : isPast

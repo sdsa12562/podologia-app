@@ -186,7 +186,7 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
           disminuida: 'Disminuida',
           ausente: 'Ausente',
           integra: 'Piel íntegra',
-          hiperqueratosis_fisuras: 'Hiperqueratosis / Fisuras',
+          hiperqueratosis_fisuras: 'Hiperkeratosis / Fisuras',
           lesion_ulcera: 'Lesión / Úlcera activa',
           adecuado: 'Calzado adecuado',
           inadecuado: 'Calzado inadecuado',

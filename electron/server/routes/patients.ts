@@ -557,6 +557,21 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
       observaciones: string | null;
       assessment_json: string;
     }[];
+    const orthoticOrders = db
+      .prepare(
+        'SELECT id, tipo, talla, material_notas, fecha_orden, fecha_entrega_estimada, estado, costo, notas FROM orthotic_orders WHERE patient_id = ? ORDER BY fecha_orden DESC, id DESC'
+      )
+      .all(id) as {
+      id: number;
+      tipo: string;
+      talla: string | null;
+      material_notas: string | null;
+      fecha_orden: string;
+      fecha_entrega_estimada: string | null;
+      estado: string;
+      costo: number | null;
+      notas: string | null;
+    }[];
 
     const today = getLocalTodayIso();
     const pdfBuf = await generateFullChartPdfBuffer({
@@ -564,6 +579,7 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
       visits,
       podogramaReports,
       riskAssessments,
+      orthoticOrders,
       generatedDate: today,
       generatedBy: req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
     });
