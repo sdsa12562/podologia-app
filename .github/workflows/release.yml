@@ -59,7 +59,32 @@ jobs:
 
       - name: Run automated test suite
         if: steps.check.outputs.exists == 'false'
-        run: npm run test:all
+        shell: pwsh
+        run: |
+          $suites = @(
+            'typecheck',
+            'test:phase1',
+            'test:phase2',
+            'test:phase3',
+            'test:phase456',
+            'test:scale',
+            'test:whatsapp',
+            'test:risk',
+            'test:audit',
+            'test:audit154'
+          )
+          foreach ($s in $suites) {
+            Write-Host "=== Running npm run $s ==="
+            $out = & npm run $s 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) {
+              $tail = ($out | Select-Object -Last 20 | ForEach-Object { "$_" }) -join ' | '
+              $tail = $tail -replace "(`r|`n)+", ' '
+              Write-Host "::error title=Failed suite $s::$tail"
+              exit $code
+            }
+          }
 
       - name: Build frontend and Electron
         if: steps.check.outputs.exists == 'false'
