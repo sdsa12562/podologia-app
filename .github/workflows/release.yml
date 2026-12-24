@@ -147,7 +147,7 @@ jobs:
             $ymlContent = ($ymlLines -join "`n") + "`n"
             [System.IO.File]::WriteAllText((Join-Path (Get-Location) $yml), $ymlContent, (New-Object System.Text.UTF8Encoding($false)))
           }
-          Write-Host "Generated $yml:"
+          Write-Host "Generated ${yml}:"
           Get-Content $yml
           $commitMsg = git log -1 --pretty=%B
           $notes = "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus expedientes, fotos, firmas y respaldos locales se conservan intactos.`n`n### Cambios en v$ver`n$commitMsg"
