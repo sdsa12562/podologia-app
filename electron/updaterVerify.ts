@@ -173,14 +173,17 @@ export function checkWindowsAuthenticodeSignature(filePath: string): Authenticod
   try {
     const safePath = filePath.replace(/'/g, "''");
     const psCmd =
+      `$ProgressPreference = 'SilentlyContinue'; ` +
       `$sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'; ` +
       `[PSCustomObject]@{ Status = $sig.Status.ToString(); Subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' } } | ConvertTo-Json -Compress`;
     const raw = execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
-      { encoding: 'utf8', timeout: 15000 }
+      { encoding: 'utf8', timeout: 30000 }
     ).trim();
-    const parsed = JSON.parse(raw || '{}') as { Status?: string; Subject?: string };
+    const jsonStart = raw.lastIndexOf('{');
+    const jsonSlice = jsonStart >= 0 ? raw.slice(jsonStart) : raw;
+    const parsed = JSON.parse(jsonSlice || '{}') as { Status?: string; Subject?: string };
     const status = String(parsed.Status || 'UnknownError').trim();
     const signerSubject = String(parsed.Subject || '').trim();
     const isSigned = status !== 'NotSigned';

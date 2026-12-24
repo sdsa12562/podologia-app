@@ -35,6 +35,16 @@ export interface StartedServer {
 
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
 
+// WHATWG Fetch / Node Undici forbidden ports — ephemeral port 0 on Windows can occasionally
+// bind to one of these (e.g., 5060/5061/6000/6566/6665-6669/10080), causing fetch() to throw.
+const FETCH_UNSAFE_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+  636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566,
+  6665, 6666, 6667, 6668, 6669, 6697, 10080,
+]);
+
 export function createExpressApp(staticDir?: string): express.Express {
   const app = express();
 
@@ -108,35 +118,49 @@ export function createExpressApp(staticDir?: string): express.Express {
  * Starts the embedded Express server. If the preferred port is in use, automatically
  * falls back to an available ephemeral port so the desktop app never fails to boot.
  */
-export function startEmbeddedServer(options: ServerOptions = {}): Promise<StartedServer> {
+export async function startEmbeddedServer(options: ServerOptions = {}): Promise<StartedServer> {
   const host = options.host ?? '127.0.0.1';
   const preferredPort = options.port ?? 3456;
   const app = createExpressApp(options.staticDir);
 
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(app);
+  const bindOnce = (portToTry: number): Promise<StartedServer> =>
+    new Promise((resolve, reject) => {
+      const server = http.createServer(app);
 
-    const onError = (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE' && preferredPort !== 0) {
-        console.warn(`[server] Port ${preferredPort} is in use; binding to an ephemeral port.`);
-        server.listen(0, host);
-      } else {
-        reject(err);
-      }
-    };
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE' && portToTry !== 0) {
+          console.warn(`[server] Port ${portToTry} is in use; binding to an ephemeral port.`);
+          server.listen(0, host);
+        } else {
+          reject(err);
+        }
+      };
 
-    server.once('error', onError);
-    server.listen(preferredPort, host, () => {
-      server.removeListener('error', onError);
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        reject(new Error('Failed to determine bound server port'));
-        return;
-      }
-      const boundPort = addr.port;
-      const url = `http://127.0.0.1:${boundPort}`;
-      console.log(`[server] Embedded Express server listening on ${host}:${boundPort}`);
-      resolve({ app, server, host, port: boundPort, url });
+      server.once('error', onError);
+      server.listen(portToTry, host, () => {
+        server.removeListener('error', onError);
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          reject(new Error('Failed to determine bound server port'));
+          return;
+        }
+        const boundPort = addr.port;
+        const url = `http://127.0.0.1:${boundPort}`;
+        resolve({ app, server, host, port: boundPort, url });
+      });
     });
-  });
+
+  let attemptPort = preferredPort;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const started = await bindOnce(attemptPort);
+    if (!FETCH_UNSAFE_PORTS.has(started.port)) {
+      console.log(`[server] Embedded Express server listening on ${started.host}:${started.port}`);
+      return started;
+    }
+    console.warn(`[server] Ephemeral port ${started.port} is blocked by Fetch/Undici; rebinding.`);
+    await new Promise<void>((res) => started.server.close(() => res()));
+    attemptPort = 0;
+  }
+
+  throw new Error('Could not bind embedded Express server to a Fetch-safe port after 10 attempts.');
 }

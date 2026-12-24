@@ -57,9 +57,13 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: npm ci
 
-      - name: Run tests and build
+      - name: Run automated test suite
         if: steps.check.outputs.exists == 'false'
-        run: npm run test:all && npm run build
+        run: npm run test:all
+
+      - name: Build frontend and Electron
+        if: steps.check.outputs.exists == 'false'
+        run: npm run build
 
       - name: Pre-extract winCodeSign cache without macOS symlinks
         if: steps.check.outputs.exists == 'false'
@@ -81,7 +85,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder --win nsis --publish never
 
-      - name: Publish GitHub Release
+      - name: Generate latest.yml SHA-512 manifest & publish GitHub Release
         if: steps.check.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -89,14 +93,40 @@ jobs:
         run: |
           $tag = "${{ steps.pkg.outputs.tag }}"
           $ver = "${{ steps.pkg.outputs.version }}"
-          $exe = "release/CuidandoTusPies-Setup-$ver.exe"
+          $exeName = "CuidandoTusPies-Setup-$ver.exe"
+          $exe = "release/$exeName"
           if (-not (Test-Path $exe)) {
             Write-Error "Installer not found at $exe"
             exit 1
           }
+          $yml = "release/latest.yml"
+          if (-not (Test-Path $yml)) {
+            $sha512Hex = (Get-FileHash -Algorithm SHA512 -LiteralPath $exe).Hash
+            $sha512Bytes = [byte[]]::new($sha512Hex.Length / 2)
+            for ($i = 0; $i -lt $sha512Bytes.Length; $i++) {
+              $sha512Bytes[$i] = [Convert]::ToByte($sha512Hex.Substring($i * 2, 2), 16)
+            }
+            $sha512B64 = [Convert]::ToBase64String($sha512Bytes)
+            $sizeBytes = (Get-Item -LiteralPath $exe).Length
+            $releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+            $ymlLines = @(
+              "version: $ver",
+              "files:",
+              "  - url: $exeName",
+              "    sha512: $sha512B64",
+              "    size: $sizeBytes",
+              "path: $exeName",
+              "sha512: $sha512B64",
+              "releaseDate: '$releaseDate'"
+            )
+            $ymlContent = ($ymlLines -join "`n") + "`n"
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $yml), $ymlContent, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          Write-Host "Generated $yml:"
+          Get-Content $yml
           $commitMsg = git log -1 --pretty=%B
           $notes = "Actualización automática de Cuidando Tus Pies v$ver para Windows. Tus expedientes, fotos, firmas y respaldos locales se conservan intactos.`n`n### Cambios en v$ver`n$commitMsg"
-          gh release create $tag $exe `
+          gh release create $tag $exe $yml `
             --target $env:GITHUB_SHA `
             --title "Cuidando Tus Pies v$ver" `
             --notes $notes
