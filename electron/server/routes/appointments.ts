@@ -3,7 +3,7 @@ import http from 'http';
 import https from 'https';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getSetting, normalizeSpanish } from '../db';
+import { completedVisitSql, getDb, getSetting, normalizeSpanish } from '../db';
 import type { AppointmentStatus, AppointmentWithPatient } from '../types';
 
 const router = Router();
@@ -292,7 +292,7 @@ router.get('/recurrent-due', (_req, res) => {
         p.tiene_diabetes,
         p.es_vip,
         p.saldo_pendiente,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
         (SELECT MIN(a.fecha_hora) FROM appointments a
          WHERE a.patient_id = p.id AND a.estado = 'programada' AND a.fecha_hora >= @todayStart) AS next_appointment_date
        FROM patients p

@@ -58,6 +58,7 @@ export interface PatientRecord {
   es_recurrente: number;
   frecuencia_dias: number;
   es_vip: number;
+  vip_manual?: number;
   precio_congelado_vip: number | null;
   consultas_completadas: number;
   contador_lealtad: number;

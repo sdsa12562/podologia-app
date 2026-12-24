@@ -7,6 +7,22 @@ let dbInstance: Database.Database | null = null;
 let currentDataDir: string | null = null;
 
 /**
+ * Centralized SQL predicate for a completed clinical consultation:
+ * excludes annulled records (anulada = 1) and unsigned assistant drafts (estado_clinico = 'borrador').
+ * Use this consistently in every count, last-visit date, VIP, activity, follow-up, and report query.
+ */
+export const COMPLETED_VISIT_CONDITION =
+  "COALESCE(anulada, 0) = 0 AND COALESCE(estado_clinico, 'historica') != 'borrador'";
+
+export function completedVisitSql(alias?: string): string {
+  if (!alias || !alias.trim()) {
+    return COMPLETED_VISIT_CONDITION;
+  }
+  const a = alias.trim();
+  return `COALESCE(${a}.anulada, 0) = 0 AND COALESCE(${a}.estado_clinico, 'historica') != 'borrador'`;
+}
+
+/**
  * Normalizes Spanish text for accent-insensitive and case-insensitive search.
  */
 export function normalizeSpanish(value: unknown): string {
@@ -457,6 +473,165 @@ export function getDb(): Database.Database {
 }
 
 /**
+ * Checks whether an interrupted backup restore left `podologia.db` missing or 0 bytes
+ * while a valid `podologia.db.restore-bak*` exists. If so, automatically recovers the
+ * database (and matching `uploads.restore-bak*` when `uploads/` is missing/empty)
+ * before SQLite opens a fresh empty file.
+ */
+export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
+  recoveredDbFrom: string | null;
+  recoveredUploadsFrom: string | null;
+} {
+  const result = { recoveredDbFrom: null as string | null, recoveredUploadsFrom: null as string | null };
+  if (!fs.existsSync(dataDir)) {
+    return result;
+  }
+
+  const liveDbPath = path.join(dataDir, 'podologia.db');
+  const liveDbMissingOrEmpty =
+    !fs.existsSync(liveDbPath) ||
+    (() => {
+      try {
+        return fs.statSync(liveDbPath).size === 0;
+      } catch {
+        return true;
+      }
+    })();
+
+  if (!liveDbMissingOrEmpty) {
+    return result;
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dataDir, { withFileTypes: true });
+  } catch {
+    return result;
+  }
+
+  const dbBackupCandidates = entries
+    .filter((e) => e.isFile() && /^podologia\.db\.restore-bak/i.test(e.name))
+    .map((e) => {
+      const fullPath = path.join(dataDir, e.name);
+      let mtimeMs = 0;
+      let size = 0;
+      try {
+        const st = fs.statSync(fullPath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+      } catch {
+        // ignore
+      }
+      return { name: e.name, fullPath, mtimeMs, size };
+    })
+    .filter((c) => c.size >= 100)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  let chosenBackup: { name: string; fullPath: string } | null = null;
+  for (const cand of dbBackupCandidates) {
+    // Verify SQLite magic header and quick_check read-only before promoting
+    try {
+      const fd = fs.openSync(cand.fullPath, 'r');
+      const header = Buffer.alloc(16);
+      try {
+        fs.readSync(fd, header, 0, 16, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (header.toString('utf8') !== 'SQLite format 3\u0000') {
+        continue;
+      }
+      const probe = new Database(cand.fullPath, { readonly: true, fileMustExist: true });
+      try {
+        const quickRows = probe.pragma('quick_check') as Array<Record<string, unknown>>;
+        const firstQuick = quickRows[0] ? String(Object.values(quickRows[0])[0] ?? '').toLowerCase() : '';
+        if (quickRows.length === 1 && firstQuick === 'ok') {
+          chosenBackup = { name: cand.name, fullPath: cand.fullPath };
+          break;
+        }
+      } finally {
+        probe.close();
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (!chosenBackup) {
+    return result;
+  }
+
+  for (const stray of ['podologia.db', 'podologia.db-wal', 'podologia.db-shm']) {
+    const p = path.join(dataDir, stray);
+    if (fs.existsSync(p)) {
+      try {
+        fs.rmSync(p, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  try {
+    fs.renameSync(chosenBackup.fullPath, liveDbPath);
+  } catch {
+    fs.copyFileSync(chosenBackup.fullPath, liveDbPath);
+  }
+  result.recoveredDbFrom = chosenBackup.name;
+  console.warn(
+    `[db] Recovered podologia.db on startup from interrupted restore backup: ${chosenBackup.name}`
+  );
+
+  // Also recover uploads/ if missing or empty and a matching uploads.restore-bak* directory exists
+  const liveUploads = path.join(dataDir, 'uploads');
+  const uploadsMissingOrEmpty =
+    !fs.existsSync(liveUploads) ||
+    (() => {
+      try {
+        return fs.readdirSync(liveUploads).length === 0;
+      } catch {
+        return true;
+      }
+    })();
+
+  if (uploadsMissingOrEmpty) {
+    const suffix = chosenBackup.name.slice('podologia.db'.length); // e.g. ".restore-bak-12345"
+    const preferredUploadsName = `uploads${suffix}`;
+    const uploadsCandidates = entries
+      .filter((e) => e.isDirectory() && /^uploads\.restore-bak/i.test(e.name))
+      .map((e) => {
+        const fullPath = path.join(dataDir, e.name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(fullPath).mtimeMs;
+        } catch {
+          // ignore
+        }
+        return { name: e.name, fullPath, mtimeMs, isMatch: e.name.toLowerCase() === preferredUploadsName.toLowerCase() };
+      })
+      .sort((a, b) => Number(b.isMatch) - Number(a.isMatch) || b.mtimeMs - a.mtimeMs);
+
+    const chosenUploads = uploadsCandidates[0];
+    if (chosenUploads) {
+      try {
+        if (fs.existsSync(liveUploads)) {
+          fs.rmSync(liveUploads, { recursive: true, force: true });
+        }
+        fs.renameSync(chosenUploads.fullPath, liveUploads);
+        result.recoveredUploadsFrom = chosenUploads.name;
+        console.warn(
+          `[db] Recovered uploads/ on startup from interrupted restore backup: ${chosenUploads.name}`
+        );
+      } catch (err) {
+        console.warn('[db] Could not recover uploads.restore-bak on startup:', err);
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
  * Initializes the SQLite database inside the provided dataDir (Electron userData),
  * enables WAL mode and foreign keys, creates the full schema + FTS5 triggers,
  * and seeds default clinical accounts on first run.
@@ -467,6 +642,7 @@ export function initDb(dataDir: string): Database.Database {
   }
 
   fs.mkdirSync(dataDir, { recursive: true });
+  const startupRecovery = recoverInterruptedRestoreIfNeeded(dataDir);
   fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
 
   const dbPath = path.join(dataDir, 'podologia.db');
@@ -490,6 +666,25 @@ export function initDb(dataDir: string): Database.Database {
     seedDefaultServices(db);
     seedDefaultSettings(db);
     seedDefaultRecommendationTemplates(db);
+
+    if (startupRecovery.recoveredDbFrom) {
+      try {
+        db.prepare(
+          `INSERT INTO activity_logs (
+            user_id, username, user_name, user_role,
+            module, action, entity_type, entity_id, summary, details_json
+          ) VALUES (
+            NULL, 'system', 'Sistema', NULL,
+            'patients', 'startup_restore_recovery', 'database', NULL, ?, ?
+          )`
+        ).run(
+          `Recuperación automática en arranque: se restauró podologia.db desde ${startupRecovery.recoveredDbFrom}`,
+          JSON.stringify(startupRecovery)
+        );
+      } catch {
+        // non-fatal
+      }
+    }
   } catch (err) {
     try {
       db.close();
@@ -535,6 +730,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!colNames.has('fecha_nacimiento')) {
     db.exec('ALTER TABLE patients ADD COLUMN fecha_nacimiento TEXT');
+  }
+  if (!colNames.has('vip_manual')) {
+    db.exec('ALTER TABLE patients ADD COLUMN vip_manual INTEGER NOT NULL DEFAULT 0');
   }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -656,6 +854,134 @@ function ensureSchemaMigrations(db: Database.Database): void {
   db.prepare(
     "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
   ).run();
+
+  // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:
+  // 1) Recalculate patients.consultas_completadas strictly from completed clinical visits.
+  // 2) Flag (never silently wipe) any patient with es_vip = 1, vip_manual = 0, unsigned draft(s),
+  //    and < 3 completed visits in the current calendar year.
+  // 3) Flag any appointment marked 'asistio' whose only linked non-annulled visit(s) are still 'borrador'.
+  const reconcileFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v155_draft_reconcile_done'")
+    .get() as { value: string } | undefined;
+
+  if (!reconcileFlag || reconcileFlag.value !== '1') {
+    const currentYear = new Date().getFullYear();
+    const yearStartIso = `${currentYear}-01-01`;
+    const yearEndIso = `${currentYear}-12-31`;
+
+    const reconcileTx = db.transaction(() => {
+      db.exec(
+        `UPDATE patients
+         SET consultas_completadas = (
+           SELECT COUNT(*) FROM visits v
+           WHERE v.patient_id = patients.id AND ${completedVisitSql('v')}
+         )`
+      );
+
+      const affectedVipPatients = db
+        .prepare(
+          `SELECT p.id, p.apellidos, p.nombres,
+            (SELECT COUNT(*) FROM visits v
+             WHERE v.patient_id = p.id
+               AND COALESCE(v.anulada, 0) = 0
+               AND v.estado_clinico = 'borrador') AS draft_count,
+            (SELECT COUNT(*) FROM visits v
+             WHERE v.patient_id = p.id
+               AND ${completedVisitSql('v')}
+               AND v.fecha >= @yearStartIso
+               AND v.fecha <= @yearEndIso) AS completed_current_year
+           FROM patients p
+           WHERE p.es_vip = 1
+             AND COALESCE(p.vip_manual, 0) = 0
+             AND EXISTS (
+               SELECT 1 FROM visits v
+               WHERE v.patient_id = p.id
+                 AND COALESCE(v.anulada, 0) = 0
+                 AND v.estado_clinico = 'borrador'
+             )
+             AND (
+               SELECT COUNT(*) FROM visits v
+               WHERE v.patient_id = p.id
+                 AND ${completedVisitSql('v')}
+                 AND v.fecha >= @yearStartIso
+                 AND v.fecha <= @yearEndIso
+             ) < 3`
+        )
+        .all({ yearStartIso, yearEndIso }) as {
+        id: number;
+        apellidos: string;
+        nombres: string;
+        draft_count: number;
+        completed_current_year: number;
+      }[];
+
+      const affectedAppointments = db
+        .prepare(
+          `SELECT a.id, a.patient_id, a.fecha_hora, p.apellidos, p.nombres
+           FROM appointments a
+           LEFT JOIN patients p ON p.id = a.patient_id
+           WHERE a.estado = 'asistio'
+             AND EXISTS (
+               SELECT 1 FROM visits v
+               WHERE v.appointment_id = a.id
+                 AND COALESCE(v.anulada, 0) = 0
+                 AND v.estado_clinico = 'borrador'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM visits v
+               WHERE v.appointment_id = a.id
+                 AND ${completedVisitSql('v')}
+             )`
+        )
+        .all() as {
+        id: number;
+        patient_id: number | null;
+        fecha_hora: string;
+        apellidos: string | null;
+        nombres: string | null;
+      }[];
+
+      if (affectedVipPatients.length > 0 || affectedAppointments.length > 0) {
+        const noticePayload = {
+          migratedAt: new Date().toISOString(),
+          affectedVipPatients,
+          affectedAppointments,
+        };
+        const summaryParts: string[] = [];
+        if (affectedVipPatients.length > 0) {
+          summaryParts.push(
+            `${affectedVipPatients.length} paciente(s) VIP sin confirmación manual con borrador(es) pendiente(s) (VIP conservado para revisión)`
+          );
+        }
+        if (affectedAppointments.length > 0) {
+          summaryParts.push(
+            `${affectedAppointments.length} cita(s) marcada(s) como asistió vinculada(s) únicamente a borrador(es)`
+          );
+        }
+        const summary = `Reconciliación v1.5.5 de borradores: ${summaryParts.join('; ')}.`;
+
+        db.prepare(
+          `INSERT INTO activity_logs (
+            user_id, username, user_name, user_role,
+            module, action, entity_type, entity_id, summary, details_json
+          ) VALUES (
+            NULL, 'system', 'Sistema', NULL,
+            'patients', 'migration_v155_draft_reconcile', 'migration', NULL, ?, ?
+          )`
+        ).run(summary, JSON.stringify(noticePayload));
+
+        db.prepare(
+          "INSERT INTO app_settings (key, value) VALUES ('migration_v155_draft_reconcile_notice', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        ).run(JSON.stringify(noticePayload));
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v155_draft_reconcile_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+
+    reconcileTx();
+  }
 }
 
 function seedDefaultUsers(db: Database.Database): void {

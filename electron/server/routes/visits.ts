@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getUploadsDir } from '../db';
+import { COMPLETED_VISIT_CONDITION, getDb, getUploadsDir } from '../db';
 import {
   generateVisitCompletePdfBuffer,
   type VisitCompleteRiskAssessmentRow,
@@ -178,15 +178,22 @@ function parseStoredProcedures(jsonStr: string | null): string[] {
   }
 }
 
+export function hasPodogramaUlcer(podograma?: PodogramaData | null): boolean {
+  if (!podograma || !Array.isArray(podograma.markers)) return false;
+  return podograma.markers.some((m) => m && m.type === 'ulcera');
+}
+
 export function enforceDiabeticFootRiskFloor(
-  assessment: DiabeticFootAssessment
+  assessment: DiabeticFootAssessment,
+  podograma?: PodogramaData | null
 ): DiabeticFootAssessment {
   const pulsos = assessment.pulsos_pedio_tibial ?? '';
   const sens = assessment.sensibilidad_monofilamento ?? '';
   const piel = assessment.integridad_piel ?? '';
+  const hasUlcer = piel === 'lesion_ulcera' || hasPodogramaUlcer(podograma);
 
   let minRisk: '' | 'moderado' | 'alto' = '';
-  if (piel === 'lesion_ulcera' || pulsos === 'ausentes' || sens === 'ausente') {
+  if (hasUlcer || pulsos === 'ausentes' || sens === 'ausente') {
     minRisk = 'alto';
   } else if (
     pulsos === 'disminuidos' ||
@@ -207,7 +214,10 @@ export function enforceDiabeticFootRiskFloor(
   };
 }
 
-function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | null {
+function sanitizeDiabeticAssessment(
+  value: unknown,
+  podograma?: PodogramaData | null
+): DiabeticFootAssessment | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
   const pulsos = ['presentes', 'disminuidos', 'ausentes'].includes(String(raw.pulsos_pedio_tibial || ''))
@@ -236,35 +246,42 @@ function sanitizeDiabeticAssessment(value: unknown): DiabeticFootAssessment | nu
   if (!pulsos && !sens && !piel && !calzado && !riesgo && !disposicion && !notas) {
     return null;
   }
-  return enforceDiabeticFootRiskFloor({
-    pulsos_pedio_tibial: pulsos,
-    sensibilidad_monofilamento: sens,
-    integridad_piel: piel,
-    calzado_adecuado: calzado,
-    riesgo_nivel: riesgo,
-    disposicion_clinica: disposicion || undefined,
-    notas: notas || undefined,
-  });
+  return enforceDiabeticFootRiskFloor(
+    {
+      pulsos_pedio_tibial: pulsos,
+      sensibilidad_monofilamento: sens,
+      integridad_piel: piel,
+      calzado_adecuado: calzado,
+      riesgo_nivel: riesgo,
+      disposicion_clinica: disposicion || undefined,
+      notas: notas || undefined,
+    },
+    podograma
+  );
 }
 
 function isIschemicUlcerMissingDisposition(
   pie: DiabeticFootAssessment | null | undefined,
-  referenciaMedica: string | null | undefined
+  referenciaMedica: string | null | undefined,
+  podograma?: PodogramaData | null
 ): boolean {
   if (!pie) return false;
-  const hasIschemicUlcer =
-    pie.integridad_piel === 'lesion_ulcera' &&
-    (pie.pulsos_pedio_tibial === 'ausentes' || pie.pulsos_pedio_tibial === 'disminuidos');
-  if (!hasIschemicUlcer) return false;
+  const hasUlcer = pie.integridad_piel === 'lesion_ulcera' || hasPodogramaUlcer(podograma);
+  const hasImpairedPulses =
+    pie.pulsos_pedio_tibial === 'ausentes' || pie.pulsos_pedio_tibial === 'disminuidos';
+  if (!hasUlcer || !hasImpairedPulses) return false;
   const hasRef = Boolean(referenciaMedica && referenciaMedica.trim().length >= 3);
   const hasDisp = Boolean(pie.disposicion_clinica && pie.disposicion_clinica.trim().length >= 3);
   return !hasRef && !hasDisp;
 }
 
-function parseStoredDiabeticAssessment(jsonStr: string | null | undefined): DiabeticFootAssessment | null {
+function parseStoredDiabeticAssessment(
+  jsonStr: string | null | undefined,
+  podograma?: PodogramaData | null
+): DiabeticFootAssessment | null {
   if (!jsonStr) return null;
   try {
-    return sanitizeDiabeticAssessment(JSON.parse(jsonStr));
+    return sanitizeDiabeticAssessment(JSON.parse(jsonStr), podograma);
   } catch {
     return null;
   }
@@ -456,7 +473,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const referencia_medica = toNullableText(body.referencia_medica);
   const pedigrafia = toNullableText(body.pedigrafia);
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
-  const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
+  const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico, podograma);
   const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
   const parseOptPosNum = (v: unknown, max: number): number | null => {
     if (v === null || v === undefined || v === '') return null;
@@ -511,9 +528,10 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const createdAt = getLocalTimestamp();
   const isPodologa = req.user?.role === 'podologa';
 
-  // Urgent clinical safety check: when signing immediately as podóloga with suspected ischemic ulcer,
+  // Urgent clinical safety check: when signing immediately as podóloga with suspected ischemic ulcer
+  // (from either Pie Diabético assessment OR Mapa Podal 'ulcera' marker + impaired pulses),
   // require either referencia_medica OR explicit pie_diabetico.disposicion_clinica.
-  if (isPodologa && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica)) {
+  if (isPodologa && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica, podograma)) {
     res.status(400).json({
       error:
         'Alerta clínica urgente (posible isquemia + úlcera): antes de firmar la consulta debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
@@ -587,8 +605,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
         .prepare(
           `SELECT COUNT(*) AS cnt FROM visits
            WHERE patient_id = ?
-             AND COALESCE(anulada, 0) = 0
-             AND COALESCE(estado_clinico, 'historica') != 'borrador'
+             AND ${COMPLETED_VISIT_CONDITION}
              AND fecha >= ? AND fecha <= ?`
         )
         .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
@@ -598,8 +615,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
 
       if (appointment_id !== null) {
         db.prepare(
-          "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?"
-        ).run(patientId, appointment_id);
+          "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ? AND (patient_id IS NULL OR patient_id = ?)"
+        ).run(patientId, appointment_id, patientId);
       }
     }
 
@@ -662,8 +679,13 @@ router.put('/visits/:visitId', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const existingState = normalizeVisitClinicalState(existing.estado_clinico);
   const requiresAmendment = existingState !== 'borrador';
-  const enmiendaMotivo =
-    typeof body.enmienda_motivo === 'string' ? body.enmienda_motivo.trim() : '';
+  const rawMotivo =
+    typeof body.enmienda_motivo === 'string'
+      ? body.enmienda_motivo
+      : typeof body.motivo_enmienda === 'string'
+        ? body.motivo_enmienda
+        : '';
+  const enmiendaMotivo = rawMotivo.trim();
 
   if (requiresAmendment && enmiendaMotivo.length < 3) {
     res.status(400).json({
@@ -681,17 +703,23 @@ router.put('/visits/:visitId', (req, res) => {
   const motivo_consulta = toNullableText(body.motivo_consulta);
   const diagnostico = toNullableText(body.diagnostico);
   const procedimientos = sanitizeProcedures(body.procedimientos);
-  const podograma = sanitizePodograma(body.podograma);
+  const podograma =
+    body.podograma !== undefined
+      ? sanitizePodograma(body.podograma)
+      : parseStoredPodograma(existing.podograma_json);
   const notas_evolucion = toNullableText(body.notas_evolucion);
   const resena_paciente = toNullableText(body.resena_paciente);
   const recomendaciones = toNullableText(body.recomendaciones);
   const referencia_medica = toNullableText(body.referencia_medica);
   const pedigrafia = toNullableText(body.pedigrafia);
   const estudio_biomecanico = toNullableText(body.estudio_biomecanico);
-  const pie_diabetico = sanitizeDiabeticAssessment(body.pie_diabetico);
+  const pie_diabetico =
+    body.pie_diabetico !== undefined
+      ? sanitizeDiabeticAssessment(body.pie_diabetico, podograma)
+      : parseStoredDiabeticAssessment(existing.pie_diabetico_json, podograma);
   const pie_diabetico_json = pie_diabetico ? JSON.stringify(pie_diabetico) : null;
 
-  if (requiresAmendment && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica)) {
+  if (requiresAmendment && isIschemicUlcerMissingDisposition(pie_diabetico, referencia_medica, podograma)) {
     res.status(400).json({
       error:
         'Alerta clínica urgente (posible isquemia + úlcera): debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
@@ -712,18 +740,24 @@ router.put('/visits/:visitId', (req, res) => {
   const lesion_ancho_cm = parseOptPosNum(body.lesion_ancho_cm, 50);
   const lesion_profundidad_cm = parseOptPosNum(body.lesion_profundidad_cm, 20);
 
-  if (body.appointment_id !== null && body.appointment_id !== undefined && body.appointment_id !== '') {
-    const parsedApptId = Number(body.appointment_id);
-    if (!Number.isInteger(parsedApptId) || parsedApptId <= 0) {
-      res.status(400).json({ error: 'El identificador de la cita no es válido.' });
-      return;
-    }
-    const apptRow = db
-      .prepare('SELECT id, patient_id FROM appointments WHERE id = ?')
-      .get(parsedApptId) as { id: number; patient_id: number | null } | undefined;
-    if (!apptRow || (apptRow.patient_id !== null && apptRow.patient_id !== existing.patient_id)) {
-      res.status(400).json({ error: 'La cita seleccionada pertenece a otro paciente o no existe.' });
-      return;
+  let nextAppointmentId: number | null = existing.appointment_id ?? null;
+  if (Object.prototype.hasOwnProperty.call(body, 'appointment_id')) {
+    if (body.appointment_id === null || body.appointment_id === undefined || body.appointment_id === '') {
+      nextAppointmentId = null;
+    } else {
+      const parsedApptId = Number(body.appointment_id);
+      if (!Number.isInteger(parsedApptId) || parsedApptId <= 0) {
+        res.status(400).json({ error: 'El identificador de la cita no es válido.' });
+        return;
+      }
+      const apptRow = db
+        .prepare('SELECT id, patient_id FROM appointments WHERE id = ?')
+        .get(parsedApptId) as { id: number; patient_id: number | null } | undefined;
+      if (!apptRow || (apptRow.patient_id !== null && apptRow.patient_id !== existing.patient_id)) {
+        res.status(400).json({ error: 'La cita seleccionada pertenece a otro paciente o no existe.' });
+        return;
+      }
+      nextAppointmentId = parsedApptId;
     }
   }
 
@@ -740,6 +774,7 @@ router.put('/visits/:visitId', (req, res) => {
 
     db.prepare(
       `UPDATE visits SET
+        appointment_id = @appointment_id,
         fecha = @fecha,
         motivo_consulta = @motivo_consulta,
         diagnostico = @diagnostico,
@@ -763,6 +798,7 @@ router.put('/visits/:visitId', (req, res) => {
        WHERE id = @id`
     ).run({
       id: visitId,
+      appointment_id: nextAppointmentId,
       fecha,
       motivo_consulta,
       diagnostico,
@@ -826,7 +862,7 @@ router.post('/visits/:visitId/sign', (req, res) => {
   const db = getDb();
   const existing = db
     .prepare(
-      'SELECT id, patient_id, appointment_id, fecha, estado_clinico, anulada, pie_diabetico_json, referencia_medica FROM visits WHERE id = ?'
+      'SELECT id, patient_id, appointment_id, fecha, estado_clinico, anulada, podograma_json, pie_diabetico_json, referencia_medica FROM visits WHERE id = ?'
     )
     .get(visitId) as
     | {
@@ -836,6 +872,7 @@ router.post('/visits/:visitId/sign', (req, res) => {
         fecha: string;
         estado_clinico: string;
         anulada: number;
+        podograma_json: string | null;
         pie_diabetico_json: string | null;
         referencia_medica: string | null;
       }
@@ -848,22 +885,39 @@ router.post('/visits/:visitId/sign', (req, res) => {
     res.status(400).json({ error: 'No se puede firmar una consulta anulada.' });
     return;
   }
+  if (normalizeVisitClinicalState(existing.estado_clinico) !== 'borrador') {
+    res.status(409).json({
+      error:
+        'Esta consulta ya fue firmada o es histórica y no puede volver a firmarse. Para modificarla, usa la edición formal con motivo de enmienda (PUT /api/visits/:visitId con enmienda_motivo).',
+    });
+    return;
+  }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
-  let pieObj = parseStoredDiabeticAssessment(existing.pie_diabetico_json);
+  const effectivePodograma =
+    body.podograma !== undefined
+      ? sanitizePodograma(body.podograma)
+      : parseStoredPodograma(existing.podograma_json);
+  const storedPieRaw = parseStoredDiabeticAssessment(existing.pie_diabetico_json);
+  let pieObj = parseStoredDiabeticAssessment(existing.pie_diabetico_json, effectivePodograma);
   let nextRef = existing.referencia_medica;
-  let updatedClinicalFields = false;
+  let updatedClinicalFields =
+    body.podograma !== undefined ||
+    Boolean(pieObj && storedPieRaw && pieObj.riesgo_nivel !== storedPieRaw.riesgo_nivel);
 
   if (typeof body.referencia_medica === 'string' && body.referencia_medica.trim()) {
     nextRef = body.referencia_medica.trim();
     updatedClinicalFields = true;
   }
   if (typeof body.disposicion_clinica === 'string' && body.disposicion_clinica.trim() && pieObj) {
-    pieObj = { ...pieObj, disposicion_clinica: body.disposicion_clinica.trim() };
+    pieObj = enforceDiabeticFootRiskFloor(
+      { ...pieObj, disposicion_clinica: body.disposicion_clinica.trim() },
+      effectivePodograma
+    );
     updatedClinicalFields = true;
   }
 
-  if (isIschemicUlcerMissingDisposition(pieObj, nextRef)) {
+  if (isIschemicUlcerMissingDisposition(pieObj, nextRef, effectivePodograma)) {
     res.status(400).json({
       error:
         'Alerta clínica urgente (posible isquemia + úlcera): antes de firmar esta consulta debes documentar la Referencia Médica o la Disposición Clínica en la sección de Pie Diabético.',
@@ -871,10 +925,28 @@ router.post('/visits/:visitId/sign', (req, res) => {
     return;
   }
 
-  const wasDraft = existing.estado_clinico === 'borrador';
   const signedAt = getLocalTimestamp();
 
   const signTx = db.transaction(() => {
+    // Revalidate linked appointment ownership atomically inside the transaction
+    // so signing Patient A's draft can NEVER mark Patient B's appointment as 'asistio'.
+    let validApptId: number | null = null;
+    if (existing.appointment_id !== null) {
+      const apptRow = db
+        .prepare('SELECT id, patient_id FROM appointments WHERE id = ?')
+        .get(existing.appointment_id) as { id: number; patient_id: number | null } | undefined;
+      if (apptRow && apptRow.patient_id !== null && apptRow.patient_id !== existing.patient_id) {
+        const conflictErr = new Error(
+          'La cita vinculada a este borrador ahora pertenece a otro paciente. Desvincula o reasigna la cita antes de firmar la consulta.'
+        ) as Error & { statusCode?: number };
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+      }
+      if (apptRow) {
+        validApptId = apptRow.id;
+      }
+    }
+
     if (updatedClinicalFields) {
       db.prepare(
         `UPDATE visits
@@ -882,13 +954,15 @@ router.post('/visits/:visitId/sign', (req, res) => {
              signed_by = ?,
              signed_at = ?,
              referencia_medica = ?,
-             pie_diabetico_json = ?
+             pie_diabetico_json = ?,
+             podograma_json = ?
          WHERE id = ?`
       ).run(
         req.user?.id ?? null,
         signedAt,
         nextRef,
         pieObj ? JSON.stringify(pieObj) : existing.pie_diabetico_json,
+        JSON.stringify(effectivePodograma),
         visitId
       );
     } else {
@@ -899,43 +973,53 @@ router.post('/visits/:visitId/sign', (req, res) => {
       ).run(req.user?.id ?? null, signedAt, visitId);
     }
 
-    if (wasDraft) {
-      const activeCnt = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM visits
-           WHERE patient_id = ?
-             AND COALESCE(anulada, 0) = 0
-             AND COALESCE(estado_clinico, 'historica') != 'borrador'`
-        )
-        .get(existing.patient_id) as { cnt: number };
-      db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
-        activeCnt.cnt,
-        existing.patient_id
-      );
+    const activeCnt = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM visits
+         WHERE patient_id = ?
+           AND ${COMPLETED_VISIT_CONDITION}`
+      )
+      .get(existing.patient_id) as { cnt: number };
+    db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
+      activeCnt.cnt,
+      existing.patient_id
+    );
 
-      const currentYear = new Date().getFullYear();
-      const yearCountRow = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM visits
-           WHERE patient_id = ?
-             AND COALESCE(anulada, 0) = 0
-             AND COALESCE(estado_clinico, 'historica') != 'borrador'
-             AND fecha >= ? AND fecha <= ?`
-        )
-        .get(existing.patient_id, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
-      if (yearCountRow.cnt >= 3) {
-        db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(existing.patient_id);
-      }
+    const currentYear = new Date().getFullYear();
+    const yearCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM visits
+         WHERE patient_id = ?
+           AND ${COMPLETED_VISIT_CONDITION}
+           AND fecha >= ? AND fecha <= ?`
+      )
+      .get(existing.patient_id, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
+    if (yearCountRow.cnt >= 3) {
+      db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(existing.patient_id);
+    }
 
-      if (existing.appointment_id !== null) {
-        db.prepare(
-          "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ?"
-        ).run(existing.patient_id, existing.appointment_id);
-      }
+    if (validApptId !== null) {
+      db.prepare(
+        "UPDATE appointments SET estado = 'asistio', patient_id = COALESCE(patient_id, ?) WHERE id = ? AND (patient_id IS NULL OR patient_id = ?)"
+      ).run(existing.patient_id, validApptId, existing.patient_id);
     }
   });
 
-  signTx();
+  try {
+    signTx();
+  } catch (err) {
+    const statusCode = (err as { statusCode?: number } | null)?.statusCode;
+    if (statusCode === 409) {
+      res.status(409).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'La cita vinculada ahora pertenece a otro paciente. Desvincula o reasigna la cita antes de firmar.',
+      });
+      return;
+    }
+    throw err;
+  }
 
   logActivity({
     user: req.user,
@@ -1003,8 +1087,7 @@ router.post('/visits/:visitId/void', (req, res) => {
       .prepare(
         `SELECT COUNT(*) AS cnt FROM visits
          WHERE patient_id = ?
-           AND COALESCE(anulada, 0) = 0
-           AND COALESCE(estado_clinico, 'historica') != 'borrador'`
+           AND ${COMPLETED_VISIT_CONDITION}`
       )
       .get(existing.patient_id) as { cnt: number };
     db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
@@ -1087,7 +1170,9 @@ router.delete('/visits/:visitId', (req, res) => {
       db.prepare('DELETE FROM visit_photos WHERE visit_id = ?').run(visitId);
       db.prepare('DELETE FROM visits WHERE id = ?').run(visitId);
       const activeCnt = db
-        .prepare('SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0')
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND ${COMPLETED_VISIT_CONDITION}`
+        )
         .get(existing.patient_id) as { cnt: number };
       db.prepare('UPDATE patients SET consultas_completadas = ? WHERE id = ?').run(
         activeCnt.cnt,

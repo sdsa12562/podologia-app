@@ -1,4 +1,4 @@
-import type { DiabeticFootAssessment, Patient, ServiceCatalogItem } from '../../types';
+import type { DiabeticFootAssessment, Patient, PodogramaData, ServiceCatalogItem } from '../../types';
 
 export const COMMON_PROCEDURES = [
   'Quiropodia completa',
@@ -328,15 +328,18 @@ export interface DiabeticFootIwgdfEvaluation {
 const RISK_RANK: Record<string, number> = { '': 0, bajo: 1, moderado: 2, alto: 3 };
 
 export function evaluateDiabeticFootIwgdf(
-  d: DiabeticFootAssessment | null | undefined
+  d: DiabeticFootAssessment | null | undefined,
+  podograma?: PodogramaData | null
 ): DiabeticFootIwgdfEvaluation {
   const pulsos = d?.pulsos_pedio_tibial ?? '';
   const sens = d?.sensibilidad_monofilamento ?? '';
   const piel = d?.integridad_piel ?? '';
   const current = d?.riesgo_nivel ?? '';
+  const hasPodogramaUlcer = Boolean(podograma?.markers?.some((m) => m.type === 'ulcera'));
+  const hasUlcer = piel === 'lesion_ulcera' || hasPodogramaUlcer;
 
   let minRisk: '' | 'moderado' | 'alto' = '';
-  if (piel === 'lesion_ulcera' || pulsos === 'ausentes' || sens === 'ausente') {
+  if (hasUlcer || pulsos === 'ausentes' || sens === 'ausente') {
     minRisk = 'alto';
   } else if (
     pulsos === 'disminuidos' ||
@@ -349,7 +352,7 @@ export function evaluateDiabeticFootIwgdf(
   const needsElevation = Boolean(minRisk) && (RISK_RANK[current] ?? 0) < (RISK_RANK[minRisk] ?? 0);
   const effectiveRisk = (needsElevation ? minRisk : current) as '' | 'bajo' | 'moderado' | 'alto';
   const urgentIschemia =
-    piel === 'lesion_ulcera' && (pulsos === 'ausentes' || pulsos === 'disminuidos');
+    hasUlcer && (pulsos === 'ausentes' || pulsos === 'disminuidos');
 
   let followUpSuggestion: string | null = null;
   if (effectiveRisk === 'alto') {
@@ -367,8 +370,11 @@ export function evaluateDiabeticFootIwgdf(
   };
 }
 
-export function applyDiabeticFootRiskFloor(d: DiabeticFootAssessment): DiabeticFootAssessment {
-  const evalRes = evaluateDiabeticFootIwgdf(d);
+export function applyDiabeticFootRiskFloor(
+  d: DiabeticFootAssessment,
+  podograma?: PodogramaData | null
+): DiabeticFootAssessment {
+  const evalRes = evaluateDiabeticFootIwgdf(d, podograma);
   if (evalRes.effectiveRisk !== (d.riesgo_nivel ?? '')) {
     return { ...d, riesgo_nivel: evalRes.effectiveRisk };
   }

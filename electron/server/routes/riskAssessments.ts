@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb } from '../db';
+import { COMPLETED_VISIT_CONDITION, getDb } from '../db';
 
 const router = Router();
 router.use(requireAuth);
@@ -99,7 +99,7 @@ router.get('/patient/:patientId', (req, res) => {
     .all(patientId) as RiskAssessmentRow[];
 
   const visitsRow = db
-    .prepare('SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ?')
+    .prepare(`SELECT COUNT(*) AS cnt FROM visits WHERE patient_id = ? AND ${COMPLETED_VISIT_CONDITION}`)
     .get(patientId) as { cnt: number };
 
   const todayIso = getLocalTodayIso();

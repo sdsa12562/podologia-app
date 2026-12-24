@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getSetting, getUploadsDir } from '../db';
+import { completedVisitSql, getDb, getSetting, getUploadsDir } from '../db';
 import { generateCashRegisterPdfBuffer } from '../pdf/cashRegisterPdf';
 import { generateTicketPdf } from '../pdf/ticketPdf';
 import type {
@@ -64,8 +64,8 @@ function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientReco
   const stats = db
     .prepare(
       `SELECT
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
     )
     .get({ id: patient.id, yearStartIso, yearEndIso }) as {
     last_visit_date: string | null;
@@ -461,15 +461,6 @@ router.post('/tickets', async (req, res, next) => {
       body.uso_recompensa_lealtad === 1 ||
       body.uso_recompensa_lealtad === 'true';
 
-    const isLoyaltyEligible =
-      patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
-    if (usoRecompensa && !isLoyaltyEligible) {
-      res.status(400).json({
-        error: `Este paciente aún no tiene disponible la recompensa de lealtad ${loyaltyThreshold}+1.`,
-      });
-      return;
-    }
-
     const isAdmin = req.user?.role === 'podologa';
     if (!isAdmin && usoRecompensa) {
       res.status(403).json({
@@ -628,8 +619,11 @@ router.post('/tickets', async (req, res, next) => {
       visitId = parsedVisitId;
     }
 
+    const notas = typeof body.notas === 'string' ? body.notas.trim() : '';
+
     // Deterministic SHA-256 request fingerprint for checkout idempotency safety:
-    // replays with identical payload return 200; mismatched payloads on the same key return 409 Conflict
+    // replays with identical payload (including fecha & notas) return 200 BEFORE mutable state checks
+    // (loyalty eligibility, inventory stock); mismatched payloads on the same key return 409 Conflict
     // without leaking another patient's ticket.
     const idempotencyFingerprint = idempotencyKey
       ? crypto
@@ -638,6 +632,8 @@ router.post('/tickets', async (req, res, next) => {
             JSON.stringify({
               patient_id: patientId,
               visit_id: visitId,
+              fecha,
+              notas,
               items: validatedItems.map((it) => ({
                 item_tipo: it.item_tipo,
                 reference_id: it.reference_id,
@@ -681,7 +677,7 @@ router.post('/tickets', async (req, res, next) => {
         if (fingerprintMismatch) {
           res.status(409).json({
             error:
-              'La clave de idempotencia de este cobro ya fue utilizada con un paciente o conceptos diferentes.',
+              'La clave de idempotencia de este cobro ya fue utilizada con un paciente, fecha o conceptos diferentes.',
           });
           return;
         }
@@ -695,6 +691,17 @@ router.post('/tickets', async (req, res, next) => {
         });
         return;
       }
+    }
+
+    // Mutable state checks run AFTER idempotent replay so retrying an already-committed
+    // loyalty redemption or last-stock sale cleanly replays 200 instead of failing with 400.
+    const isLoyaltyEligible =
+      patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
+    if (usoRecompensa && !isLoyaltyEligible) {
+      res.status(400).json({
+        error: `Este paciente aún no tiene disponible la recompensa de lealtad ${loyaltyThreshold}+1.`,
+      });
+      return;
     }
 
     // Verify product stock before opening the transaction

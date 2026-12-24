@@ -934,7 +934,7 @@ export function VisitFormModal({
       return;
     }
 
-    const iwgdfCheck = evaluateDiabeticFootIwgdf(pieDiabetico);
+    const iwgdfCheck = evaluateDiabeticFootIwgdf(pieDiabetico, podograma);
     if (
       isAdmin &&
       iwgdfCheck.urgentIschemia &&
@@ -2091,7 +2091,7 @@ export function VisitFormModal({
 
                       {/* Clasificación de riesgo (con validación clínica IWGDF) + notas */}
                       {(() => {
-                        const iwgdf = evaluateDiabeticFootIwgdf(pieDiabetico);
+                        const iwgdf = evaluateDiabeticFootIwgdf(pieDiabetico, podograma);
                         const riskRank: Record<string, number> = { '': 0, bajo: 1, moderado: 2, alto: 3 };
                         const minRank = riskRank[iwgdf.minRisk] ?? 0;
                         return (
@@ -2195,10 +2195,13 @@ export function VisitFormModal({
                                         }
                                         onClick={() =>
                                           setPieDiabetico((prev) =>
-                                            applyDiabeticFootRiskFloor({
-                                              ...prev,
-                                              riesgo_nivel: active && minRank === 0 ? '' : opt.value,
-                                            })
+                                            applyDiabeticFootRiskFloor(
+                                              {
+                                                ...prev,
+                                                riesgo_nivel: active && minRank === 0 ? '' : opt.value,
+                                              },
+                                              podograma
+                                            )
                                           )
                                         }
                                         className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-40 ${

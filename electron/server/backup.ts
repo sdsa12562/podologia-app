@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -464,13 +465,52 @@ export function verifyBackupDbIntegrity(dbPath: string): void {
 }
 
 /**
+ * Best-effort non-fatal cleanup of stale `*.restore-bak*` artifacts left behind by
+ * earlier interrupted or file-locked restores. Runs BEFORE `closeDb()` and never throws.
+ */
+function cleanupStaleRestoreBackups(
+  dataDir: string,
+  testHook?: (name: string) => void
+): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dataDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    if (!/^(podologia\.db|uploads)\.restore-bak/i.test(entry.name)) {
+      continue;
+    }
+    const targetPath = path.join(dataDir, entry.name);
+    try {
+      if (testHook) {
+        testHook(entry.name);
+      }
+      fs.rmSync(targetPath, { recursive: entry.isDirectory(), force: true });
+    } catch (err) {
+      console.warn(
+        `[backup] Non-fatal warning removing stale restore artifact "${entry.name}":`,
+        err
+      );
+    }
+  }
+}
+
+/**
  * Safely restores podologia.db + uploads/ from a .zip backup with full integrity verification
- * and an atomic recoverable rename-swap (.restore-bak) that automatically rolls back on any failure.
+ * and an atomic recoverable rename-swap (.restore-bak-<timestamp>) that automatically rolls back
+ * on any failure and guarantees SQLite is never left closed.
  */
 export async function restoreFromBackupZip(
   zipPath: string,
   dataDir = getDataDir(),
-  options?: { _testFailAfterSwap?: () => void; _testFailDuringCleanup?: () => void }
+  options?: {
+    _testFailAfterSwap?: () => void;
+    _testFailDuringCleanup?: () => void;
+    _testFailStaleLeftoverCleanup?: (name: string) => void;
+  }
 ): Promise<{
   safetyBackupFilename: string;
 }> {
@@ -528,31 +568,33 @@ export async function restoreFromBackupZip(
       filename: `pre-restauracion-${stamp}.zip`,
     });
 
+    // Best-effort cleanup of stale *.restore-bak* leftovers BEFORE closing SQLite.
+    // Never throws — and each restore uses its own unique suffix so a locked stale leftover
+    // can NEVER collide with or abort this restore.
+    cleanupStaleRestoreBackups(dataDir, options?._testFailStaleLeftoverCleanup);
+
+    const uniqueSuffix = `.restore-bak-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const liveDbPath = path.join(dataDir, 'podologia.db');
-    const bakDbPath = path.join(dataDir, 'podologia.db.restore-bak');
+    const bakDbPath = path.join(dataDir, `podologia.db${uniqueSuffix}`);
     const liveUploads = path.join(dataDir, 'uploads');
-    const bakUploads = path.join(dataDir, 'uploads.restore-bak');
+    const bakUploads = path.join(dataDir, `uploads${uniqueSuffix}`);
     const hasExtractedUploads = fs.existsSync(extractedUploadsDir);
-
-    // Close DB cleanly before file swap
-    closeDb();
-
-    for (const walFile of ['podologia.db-wal', 'podologia.db-shm']) {
-      const p = path.join(dataDir, walFile);
-      if (fs.existsSync(p)) {
-        fs.unlinkSync(p);
-      }
-    }
-
-    // Clean any leftover .restore-bak from a previous interrupted crash
-    if (fs.existsSync(bakDbPath)) fs.rmSync(bakDbPath, { force: true });
-    if (fs.existsSync(bakUploads)) fs.rmSync(bakUploads, { recursive: true, force: true });
 
     let movedDb = false;
     let movedUploads = false;
 
     try {
-      // 2. Move live files to .restore-bak (atomic rename on same volume)
+      // Close DB cleanly inside the protected swap/rollback/finally block so SQLite is NEVER left closed.
+      closeDb();
+
+      for (const walFile of ['podologia.db-wal', 'podologia.db-shm']) {
+        const p = path.join(dataDir, walFile);
+        if (fs.existsSync(p)) {
+          fs.unlinkSync(p);
+        }
+      }
+
+      // 2. Move live files to unique .restore-bak-<timestamp> (atomic rename on same volume)
       if (fs.existsSync(liveDbPath)) {
         fs.renameSync(liveDbPath, bakDbPath);
         movedDb = true;
@@ -621,9 +663,20 @@ export async function restoreFromBackupZip(
         console.error('[backup] Failed reopening original DB after rollback:', reopenErr);
       }
       throw swapErr;
+    } finally {
+      // Guarantee SQLite is reopened before returning regardless of which path ran
+      try {
+        getDb();
+      } catch {
+        try {
+          initDb(dataDir);
+        } catch (finalReopenErr) {
+          console.error('[backup] Final safeguard failed to reopen DB:', finalReopenErr);
+        }
+      }
     }
 
-    // 5. Commit already succeeded — delete .restore-bak artifacts OUTSIDE the rollback catch
+    // 5. Commit already succeeded — delete this attempt's .restore-bak artifacts OUTSIDE the rollback catch
     // in non-fatal try/catch blocks so a Windows file lock can NEVER roll back or erase the live DB.
     if (options?._testFailDuringCleanup) {
       try {

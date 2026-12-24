@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, normalizeSpanish } from '../db';
+import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, normalizeSpanish } from '../db';
 import { generateFullChartPdfBuffer } from '../pdf/fullChartPdf';
 import type { PatientRecord, PodogramaReportRecord, VisitRecord } from '../types';
 
@@ -356,8 +356,8 @@ router.get('/', (req, res) => {
   const allMatchingRows = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        ${whereSql}
        ORDER BY ${orderBySql}`
@@ -402,8 +402,8 @@ router.get('/', (req, res) => {
           db
             .prepare(
               `SELECT p.*,
-                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
-                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+                (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+                (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
                FROM patients p`
             )
             .all({
@@ -524,8 +524,8 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
     const row = db
       .prepare(
         `SELECT p.*,
-          (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id) AS last_visit_date,
-          (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+          (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+          (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
          FROM patients p
          WHERE p.id = @id`
       )
@@ -543,7 +543,7 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
     const patient = enrichPatientStatus(row, cutoffs);
     const visits = db
       .prepare(
-        "SELECT * FROM visits WHERE patient_id = ? AND COALESCE(anulada, 0) = 0 AND COALESCE(estado_clinico, 'historica') != 'borrador' ORDER BY fecha DESC, id DESC"
+        `SELECT * FROM visits WHERE patient_id = ? AND ${COMPLETED_VISIT_CONDITION} ORDER BY fecha DESC, id DESC`
       )
       .all(id) as VisitRecord[];
     const podogramaReports = db
@@ -624,8 +624,8 @@ router.get('/:id', (req, res) => {
   const row = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -651,11 +651,13 @@ router.post('/', (req, res) => {
   }
 
   // Only administrator (podologa) can set VIP frozen prices or manual starting balance
-  if (req.user?.role !== 'podologa') {
+  const isPodologa = req.user?.role === 'podologa';
+  if (!isPodologa) {
     data.es_vip = 0;
     data.precio_congelado_vip = null;
     data.saldo_pendiente = 0;
   }
+  const vipManual = isPodologa && data.es_vip === 1 ? 1 : 0;
 
   const db = getDb();
   const result = db
@@ -669,7 +671,7 @@ router.post('/', (req, res) => {
         tiene_leucemia, leucemia_detalle, toma_anticoagulantes, anticoagulantes_detalle,
         alergias_medicamentos, operaciones, fracturas, otros_padecimientos, antecedentes_familiares,
         fuera_de_competencia, alerta_clinica_nota,
-        es_recurrente, frecuencia_dias, es_vip, precio_congelado_vip,
+        es_recurrente, frecuencia_dias, es_vip, vip_manual, precio_congelado_vip,
         saldo_pendiente, whatsapp_opt_out
       ) VALUES (
         @apellidos, @nombres, @fecha_registro, @telefono, @domicilio,
@@ -680,11 +682,11 @@ router.post('/', (req, res) => {
         @tiene_leucemia, @leucemia_detalle, @toma_anticoagulantes, @anticoagulantes_detalle,
         @alergias_medicamentos, @operaciones, @fracturas, @otros_padecimientos, @antecedentes_familiares,
         @fuera_de_competencia, @alerta_clinica_nota,
-        @es_recurrente, @frecuencia_dias, @es_vip, @precio_congelado_vip,
+        @es_recurrente, @frecuencia_dias, @es_vip, @vip_manual, @precio_congelado_vip,
         @saldo_pendiente, @whatsapp_opt_out
       )`
     )
-    .run(data);
+    .run({ ...data, vip_manual: vipManual });
 
   const createdRow = db
     .prepare('SELECT * FROM patients WHERE id = ?')
@@ -727,9 +729,9 @@ router.put('/:id', (req, res) => {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, es_vip, precio_congelado_vip, saldo_pendiente FROM patients WHERE id = ?')
+    .prepare('SELECT id, es_vip, COALESCE(vip_manual, 0) AS vip_manual, precio_congelado_vip, saldo_pendiente FROM patients WHERE id = ?')
     .get(id) as
-    | { id: number; es_vip: number; precio_congelado_vip: number | null; saldo_pendiente: number }
+    | { id: number; es_vip: number; vip_manual: number; precio_congelado_vip: number | null; saldo_pendiente: number }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
@@ -743,10 +745,15 @@ router.put('/:id', (req, res) => {
   }
 
   // Only administrator (podologa) can edit VIP pricing or manually override balance
+  let nextVipManual = existing.vip_manual;
   if (req.user?.role !== 'podologa') {
     data.es_vip = existing.es_vip;
     data.precio_congelado_vip = existing.precio_congelado_vip;
     data.saldo_pendiente = existing.saldo_pendiente;
+  } else if (data.es_vip === 1 && existing.es_vip !== 1) {
+    nextVipManual = 1;
+  } else if (data.es_vip === 0) {
+    nextVipManual = 0;
   }
 
   db.prepare(
@@ -786,18 +793,19 @@ router.put('/:id', (req, res) => {
       es_recurrente = @es_recurrente,
       frecuencia_dias = @frecuencia_dias,
       es_vip = @es_vip,
+      vip_manual = @vip_manual,
       precio_congelado_vip = @precio_congelado_vip,
       saldo_pendiente = @saldo_pendiente,
       whatsapp_opt_out = @whatsapp_opt_out
     WHERE id = @id`
-  ).run({ ...data, id });
+  ).run({ ...data, vip_manual: nextVipManual, id });
 
   const cutoffs = getDateCutoffs();
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -858,8 +866,8 @@ router.post('/:id/archive', (req, res) => {
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
@@ -919,8 +927,8 @@ router.post('/:id/whatsapp-opt-out', (req, res) => {
   const updatedRow = db
     .prepare(
       `SELECT p.*,
-        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador') AS last_visit_date,
-        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND COALESCE(v.anulada, 0) = 0 AND COALESCE(v.estado_clinico, 'historica') != 'borrador' AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        WHERE p.id = @id`
     )
