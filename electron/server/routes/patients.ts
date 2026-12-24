@@ -303,6 +303,15 @@ router.get('/', (req, res) => {
   const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const filter = (typeof req.query.filter === 'string' ? req.query.filter : 'all') as PatientFilter;
   const letter = typeof req.query.letter === 'string' ? normalizeSpanish(req.query.letter).slice(0, 1) : '';
+  const rawSort = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'az';
+  const orderBySql =
+    rawSort === 'za'
+      ? 'normalize_es(p.apellidos) DESC, normalize_es(p.nombres) DESC, p.id DESC'
+      : rawSort === 'newest'
+        ? 'p.fecha_registro DESC, p.id DESC'
+        : rawSort === 'oldest'
+          ? 'p.fecha_registro ASC, p.id ASC'
+          : 'normalize_es(p.apellidos) ASC, normalize_es(p.nombres) ASC, p.id ASC';
 
   const whereClauses: string[] = [];
   const params: Record<string, unknown> = {
@@ -351,7 +360,7 @@ router.get('/', (req, res) => {
         (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year
        FROM patients p
        ${whereSql}
-       ORDER BY normalize_es(p.apellidos) ASC, normalize_es(p.nombres) ASC, p.id ASC`
+       ORDER BY ${orderBySql}`
     )
     .all(params) as (PatientRecord & { last_visit_date: string | null; visits_current_year: number })[];
 

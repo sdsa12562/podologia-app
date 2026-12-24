@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { getDb, getUploadsDir } from '../db';
+import { getDb, getSetting, getUploadsDir } from '../db';
 import { generateCashRegisterPdfBuffer } from '../pdf/cashRegisterPdf';
 import { generateTicketPdf } from '../pdf/ticketPdf';
 import type {
@@ -447,16 +447,20 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
 
+    const loyaltyThreshold = Math.max(
+      2,
+      Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+    );
     const usoRecompensa =
       body.uso_recompensa_lealtad === true ||
       body.uso_recompensa_lealtad === 1 ||
       body.uso_recompensa_lealtad === 'true';
 
     const isLoyaltyEligible =
-      patient.recompensa_disponible === 1 || patient.contador_lealtad >= 6;
+      patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
     if (usoRecompensa && !isLoyaltyEligible) {
       res.status(400).json({
-        error: 'Este paciente aún no tiene disponible la recompensa de lealtad 6+1.',
+        error: `Este paciente aún no tiene disponible la recompensa de lealtad ${loyaltyThreshold}+1.`,
       });
       return;
     }
@@ -466,10 +470,13 @@ router.post('/tickets', async (req, res, next) => {
       for (const item of validatedItems) {
         if (item.item_tipo === 'servicio') {
           if (item.reference_id === null) {
-            res.status(403).json({
-              error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
-            });
-            return;
+            if (!/^otro\s*:/i.test(item.descripcion)) {
+              res.status(403).json({
+                error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
+              });
+              return;
+            }
+            continue;
           }
           const svc = db
             .prepare('SELECT precio_base, precio_vip FROM services_catalog WHERE id = ? AND activo = 1')
@@ -697,15 +704,15 @@ router.post('/tickets', async (req, res, next) => {
         ).run(invId, -qty, nextStock, `Venta en comprobante ${folio}`, req.user?.id ?? null);
       }
 
-      // Update patient debt + 6+1 loyalty counter
+      // Update patient debt + dynamic X+1 loyalty counter
       let nextLoyalty = patient.contador_lealtad;
       let nextReward = patient.recompensa_disponible;
       if (usoRecompensa) {
         nextLoyalty = 0;
         nextReward = 0;
       } else if (hasServiceItem && total > 0) {
-        nextLoyalty = Math.min(6, patient.contador_lealtad + 1);
-        if (nextLoyalty >= 6) {
+        nextLoyalty = Math.min(loyaltyThreshold, patient.contador_lealtad + 1);
+        if (nextLoyalty >= loyaltyThreshold) {
           nextReward = 1;
         }
       }

@@ -8,6 +8,7 @@ import type {
   AppointmentStatus,
   Patient,
 } from '../types';
+import { VoiceDictationButton } from './VoiceDictationButton';
 
 const QUICK_TIMES = [
   '09:00',
@@ -385,9 +386,17 @@ export function AppointmentFormModal({
 
           {/* Motivo & Notas */}
           <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500">
-              Motivo / servicio agendado
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Motivo / servicio agendado
+              </label>
+              <VoiceDictationButton
+                size="sm"
+                onTranscript={(t) =>
+                  setMotivo((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                }
+              />
+            </div>
             <input
               type="text"
               value={motivo}
@@ -398,9 +407,17 @@ export function AppointmentFormModal({
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500">
-              Notas de agenda / confirmación (opcional)
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Notas de agenda / confirmación (opcional)
+              </label>
+              <VoiceDictationButton
+                size="sm"
+                onTranscript={(t) =>
+                  setNotas((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                }
+              />
+            </div>
             <textarea
               rows={2}
               value={notas}

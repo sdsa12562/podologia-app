@@ -222,6 +222,11 @@ async function runRiskAssessmentVerification(): Promise<void> {
             { id: 'm4', foot: 'izquierdo', view: 'dorsal', x: 60, y: 28, type: 'dedos_garra', zone: '3er dedo' },
             { id: 'm5', foot: 'derecho', view: 'dorsal', x: 38, y: 18, type: 'hematoma_subungueal', zone: '1er dedo' },
             { id: 'm6', foot: 'izquierdo', view: 'plantar', x: 52, y: 42, type: 'heloma_clavo', zone: 'Metatarso' },
+            { id: 'm7', foot: 'derecho', view: 'plantar', x: 50, y: 80, type: 'espolon', zone: 'Talón' },
+            { id: 'm8', foot: 'izquierdo', view: 'dorsal', x: 40, y: 16, type: 'melanoniquia', zone: '1er dedo' },
+            { id: 'm9', foot: 'derecho', view: 'plantar', x: 48, y: 58, type: 'lunar_plantar', zone: 'Arco' },
+            { id: 'm10', foot: 'izquierdo', view: 'dorsal', x: 56, y: 24, type: 'dedos_martillo', zone: '2do dedo' },
+            { id: 'm11', foot: 'derecho', view: 'dorsal', x: 30, y: 18, type: 'melanoma', zone: 'Hallux' },
           ],
           observaciones: 'Seguimiento podograma ampliado',
         },
@@ -246,8 +251,56 @@ async function runRiskAssessmentVerification(): Promise<void> {
     assert.strictEqual(visit.lesion_largo_cm, 1.5);
     assert.strictEqual(visit.lesion_ancho_cm, 1.0);
     assert.strictEqual(visit.lesion_profundidad_cm, 0.3);
-    assert.strictEqual(visit.podograma.markers.length, 6);
+    assert.strictEqual(visit.podograma.markers.length, 11);
     console.log('[risk-verify] PASS: Visit vitals, EVA pain, ulcer size & expanded Podograma findings verified.');
+
+    // 4B1. Verify configurable loyalty_threshold, dictation_enabled & patient sort=za|newest|oldest
+    const setRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ loyalty_threshold: 4, dictation_enabled: false }),
+    });
+    assert.strictEqual(setRes.status, 200);
+    const setJson = (await setRes.json()) as {
+      settings: { loyalty_threshold: number; dictation_enabled: boolean };
+    };
+    assert.strictEqual(setJson.settings.loyalty_threshold, 4);
+    assert.strictEqual(setJson.settings.dictation_enabled, false);
+
+    // Verify custom "Otro:" treatment billing + patient sort
+    const otroBillRes = await fetch(`${baseUrl}/api/billing/tickets`, {
+      method: 'POST',
+      headers: asisHeaders,
+      body: JSON.stringify({
+        patient_id: patient.id,
+        fecha: isoDaysAgo(0),
+        items: [
+          {
+            item_tipo: 'servicio',
+            reference_id: null,
+            descripcion: 'Otro: Curación especializada',
+            cantidad: 1,
+            precio_unitario: 350,
+          },
+        ],
+        descuento: 0,
+        uso_recompensa_lealtad: false,
+        monto_pagado: 350,
+        metodo_pago: 'efectivo',
+      }),
+    });
+    assert.strictEqual(otroBillRes.status, 201);
+
+    const sortRes = await fetch(`${baseUrl}/api/patients?sort=newest`, { headers: podHeaders });
+    assert.strictEqual(sortRes.status, 200);
+
+    // Restore loyalty_threshold back to 6 for the 6+1 test below
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: podHeaders,
+      body: JSON.stringify({ loyalty_threshold: 6, dictation_enabled: true }),
+    });
+    console.log('[risk-verify] PASS: Configurable loyalty threshold, dictation toggle, custom Otro treatment & patient sort verified.');
 
     // 4B2. Upload a photo to the visit and verify Complete Per-Consultation PDF (with graphics + photos)
     const tinyPngDataUrl =

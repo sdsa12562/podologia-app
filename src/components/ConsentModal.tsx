@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type { Patient, PatientDocument, User } from '../types';
 import { SignaturePad } from './SignaturePad';
+import { VoiceDictationButton } from './VoiceDictationButton';
 
 const DEFAULT_CONSENT_PROCEDURES = [
   'Atención podológica integral (quiropodia)',
@@ -230,9 +231,17 @@ export function ConsentModal({
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500">
-              Riesgos, alcances y cuidados explicados
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Riesgos, alcances y cuidados explicados
+              </label>
+              <VoiceDictationButton
+                size="sm"
+                onTranscript={(t) =>
+                  setRiesgosExplicados((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                }
+              />
+            </div>
             <textarea
               rows={3}
               value={riesgosExplicados}

@@ -60,6 +60,7 @@ import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import { toast } from '../components/ToastProvider';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
+import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { TicketPdfModal } from './BillingPage';
 import type {
@@ -188,6 +189,8 @@ export function PatientDetailPage({
     null
   );
   const [downloadingFullChart, setDownloadingFullChart] = useState(false);
+  const [loyaltyThreshold, setLoyaltyThresholdState] = useState<number>(() => getLoyaltyThreshold());
+  useEffect(() => subscribeLoyaltyThreshold(setLoyaltyThresholdState), []);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [debtPayments, setDebtPayments] = useState<DebtPayment[]>([]);
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
@@ -1093,14 +1096,14 @@ export function PatientDetailPage({
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
             <p className="flex items-center gap-1 text-xs font-semibold text-slate-500">
               <Award className="h-3.5 w-3.5 text-emerald-700" />
-              Lealtad 6+1
+              Lealtad {loyaltyThreshold}+1
             </p>
             <p className="mt-1 text-2xl font-extrabold text-slate-900">
-              {patient.contador_lealtad} / 6
+              {patient.contador_lealtad} / {loyaltyThreshold}
             </p>
-            {patient.recompensa_disponible === 1 ? (
+            {patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold ? (
               <p className="mt-0.5 text-xs font-bold text-emerald-700">
-                ¡7mo servicio gratis listo!
+                ¡{loyaltyThreshold + 1}° servicio gratis listo!
               </p>
             ) : (
               <p className="mt-0.5 text-xs font-medium text-slate-500">
@@ -1225,7 +1228,7 @@ export function PatientDetailPage({
 
       {/* TAB 1: Clinical Visits Vertical Medical Timeline */}
       {activeTab === 'visits' && (
-        <section className="space-y-4">
+        <section className="animate-tab-enter space-y-4">
           {visits.length === 0 ? (
             <div className="rounded-3xl border border-slate-200/90 bg-white p-10 text-center shadow-sm">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70">
@@ -1291,82 +1294,99 @@ export function PatientDetailPage({
                       {visitIdx === 0 && <span className="keep-circle h-2 w-2 rounded-full bg-white" />}
                     </span>
 
-                    <article className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm">
-                  {/* Visit Summary Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
-                    <button
-                      type="button"
-                      onClick={() => toggleVisitExpanded(visit.id)}
-                      className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                    >
-                      <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
-                        <Stethoscope className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-base font-extrabold text-slate-900">
-                            {formatDateEs(visit.fecha)}
-                          </span>
-                          {visit.created_by_name && (
-                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
-                              {visit.created_by_name}
-                            </span>
-                          )}
-                          {visit.podograma.markers.length > 0 && (
-                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
-                              {visit.podograma.markers.length} marca(s) en podograma
-                            </span>
-                          )}
-                          {visit.photos.length > 0 && (
-                            <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
-                              {visit.photos.length} foto(s)
-                            </span>
-                          )}
-                          {visit.glucosa_capilar != null && (
-                            <span
-                              className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
-                                visit.glucosa_capilar > 250 || visit.glucosa_capilar < 70
-                                  ? 'bg-red-100 text-red-900'
-                                  : 'bg-teal-100 text-teal-900'
-                              }`}
-                            >
-                              Glucosa {visit.glucosa_capilar}
-                            </span>
-                          )}
-                          {visit.presion_arterial && (
-                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold tabular-nums text-slate-700">
-                              T.A. {visit.presion_arterial}
-                            </span>
-                          )}
-                          {visit.dolor_eva != null && (
-                            <span
-                              className={`rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
-                                visit.dolor_eva >= 7
-                                  ? 'bg-red-100 text-red-900'
-                                  : visit.dolor_eva >= 4
-                                    ? 'bg-amber-100 text-amber-900'
-                                    : 'bg-emerald-100 text-emerald-900'
-                              }`}
-                            >
-                              EVA {visit.dolor_eva}/10
-                            </span>
-                          )}
+                    <article className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-shadow duration-200 hover:shadow-md">
+                  {/* Visit Summary Bar — Clean 2-Row Layout so date/vitals NEVER collide with action buttons */}
+                  <div className="px-5 py-4 sm:px-6">
+                    {/* Row 1: Full-width Visit Identity + Expand Chevron */}
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleVisitExpanded(visit.id)}
+                        className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                      >
+                        <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
+                          <Stethoscope className="h-5 w-5" />
                         </div>
-                        <p className="mt-0.5 truncate text-sm font-medium text-slate-600">
-                          {visit.motivo_consulta ||
-                            visit.diagnostico ||
-                            visit.procedimientos.join(', ') ||
-                            'Consulta podológica'}
-                        </p>
-                      </div>
-                    </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                            <span className="text-base font-extrabold text-slate-900">
+                              {formatDateEs(visit.fecha)}
+                            </span>
+                            {visit.created_by_name && (
+                              <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                                {visit.created_by_name}
+                              </span>
+                            )}
+                            {visit.podograma.markers.length > 0 && (
+                              <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                                {visit.podograma.markers.length} marca(s)
+                              </span>
+                            )}
+                            {visit.photos.length > 0 && (
+                              <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
+                                {visit.photos.length} foto(s)
+                              </span>
+                            )}
+                            {visit.glucosa_capilar != null && (
+                              <span
+                                className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                                  visit.glucosa_capilar > 250 || visit.glucosa_capilar < 70
+                                    ? 'bg-red-100 text-red-900'
+                                    : 'bg-teal-100 text-teal-900'
+                                }`}
+                              >
+                                Glucosa {visit.glucosa_capilar}
+                              </span>
+                            )}
+                            {visit.presion_arterial && (
+                              <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold tabular-nums text-slate-700">
+                                T.A. {visit.presion_arterial}
+                              </span>
+                            )}
+                            {visit.dolor_eva != null && (
+                              <span
+                                className={`rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                  visit.dolor_eva >= 7
+                                    ? 'bg-red-100 text-red-900'
+                                    : visit.dolor_eva >= 4
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-emerald-100 text-emerald-900'
+                                }`}
+                              >
+                                EVA {visit.dolor_eva}/10
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 truncate text-sm font-medium text-slate-600">
+                            {visit.motivo_consulta ||
+                              visit.diagnostico ||
+                              visit.procedimientos.join(', ') ||
+                              'Consulta podológica'}
+                          </p>
+                        </div>
+                      </button>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleVisitExpanded(visit.id)}
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100"
+                        aria-label={expanded ? 'Contraer consulta' : 'Expandir consulta'}
+                      >
+                        {expanded ? (
+                          <ChevronUp className="h-5 w-5" />
+                        ) : (
+                          <ChevronDown className="h-5 w-5" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Row 2: Clean Dedicated Action Bar */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
                       {linkedTicket ? (
                         <button
                           type="button"
                           onClick={() => setViewingTicket(linkedTicket)}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-100 px-3 text-xs font-extrabold text-emerald-900 hover:bg-emerald-200"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-100 px-3 text-xs font-extrabold text-emerald-900 transition hover:bg-emerald-200"
                           title={`Ver comprobante ${linkedTicket.folio}`}
                         >
                           <CreditCard className="h-3.5 w-3.5" />
@@ -1385,7 +1405,7 @@ export function PatientDetailPage({
                                 visitId: visit.id,
                               })
                             }
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-extrabold text-amber-950 transition hover:bg-amber-100"
                             title="Cobrar esta consulta y ligar el comprobante automáticamente"
                           >
                             <CreditCard className="h-3.5 w-3.5" />
@@ -1397,7 +1417,7 @@ export function PatientDetailPage({
                         type="button"
                         disabled={downloadingVisitCompletePdfId === visit.id}
                         onClick={() => void handleDownloadVisitCompletePdf(visit)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 text-xs font-extrabold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 text-xs font-extrabold text-teal-900 transition hover:bg-teal-100 disabled:opacity-60"
                         title="Descargar resumen completo de esta consulta en PDF (incluye fotos, mapa podal con gráficos, signos y datos clínicos)"
                       >
                         <FileText className="h-3.5 w-3.5" />
@@ -1412,7 +1432,7 @@ export function PatientDetailPage({
                         type="button"
                         disabled={downloadingVisitPdfId === visit.id}
                         onClick={() => void handleDownloadVisitSummaryPdf(visit, false)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-60"
                         title="Descargar Hoja de Recomendaciones / Referencia en PDF"
                       >
                         <Download className="h-3.5 w-3.5" />
@@ -1429,7 +1449,7 @@ export function PatientDetailPage({
                         type="button"
                         disabled={downloadingVisitPdfId === visit.id}
                         onClick={() => void handleDownloadVisitSummaryPdf(visit, true)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3 text-xs font-extrabold text-white shadow-sm hover:brightness-95 disabled:opacity-60"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3 text-xs font-extrabold text-white shadow-sm transition hover:brightness-95 disabled:opacity-60"
                         title="Descarga el PDF de recomendaciones y abre WhatsApp con el mensaje listo"
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
@@ -1437,48 +1457,35 @@ export function PatientDetailPage({
                       </button>
 
                       {currentUser.role === 'podologa' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingVisit(visit);
-                            setVisitModalOpen(true);
-                          }}
-                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          <span>Editar</span>
-                        </button>
-                      )}
+                        <div className="ml-auto flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingVisit(visit);
+                              setVisitModalOpen(true);
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            <span>Editar</span>
+                          </button>
 
-                      {currentUser.role === 'podologa' && (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteVisit(visit)}
-                          className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-bold text-red-700 hover:bg-red-50"
-                          title="Eliminar consulta"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteVisit(visit)}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-2.5 text-xs font-bold text-red-700 transition hover:bg-red-50"
+                            title="Eliminar consulta"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
-
-                      <button
-                        type="button"
-                        onClick={() => toggleVisitExpanded(visit.id)}
-                        className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
-                        aria-label={expanded ? 'Contraer consulta' : 'Expandir consulta'}
-                      >
-                        {expanded ? (
-                          <ChevronUp className="h-5 w-5" />
-                        ) : (
-                          <ChevronDown className="h-5 w-5" />
-                        )}
-                      </button>
                     </div>
                   </div>
 
                   {/* Expanded Clinical Details */}
                   {expanded && (
-                    <div className="space-y-5 border-t border-slate-100 px-6 py-5">
+                    <div className="animate-accordion-open space-y-5 border-t border-slate-100 px-6 py-5">
                       {visit.procedimientos.length > 0 && (
                         <div>
                           <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -2200,7 +2207,7 @@ export function PatientDetailPage({
 
       {/* TAB 3: Personal Information & Responsible Family Member */}
       {activeTab === 'profile' && (
-        <div className="space-y-6">
+        <div className="animate-tab-enter space-y-6">
           <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
@@ -2269,6 +2276,16 @@ export function PatientDetailPage({
               <InfoField label="Antecedentes familiares" value={patient.antecedentes_familiares} />
               <InfoField label="Nota destacada de alerta clínica" value={patient.alerta_clinica_nota} />
             </div>
+
+            <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/80 px-4 py-3 text-xs font-semibold text-amber-950">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <p>
+                <strong>Aviso clínico sobre cirugías y antecedentes:</strong> En caso de que el
+                paciente o responsable no advierta sobre cirugías previas, padecimientos, alergias o
+                medicamentos, la profesional queda deslindada de cualquier complicación o
+                responsabilidad derivada de dicha omisión.
+              </p>
+            </div>
           </section>
 
           <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -2299,7 +2316,7 @@ export function PatientDetailPage({
 
       {/* TAB: FACTOR DE RIESGO (Semiannual 6-Month Sensitivity Assessments) */}
       {activeTab === 'risk' && (
-        <section className="space-y-4">
+        <section className="animate-tab-enter space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-teal-200 bg-teal-50/70 p-5 shadow-sm">
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-teal-700 text-white">

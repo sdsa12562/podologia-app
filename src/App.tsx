@@ -18,6 +18,7 @@ import { PatientDetailPage } from './pages/PatientDetailPage';
 import { PatientsPage } from './pages/PatientsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import type { AppSettings, User } from './types';
+import { setDictationEnabled, setLoyaltyThreshold } from './utils/appPrefs';
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
@@ -50,6 +51,10 @@ function applyUiSettings(settings: AppSettings) {
   document.documentElement.dataset.fontSize = settings.font_size;
   document.documentElement.dataset.borderStyle = settings.border_style || 'rounded';
   document.documentElement.dataset.accent = settings.accent_color || 'emerald';
+  setDictationEnabled(settings.dictation_enabled !== false);
+  if (typeof settings.loyalty_threshold === 'number') {
+    setLoyaltyThreshold(settings.loyalty_threshold);
+  }
   void window.podologiaAPI?.setTitleBarTheme?.(settings.theme === 'dark' ? 'dark' : 'light');
   try {
     window.localStorage.setItem(
@@ -61,6 +66,8 @@ function applyUiSettings(settings: AppSettings) {
         accent_color: settings.accent_color || 'emerald',
         custom_footer: settings.custom_footer,
         idle_lock_minutes: settings.idle_lock_minutes ?? 15,
+        dictation_enabled: settings.dictation_enabled !== false,
+        loyalty_threshold: settings.loyalty_threshold ?? 6,
       })
     );
   } catch {

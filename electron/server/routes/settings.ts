@@ -62,6 +62,8 @@ function readAllSettings() {
     clinic_email: getSetting('clinic_email', ''),
     clinic_web: getSetting('clinic_web', '@cuidandotuspies'),
     clinic_cedula: getSetting('clinic_cedula', ''),
+    loyalty_threshold: Math.max(2, Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)),
+    dictation_enabled: getSetting('dictation_enabled', '1') !== '0',
     auto_backup_mode: (getSetting('auto_backup_mode', 'smart') as 'smart' | 'full' | 'db_only'),
     backup_exclude_secrets: getSetting('backup_exclude_secrets', '1') === '1',
   };
@@ -103,6 +105,31 @@ router.put('/', (req, res) => {
   if (typeof body.accent_color === 'string' && VALID_ACCENT_COLORS.has(body.accent_color)) {
     setSetting('accent_color', body.accent_color);
     changed.push(`acento=${body.accent_color}`);
+  }
+  if (body.dictation_enabled !== undefined) {
+    const enabled = body.dictation_enabled === true || body.dictation_enabled === '1';
+    setSetting('dictation_enabled', enabled ? '1' : '0');
+    changed.push(`dictado_voz=${enabled ? 'on' : 'off'}`);
+  }
+  if (body.loyalty_threshold !== undefined) {
+    if (!isAdmin) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cambiar el límite del programa de lealtad.',
+      });
+      return;
+    }
+    const n = Number(body.loyalty_threshold);
+    if (!Number.isInteger(n) || n < 2 || n > 20) {
+      res.status(400).json({
+        error: 'La cantidad de consultas para lealtad debe ser un número entero entre 2 y 20.',
+      });
+      return;
+    }
+    setSetting('loyalty_threshold', String(n));
+    // Re-sync recompensa_disponible for any patient who already meets the new threshold
+    const db = getDb();
+    db.prepare('UPDATE patients SET recompensa_disponible = 1 WHERE contador_lealtad >= ?').run(n);
+    changed.push(`lealtad=${n}+1`);
   }
   if (typeof body.github_update_token === 'string') {
     if (!isAdmin) {

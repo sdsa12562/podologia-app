@@ -52,6 +52,11 @@ const VALID_FINDING_TYPES = new Set<PodogramaFindingType>([
   'dolor',
   'hallux_valgus',
   'dedos_garra',
+  'dedos_martillo',
+  'melanoma',
+  'melanoniquia',
+  'lunar_plantar',
+  'espolon',
   'otro',
 ]);
 

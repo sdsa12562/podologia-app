@@ -7,6 +7,7 @@ import type {
   PodogramaMarker,
   PodogramaView,
 } from '../types';
+import { VoiceDictationButton } from './VoiceDictationButton';
 
 export interface FindingToolMeta {
   type: PodogramaFindingType;
@@ -131,24 +132,45 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   },
   {
     type: 'dedos_garra',
-    label: 'Dedos en garra / martillo',
+    label: 'Dedos en garra',
     shortLabel: 'Dedos en garra',
     color: '#4f46e5',
     badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-300',
   },
   {
-    type: 'fisura',
-    label: 'Fisura / Grieta',
-    shortLabel: 'Fisura',
-    color: '#0d9488',
-    badgeClass: 'bg-teal-100 text-teal-900 border-teal-300',
+    type: 'dedos_martillo',
+    label: 'Dedos en martillo',
+    shortLabel: 'Dedos en martillo',
+    color: '#6366f1',
+    badgeClass: 'bg-indigo-100 text-indigo-950 border-indigo-400',
   },
   {
-    type: 'inflamacion',
-    label: 'Inflamación',
-    shortLabel: 'Inflamación',
-    color: '#2563eb',
-    badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
+    type: 'melanoma',
+    label: 'Melanoma',
+    shortLabel: 'Melanoma',
+    color: '#18181b',
+    badgeClass: 'bg-zinc-200 text-zinc-950 border-zinc-400',
+  },
+  {
+    type: 'melanoniquia',
+    label: 'Melanoniquia',
+    shortLabel: 'Melanoniquia',
+    color: '#581c87',
+    badgeClass: 'bg-purple-200 text-purple-950 border-purple-400',
+  },
+  {
+    type: 'lunar_plantar',
+    label: 'Lunar plantar',
+    shortLabel: 'Lunar plantar',
+    color: '#78350f',
+    badgeClass: 'bg-amber-200 text-amber-950 border-amber-500',
+  },
+  {
+    type: 'espolon',
+    label: 'Espolón',
+    shortLabel: 'Espolón',
+    color: '#0369a1',
+    badgeClass: 'bg-sky-200 text-sky-950 border-sky-400',
   },
   {
     type: 'otro',
@@ -159,9 +181,27 @@ export const PODOLOGIA_FINDING_TOOLS: FindingToolMeta[] = [
   },
 ];
 
+const LEGACY_FINDING_META: Partial<Record<PodogramaFindingType, FindingToolMeta>> = {
+  fisura: {
+    type: 'fisura',
+    label: 'Fisura / Grieta',
+    shortLabel: 'Fisura',
+    color: '#0d9488',
+    badgeClass: 'bg-teal-100 text-teal-900 border-teal-300',
+  },
+  inflamacion: {
+    type: 'inflamacion',
+    label: 'Inflamación',
+    shortLabel: 'Inflamación',
+    color: '#2563eb',
+    badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
+  },
+};
+
 export function getFindingMeta(type: PodogramaFindingType): FindingToolMeta {
   return (
     PODOLOGIA_FINDING_TOOLS.find((t) => t.type === type) ??
+    LEGACY_FINDING_META[type] ??
     PODOLOGIA_FINDING_TOOLS[PODOLOGIA_FINDING_TOOLS.length - 1]
   );
 }
@@ -598,9 +638,22 @@ export function PodogramaEditor({
 
       {!readOnly && onChange && (
         <div>
-          <label className="mb-1 block text-xs font-bold text-slate-600">
-            Observaciones generales del mapa podal
-          </label>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label className="text-xs font-bold text-slate-600">
+              Observaciones generales del mapa podal
+            </label>
+            <VoiceDictationButton
+              size="sm"
+              onTranscript={(t) =>
+                onChange({
+                  ...value,
+                  observaciones: value.observaciones?.trim()
+                    ? `${value.observaciones.trim()} ${t}`
+                    : t,
+                })
+              }
+            />
+          </div>
           <input
             type="text"
             value={value.observaciones ?? ''}

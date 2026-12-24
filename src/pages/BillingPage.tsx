@@ -30,6 +30,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { SkeletonKpiGrid, SkeletonTableRows } from '../components/Skeletons';
 import { toast } from '../components/ToastProvider';
+import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   CashRegisterReport,
@@ -453,9 +454,13 @@ export function BillingPage({
     };
   }, [patientQuery, selectedPatient]);
 
+  const [loyaltyThreshold, setLoyaltyThresholdState] = useState<number>(() => getLoyaltyThreshold());
+  useEffect(() => subscribeLoyaltyThreshold(setLoyaltyThresholdState), []);
+
   const isSelectedPatientLoyaltyEligible = Boolean(
     selectedPatient &&
-      (selectedPatient.recompensa_disponible === 1 || selectedPatient.contador_lealtad >= 6)
+      (selectedPatient.recompensa_disponible === 1 ||
+        selectedPatient.contador_lealtad >= loyaltyThreshold)
   );
 
   // Auto-enable Loyalty 6+1 reward whenever an eligible (6/6) patient is selected
@@ -1275,7 +1280,7 @@ export function BillingPage({
                                 : 'bg-white text-emerald-800'
                           }`}
                         >
-                          {isLoyaltyFreeSvc ? '$0.00 · 6+1' : formatMxn(displayPrice)}
+                          {isLoyaltyFreeSvc ? `$0.00 · ${loyaltyThreshold}+1` : formatMxn(displayPrice)}
                         </span>
                       </button>
                       {isAdmin && (
@@ -1385,7 +1390,9 @@ export function BillingPage({
                             {isFreeByLoyalty ? (
                               <>
                                 <span className="line-through">{formatMxn(line.precio_unitario)}</span>{' '}
-                                <span className="font-extrabold text-emerald-700">$0.00 (Lealtad 6+1)</span>
+                                <span className="font-extrabold text-emerald-700">
+                                  $0.00 (Lealtad {loyaltyThreshold}+1)
+                                </span>
                               </>
                             ) : (
                               `${formatMxn(lineUnit)} c/u`
@@ -1430,8 +1437,8 @@ export function BillingPage({
                     className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
                   />
                   <span className="text-xs font-bold text-emerald-900">
-                    Recompensa Lealtad 6+1 activa — Servicios en $0.00 (productos de inventario se
-                    cobran normal)
+                    Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00 (productos
+                    de inventario se cobran normal)
                   </span>
                 </label>
               )}

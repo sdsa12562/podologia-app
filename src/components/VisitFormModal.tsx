@@ -50,6 +50,7 @@ import type {
   VisitPayload,
   VisitPhoto,
 } from '../types';
+import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { BeforeAfterCurtain, ZoomableImageModal } from './BeforeAfterCurtain';
 import {
@@ -421,7 +422,13 @@ export function VisitFormModal({
     initialVisit?.procedimientos ?? []
   );
   const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
-  const [customProcedure, setCustomProcedure] = useState('');
+  const [customTreatments, setCustomTreatments] = useState<
+    Array<{ id: string; nombre: string; precio: number }>
+  >([]);
+  const [otroModalOpen, setOtroModalOpen] = useState(false);
+  const [otroNameInput, setOtroNameInput] = useState('');
+  const [otroPriceInput, setOtroPriceInput] = useState('');
+  const [otroError, setOtroError] = useState<string | null>(null);
   const [podograma, setPodograma] = useState<PodogramaData>(
     initialVisit?.podograma ?? { markers: [], observaciones: '' }
   );
@@ -517,9 +524,16 @@ export function VisitFormModal({
   const [servicesCatalog, setServicesCatalog] = useState<ServiceCatalogItem[]>([]);
   const [retailProducts, setRetailProducts] = useState<InventoryItem[]>([]);
   const [cart, setCart] = useState<CheckoutCartLine[]>([]);
+  const [loyaltyThreshold, setLoyaltyThresholdState] = useState<number>(() =>
+    getLoyaltyThreshold()
+  );
+  useEffect(() => subscribeLoyaltyThreshold(setLoyaltyThresholdState), []);
   const isLoyaltyEligible =
-    patient.recompensa_disponible === 1 || patient.contador_lealtad >= 6;
+    patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
   const [useLoyaltyReward, setUseLoyaltyReward] = useState<boolean>(isLoyaltyEligible);
+  useEffect(() => {
+    setUseLoyaltyReward(isLoyaltyEligible);
+  }, [isLoyaltyEligible]);
   const [descuentoInput, setDescuentoInput] = useState('');
   const [montoPagadoInput, setMontoPagadoInput] = useState('0.00');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
@@ -843,13 +857,38 @@ export function VisitFormModal({
     );
   }
 
-  function addCustomProcedure() {
-    const cleaned = customProcedure.trim();
-    if (!cleaned) return;
-    if (!procedimientos.some((p) => p.toLowerCase() === cleaned.toLowerCase())) {
-      setProcedimientos((prev) => [...prev, cleaned]);
+  function handleConfirmOtroTreatment(e: React.FormEvent) {
+    e.preventDefault();
+    setOtroError(null);
+    const cleanedName = otroNameInput.trim();
+    const parsedPrice = parseMoneyInput(otroPriceInput);
+    if (!cleanedName) {
+      setOtroError('Escribe el nombre del tratamiento.');
+      return;
     }
-    setCustomProcedure('');
+    if (!otroPriceInput.trim() || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      setOtroError('Escribe un precio válido mayor o igual a $0.00.');
+      return;
+    }
+    const label = `Otro: ${cleanedName}`;
+    const entry = {
+      id: `otro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nombre: cleanedName,
+      precio: round2(parsedPrice),
+    };
+    setCustomTreatments((prev) => [...prev, entry]);
+    setProcedimientos((prev) =>
+      prev.some((p) => p.toLowerCase() === label.toLowerCase()) ? prev : [...prev, label]
+    );
+    setOtroNameInput('');
+    setOtroPriceInput('');
+    setOtroModalOpen(false);
+  }
+
+  function removeCustomTreatment(entryId: string, nombre: string) {
+    const label = `Otro: ${nombre}`;
+    setCustomTreatments((prev) => prev.filter((c) => c.id !== entryId));
+    setProcedimientos((prev) => prev.filter((p) => p.toLowerCase() !== label.toLowerCase()));
   }
 
   async function handleLoadPreviousPodograma() {
@@ -947,7 +986,15 @@ export function VisitFormModal({
         precio_unitario: getEffectiveServicePrice(svc, patient),
       };
     });
-    setCart(lines);
+    const customLines: CheckoutCartLine[] = customTreatments.map((ct) => ({
+      key: `custom-${ct.id}`,
+      item_tipo: 'servicio',
+      reference_id: null,
+      descripcion: `Otro: ${ct.nombre}`,
+      cantidad: 1,
+      precio_unitario: ct.precio,
+    }));
+    setCart([...lines, ...customLines]);
   }
 
   async function handlePickStagedPhoto(
@@ -1680,9 +1727,15 @@ export function VisitFormModal({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">
-                        Motivo / Enfermedad actual
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Motivo / Enfermedad actual
+                        </label>
+                        <VoiceDictationButton
+                          size="sm"
+                          onTranscript={(t) => appendDictation(setConsentEnfermedad, t)}
+                        />
+                      </div>
                       <input
                         type="text"
                         value={consentEnfermedad}
@@ -1729,9 +1782,15 @@ export function VisitFormModal({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Riesgos explicados al paciente
-                    </label>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Riesgos explicados al paciente
+                      </label>
+                      <VoiceDictationButton
+                        size="sm"
+                        onTranscript={(t) => appendDictation(setConsentRiesgos, t)}
+                      />
+                    </div>
                     <textarea
                       rows={2}
                       value={consentRiesgos}
@@ -2522,9 +2581,29 @@ export function VisitFormModal({
                     );
                   })}
 
+                  {customTreatments.map((ct) => (
+                    <button
+                      key={ct.id}
+                      type="button"
+                      onClick={() => removeCustomTreatment(ct.id, ct.nombre)}
+                      title="Toca para quitar"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>
+                        Otro: {ct.nombre} ({formatMxn(ct.precio)})
+                      </span>
+                      <X className="h-3.5 w-3.5 opacity-80" />
+                    </button>
+                  ))}
+
                   {procedimientos
                     .filter((p) => {
                       const activeList = servicesCatalog.filter((s) => s.activo === 1);
+                      const isCustom = customTreatments.some(
+                        (ct) => normText(`Otro: ${ct.nombre}`) === normText(p)
+                      );
+                      if (isCustom) return false;
                       if (activeList.length > 0) {
                         return !activeList.some((s) => normText(s.nombre) === normText(p));
                       }
@@ -2541,29 +2620,20 @@ export function VisitFormModal({
                         <span>{proc}</span>
                       </button>
                     ))}
-                </div>
 
-                <div className="flex gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={customProcedure}
-                    onChange={(e) => setCustomProcedure(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        addCustomProcedure();
-                      }
-                    }}
-                    placeholder="Agregar otro procedimiento personalizado..."
-                    className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
+                  {/* Special "Otro" chip that opens a Name + Price popup modal */}
                   <button
                     type="button"
-                    onClick={addCustomProcedure}
-                    className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                    onClick={() => {
+                      setOtroError(null);
+                      setOtroNameInput('');
+                      setOtroPriceInput('');
+                      setOtroModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-extrabold text-emerald-900 transition hover:border-emerald-600 hover:bg-emerald-100"
                   >
-                    <Plus className="h-4 w-4" />
-                    <span>Agregar</span>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Otro</span>
                   </button>
                 </div>
               </div>
@@ -3412,7 +3482,7 @@ export function VisitFormModal({
                           >
                             <span className="truncate">{svc.nombre}</span>
                             <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 font-extrabold text-emerald-800 shadow-sm">
-                              {isFreeLoyalty ? '$0.00 · 6+1' : formatMxn(price)}
+                              {isFreeLoyalty ? `$0.00 · ${loyaltyThreshold}+1` : formatMxn(price)}
                             </span>
                           </button>
                         );
@@ -3480,7 +3550,7 @@ export function VisitFormModal({
                                       {formatMxn(line.precio_unitario)}
                                     </span>{' '}
                                     <span className="font-extrabold text-emerald-700">
-                                      $0.00 (Lealtad 6+1)
+                                      $0.00 (Lealtad {loyaltyThreshold}+1)
                                     </span>
                                   </>
                                 ) : (
@@ -3523,8 +3593,8 @@ export function VisitFormModal({
                         className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
                       />
                       <span className="text-[11px] font-bold text-emerald-900">
-                        Recompensa Lealtad 6+1 activa — Servicios en $0.00 (productos se cobran
-                        normal)
+                        Recompensa Lealtad {loyaltyThreshold}+1 activa — Servicios en $0.00
+                        (productos se cobran normal)
                       </span>
                     </label>
                   )}
@@ -3921,6 +3991,94 @@ export function VisitFormModal({
             badgeClassName={zoomPhotoPreview.badgeClassName}
             onClose={() => setZoomPhotoPreview(null)}
           />
+        )}
+
+        {/* Special "Otro" Treatment Popup Modal (Name + Price) */}
+        {otroModalOpen && (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setOtroModalOpen(false)}
+          >
+            <form
+              onSubmit={handleConfirmOtroTreatment}
+              onClick={(e) => e.stopPropagation()}
+              className="animate-modal-pop w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Otro tratamiento / procedimiento
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setOtroModalOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {otroError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800">
+                  {otroError}
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Nombre del tratamiento *
+                  </label>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) =>
+                      setOtroNameInput((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                    }
+                  />
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  value={otroNameInput}
+                  onChange={(e) => setOtroNameInput(e.target.value)}
+                  placeholder="Ej. Curación especial, retiro de fibra..."
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Precio (MXN) *
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={otroPriceInput}
+                  onChange={(e) => setOtroPriceInput(sanitizeMoneyInput(e.target.value))}
+                  placeholder="Ej. 350.00"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-extrabold tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOtroModalOpen(false)}
+                  className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Agregar al tratamiento y cobro</span>
+                </button>
+              </div>
+            </form>
+          </div>
         )}
 
         {/* Unsaved-changes guard overlay */}

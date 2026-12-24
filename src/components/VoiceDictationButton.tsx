@@ -1,5 +1,6 @@
 import { Mic, MicOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { getDictationEnabled, subscribeDictationEnabled } from '../utils/appPrefs';
 
 interface SpeechRecognitionEventLike {
   resultIndex: number;
@@ -58,17 +59,23 @@ function syncFieldValueToReact(field: HTMLInputElement | HTMLTextAreaElement, va
 
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
+  /** 'md' for primary clinical notes; 'sm' for compact non-intrusive optional fields */
+  size?: 'md' | 'sm';
 }
 
 /**
  * Compact icon-only microphone dictation button.
+ * - Respects the global Settings toggle to disable/hide dictation completely.
  * - Uses onMouseDown preventDefault so clicking Start/Stop NEVER steals focus from the
  *   active input/textarea (which would otherwise cancel Windows Voice Typing's utterance).
  * - Syncs the final DOM value back into React state on stop so dictated text is always saved.
  */
-export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps) {
+export function VoiceDictationButton({ onTranscript, size = 'md' }: VoiceDictationButtonProps) {
+  const [dictationAllowed, setDictationAllowed] = useState<boolean>(() => getDictationEnabled());
   const [listening, setListening] = useState(false);
   const [stopping, setStopping] = useState(false);
+
+  useEffect(() => subscribeDictationEnabled(setDictationAllowed), []);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const activeFieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const latestDictatedValueRef = useRef<string | null>(null);
@@ -234,6 +241,13 @@ export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps
     }
   }
 
+  if (!dictationAllowed) {
+    return null;
+  }
+
+  const sizeClasses = size === 'sm' ? 'h-6 w-6' : 'h-8 w-8';
+  const iconClasses = size === 'sm' ? 'h-3 w-3' : 'h-4 w-4';
+
   return (
     <button
       ref={btnRef}
@@ -246,13 +260,15 @@ export function VoiceDictationButton({ onTranscript }: VoiceDictationButtonProps
       disabled={stopping}
       aria-label={listening ? 'Detener dictado y conservar texto' : 'Dictar por voz'}
       title={listening ? 'Toca para detener el dictado y conservar lo dictado' : 'Dictar por voz'}
-      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition disabled:opacity-70 ${
+      className={`keep-circle inline-flex ${sizeClasses} shrink-0 items-center justify-center rounded-full border transition-all duration-150 disabled:opacity-70 ${
         listening
           ? 'animate-pulse border-red-600 bg-red-600 text-white shadow-sm'
-          : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+          : size === 'sm'
+            ? 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'
+            : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
       }`}
     >
-      {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+      {listening ? <MicOff className={iconClasses} /> : <Mic className={iconClasses} />}
     </button>
   );
 }

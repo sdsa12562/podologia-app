@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Award,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -12,6 +13,8 @@ import {
   KeyRound,
   Lock,
   MessageCircle,
+  Mic,
+  MicOff,
   Moon,
   Palette,
   PenTool,
@@ -39,6 +42,7 @@ import type {
   UpdateProgressEvent,
   User,
 } from '../types';
+import { setDictationEnabled, setLoyaltyThreshold } from '../utils/appPrefs';
 import { SetupGuidesModal } from './SetupGuidesModal';
 import { SignaturePad } from './SignaturePad';
 import { toast } from './ToastProvider';
@@ -212,7 +216,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.3.1');
+  const [appVersion, setAppVersion] = useState<string>('1.4.0');
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
     initialTab ?? 'appearance'
   );
@@ -1114,6 +1118,57 @@ export function SettingsModal({
               </div>
             </section>
           </div>
+
+          {/* Section 1C: Dictado por voz (Micrófono) toggle */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                    settings.dictation_enabled !== false
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-slate-200 text-slate-500'
+                  }`}
+                >
+                  {settings.dictation_enabled !== false ? (
+                    <Mic className="h-5 w-5" />
+                  ) : (
+                    <MicOff className="h-5 w-5" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Dictado por voz (botón de micrófono)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Muestra u oculta el botón del micrófono en todos los campos de texto de la
+                    aplicación.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingPref}
+                onClick={() => {
+                  const next = settings.dictation_enabled === false;
+                  setDictationEnabled(next);
+                  void handleUpdatePreference(
+                    { dictation_enabled: next },
+                    next
+                      ? 'Botón de micrófono activado en los campos de texto.'
+                      : 'Botón de micrófono desactivado y oculto.'
+                  );
+                }}
+                className={`min-h-[42px] rounded-xl px-4 text-xs font-extrabold transition ${
+                  settings.dictation_enabled !== false
+                    ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {settings.dictation_enabled !== false ? 'Activo (Visible)' : 'Desactivado (Oculto)'}
+              </button>
+            </div>
+          </section>
           </>
           )}
 
@@ -1172,9 +1227,72 @@ export function SettingsModal({
           </section>
           )}
 
-          {/* TAB 2A: CLÍNICA Y FIRMA — Clinic Metadata + Custom Footer */}
+          {/* TAB 2A: CLÍNICA Y FIRMA — Loyalty Program + Clinic Metadata + Custom Footer */}
           {activeSettingsTab === 'clinic' && (
           <>
+          {/* Configurable Loyalty Program Threshold */}
+          <section className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                  <Award className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Programa de Lealtad ({settings.loyalty_threshold ?? 6}+1)
+                    </h3>
+                    {!isAdmin && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                        Solo Administradora
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Define cuántas consultas pagadas necesita un paciente para obtener su siguiente
+                    servicio clínico en $0.00 (productos de inventario se cobran normal).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!isAdmin || savingPref || (settings.loyalty_threshold ?? 6) <= 2}
+                  onClick={() => {
+                    const next = Math.max(2, (settings.loyalty_threshold ?? 6) - 1);
+                    setLoyaltyThreshold(next);
+                    void handleUpdatePreference(
+                      { loyalty_threshold: next },
+                      `Programa de Lealtad actualizado a ${next}+1 (${next + 1}ª consulta gratis).`
+                    );
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  −
+                </button>
+                <span className="min-w-[84px] rounded-xl border border-emerald-300 bg-white px-3 py-2 text-center text-sm font-extrabold tabular-nums text-emerald-900">
+                  {settings.loyalty_threshold ?? 6} consultas
+                </span>
+                <button
+                  type="button"
+                  disabled={!isAdmin || savingPref || (settings.loyalty_threshold ?? 6) >= 20}
+                  onClick={() => {
+                    const next = Math.min(20, (settings.loyalty_threshold ?? 6) + 1);
+                    setLoyaltyThreshold(next);
+                    void handleUpdatePreference(
+                      { loyalty_threshold: next },
+                      `Programa de Lealtad actualizado a ${next}+1 (${next + 1}ª consulta gratis).`
+                    );
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-extrabold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </section>
+
           <section className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-bold text-slate-900">Datos de la clínica y Cédula profesional</h3>

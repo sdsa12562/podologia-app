@@ -33,6 +33,7 @@ import type {
   PatientFilter,
   PatientPayload,
   PatientRiskAssessmentsResponse,
+  PatientSort,
   PatientsListResponse,
   PhotoComparison,
   PhotoMoment,
@@ -233,6 +234,7 @@ export const apiClient = {
     q?: string;
     filter?: PatientFilter;
     letter?: string;
+    sort?: PatientSort;
   } = {}): Promise<PatientsListResponse> {
     const searchParams = new URLSearchParams();
     if (params.q && params.q.trim()) {
@@ -243,6 +245,9 @@ export const apiClient = {
     }
     if (params.letter) {
       searchParams.set('letter', params.letter);
+    }
+    if (params.sort && params.sort !== 'az') {
+      searchParams.set('sort', params.sort);
     }
     const qs = searchParams.toString();
     return request<PatientsListResponse>(`/api/patients${qs ? `?${qs}` : ''}`);

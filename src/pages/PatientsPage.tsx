@@ -1,6 +1,7 @@
 import {
   AlertOctagon,
   AlertTriangle,
+  ArrowUpDown,
   Calendar,
   ChevronRight,
   CircleDollarSign,
@@ -32,6 +33,7 @@ import type {
   Patient,
   PatientFilter,
   PatientPayload,
+  PatientSort,
   PatientSummaryCounts,
   UserRole,
 } from '../types';
@@ -77,6 +79,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<PatientFilter>('all');
   const [activeLetter, setActiveLetter] = useState<string>('');
+  const [sortBy, setSortBy] = useState<PatientSort>('az');
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -126,10 +129,10 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
   }, []);
 
   const fetchPatients = useCallback(
-    async (q: string, filter: PatientFilter, letter: string) => {
+    async (q: string, filter: PatientFilter, letter: string, sort: PatientSort) => {
       setError(null);
       try {
-        const res = await apiClient.listPatients({ q, filter, letter });
+        const res = await apiClient.listPatients({ q, filter, letter, sort });
         setPatients(res.patients);
         setSummary(res.summary);
         setElapsedMs(res.elapsedMs);
@@ -148,10 +151,10 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void fetchPatients(searchQuery, activeFilter, activeLetter);
+      void fetchPatients(searchQuery, activeFilter, activeLetter, sortBy);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, activeFilter, activeLetter, fetchPatients]);
+  }, [searchQuery, activeFilter, activeLetter, sortBy, fetchPatients]);
 
   async function handleCreatePatient(payload: PatientPayload) {
     const created = await apiClient.createPatient(payload);
@@ -436,10 +439,27 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
               : `${patients.length} expedientes encontrados`}
           {activeLetter ? ` · Apellido con "${activeLetter}"` : ''}
         </p>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {elapsedMs !== null && !loading && (
             <span className="font-mono text-xs text-slate-400">Búsqueda en {elapsedMs} ms</span>
           )}
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 shadow-sm">
+            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <label htmlFor="patients-sort-select" className="sr-only">
+              Ordenar expedientes
+            </label>
+            <select
+              id="patients-sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as PatientSort)}
+              className="bg-transparent pr-1 text-xs font-bold text-slate-700 focus:outline-none"
+            >
+              <option value="az">Orden: A → Z</option>
+              <option value="za">Orden: Z → A</option>
+              <option value="newest">Más recientes</option>
+              <option value="oldest">Más antiguos</option>
+            </select>
+          </div>
           <div
             className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-sm"
             role="group"
@@ -527,7 +547,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
           </div>
         </div>
       ) : (
-        <div className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
+        <div className={`animate-tab-enter ${density === 'compact' ? 'space-y-1.5' : 'space-y-3'}`}>
           {patients.map((patient) => {
             const hasDiabetes = patient.tiene_diabetes === 1;
             const hasAnticoag = patient.toma_anticoagulantes === 1;
@@ -703,7 +723,7 @@ export function PatientsPage({ currentUserRole, onOpenPatient, onNavigate }: Pat
         onClose={() => setShowImportModal(false)}
         onImported={(count) => {
           toast.success(`${count} expediente(s) importado(s) correctamente.`);
-          void fetchPatients(searchQuery, activeFilter, activeLetter);
+          void fetchPatients(searchQuery, activeFilter, activeLetter, sortBy);
         }}
       />
     </div>

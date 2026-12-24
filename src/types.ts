@@ -101,6 +101,8 @@ export interface PatientPayload {
   whatsapp_opt_out?: boolean;
 }
 
+export type PatientSort = 'az' | 'za' | 'newest' | 'oldest';
+
 export type PatientFilter =
   | 'all'
   | 'active'
@@ -156,6 +158,11 @@ export type PodogramaFindingType =
   | 'dolor'
   | 'hallux_valgus'
   | 'dedos_garra'
+  | 'dedos_martillo'
+  | 'melanoma'
+  | 'melanoniquia'
+  | 'lunar_plantar'
+  | 'espolon'
   | 'otro';
 
 export interface PodogramaMarker {
@@ -682,6 +689,8 @@ export interface AppSettings {
   clinic_email?: string;
   clinic_web?: string;
   clinic_cedula?: string;
+  loyalty_threshold?: number;
+  dictation_enabled?: boolean;
   auto_backup_mode?: 'smart' | 'full' | 'db_only';
   backup_exclude_secrets?: boolean;
 }

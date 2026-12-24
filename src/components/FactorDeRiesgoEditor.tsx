@@ -13,7 +13,7 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   DiapasonPinpointMarker,
   DopplerWaveType,
@@ -462,6 +462,33 @@ export function FactorDeRiesgoEditor({
   }>({ foot: 'derecho', site: 'pulpejo_1er_dedo' });
 
   const [selectedDiapasonId, setSelectedDiapasonId] = useState<string>('primary-derecho');
+  const [selectedPulseKey, setSelectedPulseKey] = useState<
+    'pulso_pedio' | 'pulso_tibial_posterior' | null
+  >(null);
+  const [shineKey, setShineKey] = useState<string | null>(null);
+  const shineTimerRef = useRef<number | null>(null);
+
+  function triggerShine(targetKey: string) {
+    if (shineTimerRef.current !== null) {
+      window.clearTimeout(shineTimerRef.current);
+    }
+    setShineKey(null);
+    window.requestAnimationFrame(() => {
+      setShineKey(targetKey);
+      shineTimerRef.current = window.setTimeout(() => {
+        setShineKey((curr) => (curr === targetKey ? null : curr));
+      }, 820);
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      if (shineTimerRef.current !== null) {
+        window.clearTimeout(shineTimerRef.current);
+      }
+    };
+  }, []);
+
   const [vascularIndicesOpen, setVascularIndicesOpen] = useState<boolean>(() =>
     Boolean(
       value.pulsos?.itb_derecho ||
@@ -673,7 +700,10 @@ export function FactorDeRiesgoEditor({
                           <button
                             key={site.key}
                             type="button"
-                            onClick={() => setSelectedMono({ foot, site: site.key })}
+                            onClick={() => {
+                              setSelectedMono({ foot, site: site.key });
+                              triggerShine(`mono-${foot}-${site.key}`);
+                            }}
                             style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
                             className={`group keep-circle absolute z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-xs font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
                               res.status,
@@ -743,13 +773,17 @@ export function FactorDeRiesgoEditor({
                     const res = evaluateTrials(trials);
                     const isSelected =
                       selectedMono.foot === foot && selectedMono.site === site.key;
+                    const monoKey = `mono-${foot}-${site.key}`;
+                    const isShining = shineKey === monoKey;
                     return (
                       <div
                         key={site.key}
                         onClick={() => setSelectedMono({ foot, site: site.key })}
-                        className={`rounded-xl border bg-white px-3 py-2 transition ${
+                        className={`rounded-xl border bg-white px-3 py-2 transition-all duration-200 ${
+                          isShining ? 'animate-section-shine ' : ''
+                        }${
                           isSelected
-                            ? 'border-teal-500 ring-2 ring-teal-200'
+                            ? 'border-teal-500 ring-2 ring-teal-300 shadow-sm'
                             : 'border-slate-200 hover:border-slate-300'
                         }`}
                       >
@@ -853,6 +887,7 @@ export function FactorDeRiesgoEditor({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedDiapasonId(primaryId);
+                        triggerShine(`diap-${primaryId}`);
                       }}
                       style={{ left: `${primaryPos.x}%`, top: `${primaryPos.y}%` }}
                       className={`group keep-circle absolute z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
@@ -878,6 +913,7 @@ export function FactorDeRiesgoEditor({
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedDiapasonId(m.id);
+                            triggerShine(`diap-${m.id}`);
                           }}
                           style={{ left: `${m.x}%`, top: `${m.y}%` }}
                           className={`group keep-circle absolute z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 text-[10px] font-extrabold transition duration-150 hover:z-[60] focus-visible:z-[60] ${statusPinClasses(
@@ -905,13 +941,16 @@ export function FactorDeRiesgoEditor({
               const primaryId = `primary-${foot}`;
               const res = evaluateTrials(value.diapason[foot]);
               const isSelected = selectedDiapasonId === primaryId;
+              const isShining = shineKey === `diap-${primaryId}`;
               return (
                 <div
                   key={foot}
                   onClick={() => setSelectedDiapasonId(primaryId)}
-                  className={`rounded-2xl border bg-slate-50/70 p-3.5 transition ${
+                  className={`rounded-2xl border bg-slate-50/70 p-3.5 transition-all duration-200 ${
+                    isShining ? 'animate-section-shine ' : ''
+                  }${
                     isSelected
-                      ? 'border-indigo-500 ring-2 ring-indigo-200'
+                      ? 'border-indigo-500 ring-2 ring-indigo-300 shadow-sm'
                       : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
@@ -1030,7 +1069,37 @@ export function FactorDeRiesgoEditor({
         </div>
 
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          {/* Anatomical Pulse Palpation Guides */}
+          {/* Anatomical Pulse Palpation Guides (Interactive with live bilateral feedback + section shine) */}
+          {(() => {
+            const pulsePinStyle = (key: 'pulso_pedio' | 'pulso_tibial_posterior') => {
+              const pd = pulsos[key].derecho;
+              const pi = pulsos[key].izquierdo;
+              const isSel = selectedPulseKey === key;
+              const ring = isSel ? ' ring-4 ring-teal-300/80 scale-110' : '';
+              if (pd === 'ausente' || pi === 'ausente') {
+                return `bg-red-600 border-white text-white shadow-md${ring}`;
+              }
+              if (pd === 'debil' || pi === 'debil') {
+                return `bg-amber-500 border-white text-white shadow-md${ring}`;
+              }
+              if (pd === 'presente' || pi === 'presente') {
+                return `bg-emerald-600 border-white text-white shadow-md${ring}`;
+              }
+              return `bg-teal-600 border-white text-white shadow-md${ring}`;
+            };
+            const pulseTooltip = (
+              label: string,
+              key: 'pulso_pedio' | 'pulso_tibial_posterior'
+            ) => {
+              const fmt = (v: PulseStatus | null) =>
+                v === 'presente' ? 'Presente' : v === 'debil' ? 'Débil' : v === 'ausente' ? 'Ausente' : '—';
+              const pd = pulsos[key].derecho;
+              const pi = pulsos[key].izquierdo;
+              if (!pd && !pi) return `${label} · Toca para registrar`;
+              return `${label} · PD: ${fmt(pd)} · PI: ${fmt(pi)}`;
+            };
+
+            return (
           <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 xl:col-span-5">
             {/* Pulso pedio on dorsal foot */}
             <div className="flex flex-col items-center">
@@ -1044,15 +1113,22 @@ export function FactorDeRiesgoEditor({
                   draggable={false}
                   className="pointer-events-none h-full w-full rounded-2xl object-cover"
                 />
-                <div
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPulseKey('pulso_pedio');
+                    triggerShine('pulse-pulso_pedio');
+                  }}
                   style={{ left: '48%', top: '49%' }}
-                  className="group keep-circle absolute z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:z-[60] hover:scale-125"
+                  className={`group keep-circle absolute z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 transition-all duration-150 hover:z-[60] focus-visible:z-[60] hover:scale-125 ${pulsePinStyle(
+                    'pulso_pedio'
+                  )}`}
                 >
                   <span className="keep-circle h-2 w-2 rounded-full bg-white" />
                   <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
-                    Pulso pedio
+                    {pulseTooltip('Pulso pedio', 'pulso_pedio')}
                   </span>
-                </div>
+                </button>
               </div>
               <p className="mt-2 text-center text-xs font-extrabold text-slate-900">Pulso pedio</p>
               <p className="mt-0.5 text-center text-[10px] leading-tight text-slate-500">
@@ -1072,15 +1148,22 @@ export function FactorDeRiesgoEditor({
                   draggable={false}
                   className="pointer-events-none h-full w-full rounded-2xl object-contain bg-white"
                 />
-                <div
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPulseKey('pulso_tibial_posterior');
+                    triggerShine('pulse-pulso_tibial_posterior');
+                  }}
                   style={{ left: '77%', top: '57%' }}
-                  className="group keep-circle absolute z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-teal-600 shadow-md transition-transform duration-150 hover:z-[60] hover:scale-125"
+                  className={`group keep-circle absolute z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 transition-all duration-150 hover:z-[60] focus-visible:z-[60] hover:scale-125 ${pulsePinStyle(
+                    'pulso_tibial_posterior'
+                  )}`}
                 >
                   <span className="keep-circle h-2 w-2 rounded-full bg-white" />
                   <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
-                    Pulso tibial posterior
+                    {pulseTooltip('Pulso tibial posterior', 'pulso_tibial_posterior')}
                   </span>
-                </div>
+                </button>
               </div>
               <p className="mt-2 text-center text-xs font-extrabold text-slate-900">
                 Tibial posterior
@@ -1090,6 +1173,8 @@ export function FactorDeRiesgoEditor({
               </p>
             </div>
           </div>
+            );
+          })()}
 
           {/* Bilateral Pulse Selectors */}
           <div className="space-y-3 xl:col-span-7">
@@ -1098,10 +1183,20 @@ export function FactorDeRiesgoEditor({
                 { key: 'pulso_pedio', label: 'Pulso pedio' },
                 { key: 'pulso_tibial_posterior', label: 'Pulso tibial posterior' },
               ] as const
-            ).map((pulse) => (
+            ).map((pulse) => {
+              const isSelected = selectedPulseKey === pulse.key;
+              const isShining = shineKey === `pulse-${pulse.key}`;
+              return (
               <div
                 key={pulse.key}
-                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5"
+                onClick={() => setSelectedPulseKey(pulse.key)}
+                className={`rounded-2xl border bg-slate-50/70 p-3.5 transition-all duration-200 ${
+                  isShining ? 'animate-section-shine ' : ''
+                }${
+                  isSelected
+                    ? 'border-teal-500 ring-2 ring-teal-300 shadow-sm'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
               >
                 <p className="mb-2.5 text-xs font-extrabold text-slate-900">{pulse.label}</p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1151,7 +1246,8 @@ export function FactorDeRiesgoEditor({
                   })}
                 </div>
               </div>
-            ))}
+              );
+            })}
 
             {/* Optional Vascular Indices (ITB, IDB, Doppler) */}
             {vascularIndicesOpen && (

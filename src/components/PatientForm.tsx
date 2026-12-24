@@ -11,6 +11,7 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import type { DuplicatePatientMatch, Patient, PatientPayload, UserRole } from '../types';
+import { VoiceDictationButton } from './VoiceDictationButton';
 
 interface PatientFormProps {
   initialPatient?: Patient | null;
@@ -184,12 +185,8 @@ function getMissingAlertFields(form: PatientPayload): string[] {
   if (form.tiene_hipertension && !form.hipertension_detalle.trim())
     missing.push('Detalle de hipertensión');
   if (form.tiene_leucemia && !form.leucemia_detalle.trim()) missing.push('Detalle de leucemia');
-  if (!form.alergias_medicamentos.trim()) missing.push('Alergias a medicamentos o materiales');
-  if (!form.operaciones.trim()) missing.push('Cirugías / Operaciones previas');
-  if (!form.fracturas.trim()) missing.push('Fracturas previas');
-  if (!form.otros_padecimientos.trim()) missing.push('Otros padecimientos relevantes');
-  if (!form.antecedentes_familiares.trim()) missing.push('Antecedentes familiares');
-  // Nota destacada de alerta clínica (featured note) is intentionally optional
+  // Alergias, Cirugías, Fracturas, Otros padecimientos y Antecedentes familiares:
+  // si se dejan en blanco, se registran automáticamente como sin antecedentes / ninguno.
   return missing;
 }
 
@@ -291,6 +288,27 @@ export function PatientForm({
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
+  function appendDictatedField(
+    key:
+      | 'domicilio'
+      | 'ocupacion'
+      | 'alergias_medicamentos'
+      | 'operaciones'
+      | 'fracturas'
+      | 'otros_padecimientos'
+      | 'antecedentes_familiares'
+      | 'alerta_clinica_nota'
+      | 'responsable_nombre',
+    transcript: string,
+    sanitizer: (val: string) => string = sanitizeClinicalText
+  ) {
+    setForm((prev) => {
+      const current = String(prev[key] ?? '').trim();
+      const combined = current ? `${current} ${transcript}` : transcript;
+      return { ...prev, [key]: sanitizer(combined) };
+    });
+  }
+
   const missingPersonal = getMissingPersonalFields(form, skippedMeasurements);
   const missingAlerts = getMissingAlertFields(form);
   const personalComplete = missingPersonal.length === 0;
@@ -323,7 +341,7 @@ export function PatientForm({
       if (missingAlerts.length > 0) {
         setActiveSection('alerts');
         setError(
-          `Completa la sección 2 (Alertas médicas) antes de crear el expediente (usa "Ninguna/Ninguno" si no aplica). Falta: ${missingAlerts.join(', ')}.`
+          `Completa el detalle en la sección 2 (Alertas médicas) antes de crear el expediente. Falta: ${missingAlerts.join(', ')}.`
         );
         return;
       }
@@ -633,9 +651,15 @@ export function PatientForm({
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Domicilio {!isEditing && '*'}
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-sm font-semibold text-slate-700">
+                    Domicilio {!isEditing && '*'}
+                  </label>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) => appendDictatedField('domicilio', t, sanitizeAddress)}
+                  />
+                </div>
                 <input
                   type="text"
                   value={form.domicilio}
@@ -765,9 +789,17 @@ export function PatientForm({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                    Ocupación {!isEditing && '*'}
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-slate-700">
+                      Ocupación {!isEditing && '*'}
+                    </label>
+                    <VoiceDictationButton
+                      size="sm"
+                      onTranscript={(t) =>
+                        appendDictatedField('ocupacion', t, sanitizeLettersBasic)
+                      }
+                    />
+                  </div>
                   <input
                     type="text"
                     value={form.ocupacion}
@@ -1121,18 +1153,27 @@ export function PatientForm({
                 </div>
               </div>
 
+              {/* Surgery & Medical-Omission Liability Notice */}
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/85 px-4 py-3 text-xs font-semibold text-amber-950">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <p>
+                  <strong>Aviso sobre cirugías y padecimientos:</strong> En caso de no reportar
+                  cirugías previas, padecimientos, alergias o medicamentos, la profesional queda
+                  deslindada de cualquier problema o complicación derivada de dicha omisión. Los
+                  campos que se dejen en blanco se registran automáticamente como sin antecedentes.
+                </p>
+              </div>
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label className="text-sm font-bold text-slate-800">
-                    Alergias a medicamentos o materiales {!isEditing && '*'}
+                    Alergias a medicamentos o materiales{' '}
+                    <span className="text-xs font-normal text-slate-400">(dejar vacío si no aplica)</span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => updateField('alergias_medicamentos', 'Ninguna')}
-                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                  >
-                    Ninguna
-                  </button>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) => appendDictatedField('alergias_medicamentos', t)}
+                  />
                 </div>
                 <input
                   type="text"
@@ -1140,7 +1181,7 @@ export function PatientForm({
                   onChange={(e) =>
                     updateField('alergias_medicamentos', sanitizeClinicalText(e.target.value))
                   }
-                  placeholder="Ej. Penicilina, lidocaína, látex (o toca Ninguna)"
+                  placeholder="Ej. Penicilina, lidocaína, látex (vacío = ninguna)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
                 />
               </div>
@@ -1149,15 +1190,12 @@ export function PatientForm({
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label className="text-sm font-semibold text-slate-700">
-                      Cirugías / Operaciones previas {!isEditing && '*'}
+                      Cirugías / Operaciones previas
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => updateField('operaciones', 'Ninguna')}
-                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                    >
-                      Ninguna
-                    </button>
+                    <VoiceDictationButton
+                      size="sm"
+                      onTranscript={(t) => appendDictatedField('operaciones', t)}
+                    />
                   </div>
                   <input
                     type="text"
@@ -1165,7 +1203,7 @@ export function PatientForm({
                     onChange={(e) =>
                       updateField('operaciones', sanitizeClinicalText(e.target.value))
                     }
-                    placeholder="Ej. Cirugía de juanete pie derecho (2021)"
+                    placeholder="Ej. Cirugía de juanete pie derecho (vacío = ninguna)"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
                 </div>
@@ -1173,15 +1211,12 @@ export function PatientForm({
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label className="text-sm font-semibold text-slate-700">
-                      Fracturas previas {!isEditing && '*'}
+                      Fracturas previas
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => updateField('fracturas', 'Ninguna')}
-                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                    >
-                      Ninguna
-                    </button>
+                    <VoiceDictationButton
+                      size="sm"
+                      onTranscript={(t) => appendDictatedField('fracturas', t)}
+                    />
                   </div>
                   <input
                     type="text"
@@ -1189,7 +1224,7 @@ export function PatientForm({
                     onChange={(e) =>
                       updateField('fracturas', sanitizeClinicalText(e.target.value))
                     }
-                    placeholder="Ej. Tobillo izquierdo (2019)"
+                    placeholder="Ej. Tobillo izquierdo (vacío = ninguna)"
                     className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                   />
                 </div>
@@ -1198,15 +1233,12 @@ export function PatientForm({
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label className="text-sm font-semibold text-slate-700">
-                    Otros padecimientos relevantes {!isEditing && '*'}
+                    Otros padecimientos relevantes
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => updateField('otros_padecimientos', 'Ninguno')}
-                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                  >
-                    Ninguno
-                  </button>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) => appendDictatedField('otros_padecimientos', t)}
+                  />
                 </div>
                 <input
                   type="text"
@@ -1214,7 +1246,7 @@ export function PatientForm({
                   onChange={(e) =>
                     updateField('otros_padecimientos', sanitizeClinicalText(e.target.value))
                   }
-                  placeholder="Ej. Insuficiencia venosa, artritis (o toca Ninguno)"
+                  placeholder="Ej. Insuficiencia venosa, artritis (vacío = ninguno)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
               </div>
@@ -1222,15 +1254,12 @@ export function PatientForm({
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label className="text-sm font-semibold text-slate-700">
-                    Antecedentes familiares {!isEditing && '*'}
+                    Antecedentes familiares
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => updateField('antecedentes_familiares', 'Ninguno')}
-                    className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                  >
-                    Ninguno
-                  </button>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) => appendDictatedField('antecedentes_familiares', t)}
+                  />
                 </div>
                 <input
                   type="text"
@@ -1238,16 +1267,22 @@ export function PatientForm({
                   onChange={(e) =>
                     updateField('antecedentes_familiares', sanitizeClinicalText(e.target.value))
                   }
-                  placeholder="Ej. Madre con diabetes tipo 2, padre con hipertensión (o toca Ninguno)"
+                  placeholder="Ej. Madre con diabetes tipo 2 (vacío = ninguno)"
                   className="min-h-[48px] w-full rounded-xl border border-slate-300 px-4 text-base text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Nota destacada de alerta clínica{' '}
-                  <span className="text-xs font-normal text-slate-400">(opcional)</span>
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-sm font-semibold text-slate-700">
+                    Nota destacada de alerta clínica{' '}
+                    <span className="text-xs font-normal text-slate-400">(opcional)</span>
+                  </label>
+                  <VoiceDictationButton
+                    size="sm"
+                    onTranscript={(t) => appendDictatedField('alerta_clinica_nota', t)}
+                  />
+                </div>
                 <textarea
                   rows={2}
                   value={form.alerta_clinica_nota}

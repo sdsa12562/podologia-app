@@ -101,6 +101,11 @@ export type PodogramaFindingType =
   | 'dolor'
   | 'hallux_valgus'
   | 'dedos_garra'
+  | 'dedos_martillo'
+  | 'melanoma'
+  | 'melanoniquia'
+  | 'lunar_plantar'
+  | 'espolon'
   | 'otro';
 
 export interface PodogramaMarker {

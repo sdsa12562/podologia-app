@@ -12,6 +12,7 @@ import { apiClient } from '../api/client';
 import type { OrthoticOrder, OrthoticStatus, Patient, UserRole } from '../types';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { toast } from './ToastProvider';
+import { VoiceDictationButton } from './VoiceDictationButton';
 
 const ORTHOTIC_TYPES = [
   'Plantilla personalizada',
@@ -240,9 +241,17 @@ export function OrthoticsTabPanel({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                Material / corrección / laboratorio
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Material / corrección / laboratorio
+                </label>
+                <VoiceDictationButton
+                  size="sm"
+                  onTranscript={(t) =>
+                    setMaterialNotas((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                  }
+                />
+              </div>
               <input
                 type="text"
                 value={materialNotas}
@@ -268,9 +277,17 @@ export function OrthoticsTabPanel({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
-              Notas (opcional)
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Notas (opcional)
+              </label>
+              <VoiceDictationButton
+                size="sm"
+                onTranscript={(t) =>
+                  setNotas((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t))
+                }
+              />
+            </div>
             <input
               type="text"
               value={notas}
