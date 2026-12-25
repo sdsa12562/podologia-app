@@ -3,7 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, getUploadsDir } from '../db';
+import {
+  COMPLETED_VISIT_CONDITION,
+  completedVisitSql,
+  computeReferralTextHash,
+  getDb,
+  getUploadsDir,
+} from '../db';
+import { validateClinicalImageBuffer } from '../mediaValidation';
 import {
   generateEvolutionPatientPdfBuffer,
   type EvolutionPdfPhotoInput,
@@ -136,26 +143,66 @@ router.post('/:id/evolution/resolutions', (req, res) => {
   }
 
   const currentEv = buildPatientEvolution(patientId);
-  const matchingByKey = rawFindingKey
-    ? currentEv?.foot_map.findings.find((f) => f.key === rawFindingKey)
-    : undefined;
-  const matchingByLegacy = !matchingByKey
-    ? currentEv?.foot_map.findings.find(
-        (f) =>
-          f.foot === foot &&
-          f.view === view &&
-          normalizeZoneKey(f.zone).toLowerCase() === normalizeZoneKey(rawZone).toLowerCase() &&
-          f.finding_type === findingType
-      )
-    : undefined;
-  const matching = matchingByKey ?? matchingByLegacy;
+  const allFindings = currentEv?.foot_map.findings ?? [];
 
-  const zone = matching ? matching.zone : normalizeZoneKey(rawZone);
-  const findingKey =
-    rawFindingKey ||
-    matching?.key ||
-    `${foot}|${view}|${normalizeZoneKey(zone).toLowerCase()}|${findingType}`;
+  // C04: Reject ambiguous, unknown, or conflicting resolution targets!
+  let matching = undefined as (typeof allFindings)[number] | undefined;
+  if (rawFindingKey) {
+    const foundByKey = allFindings.find((f) => f.key === rawFindingKey);
+    if (!foundByKey) {
+      res.status(404).json({
+        error: 'No se encontró ningún hallazgo registrado con el identificador (finding_key) indicado.',
+      });
+      return;
+    }
+    if (
+      foundByKey.foot !== foot ||
+      foundByKey.view !== view ||
+      foundByKey.finding_type !== findingType
+    ) {
+      res.status(400).json({
+        error:
+          'Los datos anatómicos enviados (pie, vista o tipo de hallazgo) no coinciden con el finding_key indicado.',
+      });
+      return;
+    }
+    matching = foundByKey;
+  } else {
+    const normalizedReqZone = normalizeZoneKey(rawZone).toLowerCase();
+    const matches = allFindings.filter(
+      (f) =>
+        f.foot === foot &&
+        f.view === view &&
+        normalizeZoneKey(f.zone).toLowerCase() === normalizedReqZone &&
+        f.finding_type === findingType
+    );
+    if (matches.length === 0) {
+      res.status(404).json({
+        error: 'No se encontró el hallazgo indicado en el historial completado de este paciente.',
+      });
+      return;
+    }
+    if (matches.length > 1) {
+      res.status(409).json({
+        error: `Existen ${matches.length} lesiones del mismo tipo en "${rawZone}". Selecciona la lesión específica (finding_key) para no modificar la incorrecta.`,
+        candidates: matches.map((m) => ({
+          finding_key: m.key,
+          lesion_id: m.lesion_id,
+          x: m.x,
+          y: m.y,
+          status: m.status,
+        })),
+      });
+      return;
+    }
+    matching = matches[0];
+  }
 
+  const zone = matching.zone;
+  const findingKey = matching.key;
+
+  // C05: Strictly validate source_visit_id — must belong to patient, be completed (non-draft, non-voided),
+  // AND contain an actual occurrence of this exact finding!
   let sourceVisitId: number | null = null;
   if (body.source_visit_id !== null && body.source_visit_id !== undefined && body.source_visit_id !== '') {
     const parsedVisitId = Number(body.source_visit_id);
@@ -164,16 +211,36 @@ router.post('/:id/evolution/resolutions', (req, res) => {
       return;
     }
     const ownedVisit = db
-      .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
-      .get(parsedVisitId, patientId);
+      .prepare(
+        `SELECT id, estado_clinico, COALESCE(anulada, 0) AS anulada
+         FROM visits
+         WHERE id = ? AND patient_id = ?`
+      )
+      .get(parsedVisitId, patientId) as
+      | { id: number; estado_clinico: string; anulada: number }
+      | undefined;
     if (!ownedVisit) {
       res.status(400).json({
         error: 'La consulta de origen no pertenece a este paciente o no existe.',
       });
       return;
     }
+    if (ownedVisit.anulada === 1 || ownedVisit.estado_clinico === 'borrador') {
+      res.status(400).json({
+        error:
+          'La consulta de origen debe ser una consulta completada (no se permite vincular un borrador o consulta anulada).',
+      });
+      return;
+    }
+    const hasFindingInVisit = matching.history.some((h) => h.visit_id === parsedVisitId);
+    if (!hasFindingInVisit) {
+      res.status(400).json({
+        error: 'La consulta de origen indicada no contiene un registro de este hallazgo.',
+      });
+      return;
+    }
     sourceVisitId = parsedVisitId;
-  } else if (matching) {
+  } else {
     sourceVisitId = matching.last_visit_id;
   }
 
@@ -364,32 +431,78 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
     return;
   }
 
+  // C06: Scope referral follow-up to the normalized SHA-256 hash of the CURRENT referencia_medica,
+  // preserving prior closed outcomes under their own referral_version when referral text is amended.
+  const currentHash = computeReferralTextHash(visit.referencia_medica);
+  const referralSnapshot = visit.referencia_medica.trim();
   const updatedAt = getLocalTimestamp();
-  db.prepare(
-    `INSERT INTO clinical_referral_followups (patient_id, visit_id, status, outcome_note, updated_by, updated_at)
-     VALUES (@patient_id, @visit_id, @status, @outcome_note, @updated_by, @updated_at)
-     ON CONFLICT(patient_id, visit_id) DO UPDATE SET
-       status = excluded.status,
-       outcome_note = excluded.outcome_note,
-       updated_by = excluded.updated_by,
-       updated_at = excluded.updated_at`
-  ).run({
-    patient_id: patientId,
-    visit_id: visitId,
-    status,
-    outcome_note: outcomeNote,
-    updated_by: req.user.id,
-    updated_at: updatedAt,
-  });
+
+  const existingForCurrentText = db
+    .prepare(
+      `SELECT id, referral_version FROM clinical_referral_followups
+       WHERE patient_id = ? AND visit_id = ? AND referral_text_hash = ?
+       ORDER BY referral_version DESC LIMIT 1`
+    )
+    .get(patientId, visitId, currentHash) as { id: number; referral_version: number } | undefined;
+
+  let savedId: number;
+  if (existingForCurrentText) {
+    db.prepare(
+      `UPDATE clinical_referral_followups
+       SET status = @status,
+           outcome_note = @outcome_note,
+           referral_snapshot = @referral_snapshot,
+           updated_by = @updated_by,
+           updated_at = @updated_at
+       WHERE id = @id`
+    ).run({
+      id: existingForCurrentText.id,
+      status,
+      outcome_note: outcomeNote,
+      referral_snapshot: referralSnapshot,
+      updated_by: req.user.id,
+      updated_at: updatedAt,
+    });
+    savedId = existingForCurrentText.id;
+  } else {
+    const maxVerRow = db
+      .prepare(
+        'SELECT COALESCE(MAX(referral_version), 0) AS max_ver FROM clinical_referral_followups WHERE patient_id = ? AND visit_id = ?'
+      )
+      .get(patientId, visitId) as { max_ver: number };
+    const nextVersion = (maxVerRow.max_ver ?? 0) + 1;
+    const info = db
+      .prepare(
+        `INSERT INTO clinical_referral_followups (
+           patient_id, visit_id, referral_version, referral_text_hash, referral_snapshot,
+           status, outcome_note, updated_by, updated_at
+         ) VALUES (
+           @patient_id, @visit_id, @referral_version, @referral_text_hash, @referral_snapshot,
+           @status, @outcome_note, @updated_by, @updated_at
+         )`
+      )
+      .run({
+        patient_id: patientId,
+        visit_id: visitId,
+        referral_version: nextVersion,
+        referral_text_hash: currentHash,
+        referral_snapshot: referralSnapshot,
+        status,
+        outcome_note: outcomeNote,
+        updated_by: req.user.id,
+        updated_at: updatedAt,
+      });
+    savedId = Number(info.lastInsertRowid);
+  }
 
   const saved = db
     .prepare(
       `SELECT f.*, u.nombre_completo AS updated_by_name
        FROM clinical_referral_followups f
        LEFT JOIN users u ON u.id = f.updated_by
-       WHERE f.patient_id = ? AND f.visit_id = ?`
+       WHERE f.id = ?`
     )
-    .get(patientId, visitId) as { id: number };
+    .get(savedId) as { id: number };
 
   logActivity({
     user: req.user,
@@ -467,8 +580,10 @@ router.post('/:id/evolution-pdf', async (req, res, next) => {
       return;
     }
 
+    const allowMissingPhotos = body.allow_missing_photos === true;
     const rawPhotoIds = Array.isArray(body.photo_ids) ? body.photo_ids : [];
     const selectedPhotos: EvolutionPdfPhotoInput[] = [];
+    const missingPhotoIds: number[] = [];
     const seenPhotoIds = new Set<number>();
 
     for (const rawId of rawPhotoIds) {
@@ -503,8 +618,21 @@ router.post('/:id/evolution-pdf', async (req, res, next) => {
         return;
       }
 
+      // C17: Preflight file existence AND real binary image integrity before generating PDF
       const absPath = resolveUploadPathSafe(photoRow.file_path);
-      if (!absPath || !fs.existsSync(absPath)) {
+      let readable = false;
+      if (absPath && fs.existsSync(absPath)) {
+        try {
+          const buf = fs.readFileSync(absPath);
+          const validCheck = validateClinicalImageBuffer(buf);
+          readable = validCheck.valid;
+        } catch {
+          readable = false;
+        }
+      }
+
+      if (!readable || !absPath) {
+        missingPhotoIds.push(photoRow.id);
         continue;
       }
 
@@ -515,6 +643,14 @@ router.post('/:id/evolution-pdf', async (req, res, next) => {
         nota: photoRow.nota,
         absPath,
       });
+    }
+
+    if (missingPhotoIds.length > 0 && !allowMissingPhotos) {
+      res.status(409).json({
+        error: `${missingPhotoIds.length} fotografía(s) seleccionada(s) no se encuentra(n) en el disco o está(n) dañada(s). Confirma si deseas generar el informe omitiendo esas fotografías.`,
+        missing_photo_ids: missingPhotoIds,
+      });
+      return;
     }
 
     const pdfBuf = await generateEvolutionPatientPdfBuffer({

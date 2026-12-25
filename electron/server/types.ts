@@ -66,6 +66,7 @@ export interface PatientRecord {
   saldo_pendiente: number;
   archivado?: number;
   whatsapp_opt_out?: number;
+  profile_version?: number;
   created_at: string;
   // Computed dynamically on read
   estado_expediente?: 'activo' | 'inactivo';
@@ -216,6 +217,7 @@ export interface VisitRecord {
   anulada_motivo?: string | null;
   anulada_at?: string | null;
   anulada_by?: number | null;
+  clinical_revision?: number;
 }
 
 export interface VisitWithDetails extends VisitRecord {

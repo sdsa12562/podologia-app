@@ -470,17 +470,14 @@ export function generateEvolutionPatientPdfBuffer(input: EvolutionPatientPdfInpu
           doc
             .roundedRect(px, rowY, colW, boxH, 6)
             .fillAndStroke('#ffffff', PDF_BRAND.border);
-          if (fs.existsSync(photo.absPath)) {
-            try {
-              doc.image(photo.absPath, px + 8, rowY + 8, {
-                fit: [colW - 16, boxH - 42],
-                align: 'center',
-                valign: 'center',
-              });
-            } catch {
-              // skip unreadable photo format
-            }
+          if (!fs.existsSync(photo.absPath)) {
+            throw new Error(`No se encontró el archivo de la fotografía #${photo.id} en el disco.`);
           }
+          doc.image(photo.absPath, px + 8, rowY + 8, {
+            fit: [colW - 16, boxH - 42],
+            align: 'center',
+            valign: 'center',
+          });
           const momentLabel =
             photo.momento === 'antes'
               ? 'Antes'

@@ -1,6 +1,6 @@
 import { Check, Download, Eye, FileText, Image as ImageIcon, Loader2, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiClient } from '../api/client';
+import { apiClient, ApiError } from '../api/client';
 import type { EvolutionPhotoItem, PatientEvolution } from '../types';
 import { toast } from './ToastProvider';
 
@@ -50,6 +50,11 @@ export function EvolutionPdfModal({
   });
   const [thumbUrls, setThumbUrls] = useState<Record<number, string>>({});
   const [generatingMode, setGeneratingMode] = useState<'preview' | 'download' | null>(null);
+  const [missingPhotoWarning, setMissingPhotoWarning] = useState<{
+    mode: 'preview' | 'download';
+    message: string;
+    missingIds: number[];
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +94,7 @@ export function EvolutionPdfModal({
     );
   }
 
-  async function handleGenerate(mode: 'preview' | 'download') {
+  async function handleGenerate(mode: 'preview' | 'download', allowMissingPhotos = false) {
     if (includeRecommendations && isHistoricalRec && !confirmHistoricalRecs) {
       toast.error(
         'Confirma que las indicaciones de la consulta anterior siguen vigentes antes de incluirlas.'
@@ -97,6 +102,7 @@ export function EvolutionPdfModal({
       return;
     }
     setGeneratingMode(mode);
+    setMissingPhotoWarning(null);
     try {
       const blob = await apiClient.fetchEvolutionPdfBlob(patientId, {
         photo_ids: selectedPhotoIds,
@@ -105,6 +111,7 @@ export function EvolutionPdfModal({
         include_treatments: includeTreatments,
         include_recommendations: includeRecommendations,
         confirm_historical_recommendations: isHistoricalRec ? confirmHistoricalRecs : undefined,
+        allow_missing_photos: allowMissingPhotos ? true : undefined,
         custom_note: customNote.trim() || undefined,
       });
 
@@ -131,9 +138,21 @@ export function EvolutionPdfModal({
         onClose();
       }
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : 'No se pudo generar el informe de evolución.'
-      );
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        Array.isArray(err.data?.missing_photo_ids)
+      ) {
+        setMissingPhotoWarning({
+          mode,
+          message: err.message,
+          missingIds: err.data.missing_photo_ids as number[],
+        });
+      } else {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo generar el informe de evolución.'
+        );
+      }
     } finally {
       setGeneratingMode(null);
     }
@@ -339,6 +358,29 @@ export function EvolutionPdfModal({
               </div>
             )}
           </div>
+
+          {missingPhotoWarning && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <p className="font-bold">{missingPhotoWarning.message}</p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={generatingMode !== null}
+                  onClick={() => void handleGenerate(missingPhotoWarning.mode, true)}
+                  className="rounded-xl bg-amber-700 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-amber-800 disabled:opacity-60"
+                >
+                  Continuar sin las {missingPhotoWarning.missingIds.length} foto(s) faltante(s)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMissingPhotoWarning(null)}
+                  className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Optional patient-friendly note */}
           <div>

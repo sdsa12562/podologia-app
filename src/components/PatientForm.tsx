@@ -82,6 +82,9 @@ function buildInitialPayload(patient?: Patient | null): PatientPayload {
         ? String(patient.saldo_pendiente)
         : '0',
     whatsapp_opt_out: patient?.whatsapp_opt_out === 1,
+    ...(patient?.profile_version !== undefined
+      ? { expected_version: patient.profile_version }
+      : {}),
   };
 }
 

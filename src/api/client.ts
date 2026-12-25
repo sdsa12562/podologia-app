@@ -70,11 +70,13 @@ let resolvedApiBaseUrl: string | null = null;
 
 export class ApiError extends Error {
   status: number;
+  data?: Record<string, unknown>;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, data?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -299,9 +301,17 @@ export const apiClient = {
     return data.visits;
   },
 
-  async signVisit(visitId: number): Promise<Visit> {
+  async signVisit(
+    visitId: number,
+    payload?: {
+      expected_revision?: number;
+      referencia_medica?: string;
+      disposicion_clinica?: string;
+    }
+  ): Promise<Visit> {
     const data = await request<{ visit: Visit }>(`/api/visits/${visitId}/sign`, {
       method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
     });
     return data.visit;
   },
@@ -1415,16 +1425,18 @@ export const apiClient = {
 
     if (!response.ok) {
       let msg = 'No se pudo generar el informe "Mi evolución podológica".';
+      let errData: Record<string, unknown> | undefined;
       try {
-        const errJson = (await response.json()) as { error?: string };
-        if (errJson?.error) msg = errJson.error;
+        const errJson = (await response.json()) as Record<string, unknown>;
+        errData = errJson;
+        if (typeof errJson?.error === 'string' && errJson.error) msg = errJson.error;
       } catch {
         // ignore
       }
       if (response.status === 401) {
         setStoredToken(null);
       }
-      throw new ApiError(msg, response.status);
+      throw new ApiError(msg, response.status, errData);
     }
 
     return response.blob();

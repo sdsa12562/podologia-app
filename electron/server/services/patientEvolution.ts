@@ -1,4 +1,10 @@
-import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb } from '../db';
+import {
+  COMPLETED_VISIT_CONDITION,
+  completedVisitSql,
+  computeReferralTextHash,
+  getDb,
+  validRiskAssessmentConditionSql,
+} from '../db';
 import type {
   DiabeticFootAssessment,
   PatientRecord,
@@ -28,6 +34,8 @@ export type ReferralFollowupStatus = 'pendiente' | 'atendida' | 'cerrada';
 
 export interface EvolutionMetricPoint<T> {
   value: T;
+  recorded_value?: T;
+  escalation_source?: 'risk_assessment' | null;
   date: string;
   visit_id: number | null;
   source?: 'visit' | 'risk_assessment';
@@ -131,6 +139,16 @@ export interface EvolutionZoneSummary {
   history: EvolutionZoneHistoryEntry[];
 }
 
+export interface EvolutionReferralOutcomeHistory {
+  referral_version: number;
+  referral_snapshot: string | null;
+  status: ReferralFollowupStatus;
+  outcome_note: string | null;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
+}
+
 export interface EvolutionReferralItem {
   visit_id: number;
   fecha: string;
@@ -140,6 +158,7 @@ export interface EvolutionReferralItem {
   updated_by: number | null;
   updated_by_name: string | null;
   updated_at: string | null;
+  previous_outcomes?: EvolutionReferralOutcomeHistory[];
 }
 
 export interface EvolutionPendingItem {
@@ -256,6 +275,17 @@ function parseDiabetic(jsonStr: string | null | undefined): DiabeticFootAssessme
   }
 }
 
+/**
+ * C12: Formats up to 2 significant decimals without trailing zeroes
+ * (e.g., 0.04 -> "0.04", 1.50 -> "1.5", 2 -> "2") and always prints explicit dimension labels
+ * (Largo / Ancho / Profundidad) so partial/depth-only measurements are unambiguous.
+ */
+function formatDecimalPrecision(n: number): string {
+  const rounded = Number(n.toFixed(2));
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(2).replace(/\.?0+$/, '');
+}
+
 function formatDimensions(
   largo: number | null | undefined,
   ancho: number | null | undefined,
@@ -270,11 +300,10 @@ function formatDimensions(
       : null;
 
   if (l === null && a === null && p === null) return null;
-  const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
   const dims: string[] = [];
-  if (l !== null) dims.push(fmt(l));
-  if (a !== null) dims.push(fmt(a));
-  if (p !== null) dims.push(fmt(p));
+  if (l !== null) dims.push(`Largo ${formatDecimalPrecision(l)}`);
+  if (a !== null) dims.push(`Ancho ${formatDecimalPrecision(a)}`);
+  if (p !== null) dims.push(`Profundidad ${formatDecimalPrecision(p)}`);
   return {
     largo_cm: l,
     ancho_cm: a,
@@ -349,6 +378,9 @@ interface ReferralFollowupDbRow {
   id: number;
   patient_id: number;
   visit_id: number;
+  referral_version: number;
+  referral_text_hash: string | null;
+  referral_snapshot: string | null;
   status: ReferralFollowupStatus;
   outcome_note: string | null;
   updated_by: number | null;
@@ -439,7 +471,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   const lesionPoints: EvolutionMetricPoint<EvolutionLesionValue>[] = [];
   const glucosaPoints: EvolutionMetricPoint<number>[] = [];
   const paPoints: EvolutionMetricPoint<string>[] = [];
-  const riesgoByDateMap = new Map<string, EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>>();
+  const riesgoByVisitId = new Map<number, EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>>();
   const riesgoTimeline: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>[] = [];
   const sensibilidadPoints: EvolutionMetricPoint<'conservada' | 'alterada'>[] = [];
 
@@ -476,20 +508,17 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
 
     const pie = parseDiabetic(v.pie_diabetico_json ?? null);
     if (pie?.riesgo_nivel && ['bajo', 'moderado', 'alto'].includes(pie.riesgo_nivel)) {
+      const level = pie.riesgo_nivel as 'bajo' | 'moderado' | 'alto';
       const pt: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> = {
-        value: pie.riesgo_nivel as 'bajo' | 'moderado' | 'alto',
+        value: level,
+        recorded_value: level,
+        escalation_source: null,
         date: v.fecha,
         visit_id: v.id,
         source: 'visit',
       };
       riesgoTimeline.push(pt);
-      const existingSameDay = riesgoByDateMap.get(v.fecha);
-      if (
-        !existingSameDay ||
-        RISK_SEVERITY_ORDER[pt.value] >= RISK_SEVERITY_ORDER[existingSameDay.value]
-      ) {
-        riesgoByDateMap.set(v.fecha, pt);
-      }
+      riesgoByVisitId.set(v.id, pt);
     }
 
     for (const proc of parseProcedures(v.procedimientos_json)) {
@@ -504,7 +533,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     }
   }
 
-  // Filter linked risk_assessments strictly by consultation validity (v1.6.2 Fix #8):
+  // C09: Filter linked risk_assessments using shared validRiskAssessmentConditionSql:
   // exclude assessments linked to voided (anulada=1) or unsigned draft ('borrador') visits!
   const riskRows = db
     .prepare(
@@ -512,7 +541,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
        FROM risk_assessments ra
        LEFT JOIN visits v ON v.id = ra.visit_id
        WHERE ra.patient_id = ?
-         AND (ra.visit_id IS NULL OR (v.id IS NOT NULL AND v.patient_id = ra.patient_id AND ${completedVisitSql('v')}))
+         AND ${validRiskAssessmentConditionSql('ra', 'v')}
        ORDER BY ra.fecha ASC, ra.id ASC`
     )
     .all(patientId) as Array<{
@@ -522,9 +551,10 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     sensibilidad_conservada: number | null;
   }>;
 
-  // Separate protective sensitivity metric (v1.6.2 Fix #7):
+  // Separate protective sensitivity metric (v1.6.2 Fix #7) + visit_id-scoped escalation (C10):
   // NEVER coerce sensibilidad_conservada = 1 into riesgo_nivel = 'bajo'!
-  // Only sensibilidad_conservada = 0 (loss of protective sensation) may ESCALATE risk to 'alto'.
+  // Only sensibilidad_conservada = 0 may ESCALATE risk to 'alto', matched strictly by visit_id when linked
+  // so Visit 2's risk assessment NEVER mutates Visit 1 on the same day.
   for (const r of riskRows) {
     if (r.sensibilidad_conservada === 0 || r.sensibilidad_conservada === 1) {
       sensibilidadPoints.push({
@@ -535,25 +565,43 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       });
     }
     if (r.sensibilidad_conservada === 0) {
-      const sameDayPt = riesgoByDateMap.get(r.fecha);
-      if (sameDayPt) {
-        // Escalate same-day visit risk to 'alto' (never downgrade)
-        if (RISK_SEVERITY_ORDER[sameDayPt.value] < RISK_SEVERITY_ORDER.alto) {
-          sameDayPt.value = 'alto';
+      if (r.visit_id !== null) {
+        const linkedVisitPt = riesgoByVisitId.get(r.visit_id);
+        if (linkedVisitPt) {
+          if (RISK_SEVERITY_ORDER[linkedVisitPt.value] < RISK_SEVERITY_ORDER.alto) {
+            linkedVisitPt.value = 'alto';
+            linkedVisitPt.escalation_source = 'risk_assessment';
+          }
+        } else {
+          const escalatedPt: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> = {
+            value: 'alto',
+            recorded_value: 'alto',
+            escalation_source: 'risk_assessment',
+            date: r.fecha,
+            visit_id: r.visit_id,
+            source: 'risk_assessment',
+          };
+          riesgoTimeline.push(escalatedPt);
+          riesgoByVisitId.set(r.visit_id, escalatedPt);
         }
       } else {
-        const escalatedPt: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> = {
+        // Standalone risk assessment (visit_id IS NULL): add standalone high-risk entry without mutating unrelated visits
+        riesgoTimeline.push({
           value: 'alto',
+          recorded_value: 'alto',
+          escalation_source: 'risk_assessment',
           date: r.fecha,
-          visit_id: r.visit_id ?? null,
+          visit_id: null,
           source: 'risk_assessment',
-        };
-        riesgoTimeline.push(escalatedPt);
-        riesgoByDateMap.set(r.fecha, escalatedPt);
+        });
       }
     }
   }
-  riesgoTimeline.sort((a, b) => a.date.localeCompare(b.date));
+  riesgoTimeline.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      (a.visit_id ?? Number.MAX_SAFE_INTEGER) - (b.visit_id ?? Number.MAX_SAFE_INTEGER)
+  );
 
   // Load explicit clinician resolutions (including source_visit_fecha for chronology-only recurrence!)
   const resolutionRows = db
@@ -600,7 +648,6 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   }
 
   const findingAccum = new Map<string, FindingAccumulator>();
-  const legacySlotCounters = new Map<string, number>();
   const zoneHistoryMap = new Map<
     string,
     {
@@ -624,17 +671,20 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     const isLatest = latestVisit !== null && v.id === latestVisit.id;
     const claimedKeysInThisVisit = new Set<string>();
 
-    for (const rawMarker of podo.markers as PodogramaMarker[]) {
+    const markersList = podo.markers as PodogramaMarker[];
+    for (let mIdx = 0; mIdx < markersList.length; mIdx++) {
+      const rawMarker = markersList[mIdx];
       if (!rawMarker || !rawMarker.foot || !rawMarker.view || !rawMarker.type) continue;
       const zoneDisplay = normalizeZoneKey(rawMarker.zone);
       const zoneNorm = zoneDisplay.toLowerCase();
       const baseLegacyKey = `${rawMarker.foot}|${rawMarker.view}|${zoneNorm}|${rawMarker.type}`;
       const zKey = `${rawMarker.foot}|${rawMarker.view}|${zoneNorm}`;
 
-      // Resolve persistent individual lesion key (v1.6.2 Fix #1):
-      // 1) Explicit marker.lesion_id -> stable key `lesion:<id>` (distinct slot if duplicated in same visit)
-      // 2) Legacy marker without lesion_id -> spatial clustering within <= 10% distance across visits,
-      //    never collapsing two markers in the same visit or far apart in the same zone!
+      // C03: Stable individual lesion identity without chronological slot shifting:
+      // 1) Explicit marker.lesion_id -> stable key `lesion:<id>`
+      // 2) Legacy marker without lesion_id -> spatial cluster within <= 10% of existing unclaimed legacy marker,
+      //    otherwise derive an IMMUTABLE coordinate-anchored key (`legacy:<base>@<x>,<y>`) instead of a mutable
+      //    slot counter so inserting a backdated earlier visit at x=75 can NEVER shift or steal x=20's key!
       let resolvedKey: string;
       const explicitLesionId =
         typeof rawMarker.lesion_id === 'string' && rawMarker.lesion_id.trim()
@@ -673,23 +723,28 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         if (bestMatchKey) {
           resolvedKey = bestMatchKey;
         } else {
-          const nextSlot = (legacySlotCounters.get(baseLegacyKey) ?? 0) + 1;
-          legacySlotCounters.set(baseLegacyKey, nextSlot);
-          resolvedKey = nextSlot === 1 ? baseLegacyKey : `${baseLegacyKey}#${nextSlot}`;
+          const qX = Math.round(rawMarker.x);
+          const qY = Math.round(rawMarker.y);
+          let candidate = `legacy:${baseLegacyKey}@${qX},${qY}`;
+          if (claimedKeysInThisVisit.has(candidate) || findingAccum.has(candidate)) {
+            candidate = `${candidate}#v${v.id}-${mIdx}`;
+          }
+          resolvedKey = candidate;
         }
       }
 
       claimedKeysInThisVisit.add(resolvedKey);
 
-      // Anatomically scoped photos & measurements (v1.6.2 Fix #3):
-      // NEVER attach a photo tagged for Zone A onto Zone B!
+      // Anatomically scoped photos & measurements (v1.6.2 Fix #3 + C11):
+      // NEVER attach a photo tagged for Zone A onto Zone B, AND never let a bare unqualified zone
+      // string (like "Talón" without foot|view|) match both feet — treat bare strings as visit-wide!
       const lesionMeasurement = formatMarkerMeasurement(rawMarker.measurement);
       const lesionPhotos: EvolutionScopedPhotoRef[] = [];
       const unlinkedVisitPhotos: EvolutionScopedPhotoRef[] = [];
 
       for (const ph of rawVisitPhotos) {
         const phKey = ph.finding_key?.trim() || null;
-        const phZone = ph.anatomical_zone ? normalizeZoneKey(ph.anatomical_zone).toLowerCase() : null;
+        const phZoneRaw = ph.anatomical_zone ? ph.anatomical_zone.trim() : null;
 
         if (phKey) {
           // Explicitly linked to a finding_key -> ONLY attach to that exact finding!
@@ -702,9 +757,13 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
               scope: 'lesion',
             });
           }
-        } else if (phZone) {
-          // Explicitly linked to an anatomical_zone -> ONLY attach to matching zone!
-          if (phZone === zoneNorm || phZone === zKey) {
+        } else if (phZoneRaw && /^(izquierdo|derecho)\|(dorsal|plantar)\|.+$/i.test(phZoneRaw)) {
+          // C11: Fully qualified foot|view|zone composite -> ONLY attach to exact matching foot+view+zone!
+          const parts = phZoneRaw.split('|');
+          const normComposite = `${parts[0].trim().toLowerCase()}|${parts[1].trim().toLowerCase()}|${normalizeZoneKey(
+            parts.slice(2).join('|')
+          ).toLowerCase()}`;
+          if (normComposite === zKey) {
             lesionPhotos.push({
               id: ph.id,
               momento: ph.momento,
@@ -714,7 +773,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
             });
           }
         } else {
-          // Unlinked general visit photo -> strictly scoped as 'visit'
+          // Unlinked OR bare unqualified zone string (lacking foot & view) -> strictly visit-wide!
           unlinkedVisitPhotos.push({
             id: ph.id,
             momento: ph.momento,
@@ -949,19 +1008,24 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     });
   }
 
-  // Persistent clinical follow-up for ALL completed-visit medical referrals (v1.6.2 Fix #9)
+  // C06: Versioned clinical follow-up for ALL completed-visit medical referrals.
+  // Only a follow-up row whose referral_text_hash matches the visit's CURRENT referencia_medica
+  // satisfies the current referral; superseded prior referral outcomes stay preserved in previous_outcomes[].
   const referralFollowupRows = db
     .prepare(
       `SELECT f.*, u.nombre_completo AS updated_by_name
        FROM clinical_referral_followups f
        LEFT JOIN users u ON u.id = f.updated_by
-       WHERE f.patient_id = ?`
+       WHERE f.patient_id = ?
+       ORDER BY f.referral_version DESC, f.id DESC`
     )
     .all(patientId) as ReferralFollowupDbRow[];
 
-  const referralFollowupByVisit = new Map<number, ReferralFollowupDbRow>();
+  const followupsByVisit = new Map<number, ReferralFollowupDbRow[]>();
   for (const row of referralFollowupRows) {
-    referralFollowupByVisit.set(row.visit_id, row);
+    const list = followupsByVisit.get(row.visit_id) ?? [];
+    list.push(row);
+    followupsByVisit.set(row.visit_id, list);
   }
 
   const allReferrals: EvolutionReferralItem[] = [];
@@ -969,16 +1033,33 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     const v = completedVisits[i];
     const refText = v.referencia_medica?.trim();
     if (!refText) continue;
-    const fRow = referralFollowupByVisit.get(v.id);
+    const currentHash = computeReferralTextHash(refText);
+    const visitFollowups = followupsByVisit.get(v.id) ?? [];
+    const matchingRow = visitFollowups.find(
+      (f) => f.referral_text_hash && f.referral_text_hash === currentHash
+    );
+    const priorOutcomes: EvolutionReferralOutcomeHistory[] = visitFollowups
+      .filter((f) => f !== matchingRow)
+      .map((f) => ({
+        referral_version: f.referral_version,
+        referral_snapshot: f.referral_snapshot ?? null,
+        status: f.status,
+        outcome_note: f.outcome_note ?? null,
+        updated_by: f.updated_by ?? null,
+        updated_by_name: f.updated_by_name ?? null,
+        updated_at: f.updated_at ?? null,
+      }));
+
     allReferrals.push({
       visit_id: v.id,
       fecha: v.fecha,
       referencia_medica: refText,
-      status: fRow?.status ?? 'pendiente',
-      outcome_note: fRow?.outcome_note ?? null,
-      updated_by: fRow?.updated_by ?? null,
-      updated_by_name: fRow?.updated_by_name ?? null,
-      updated_at: fRow?.updated_at ?? null,
+      status: matchingRow?.status ?? 'pendiente',
+      outcome_note: matchingRow?.outcome_note ?? null,
+      updated_by: matchingRow?.updated_by ?? null,
+      updated_by_name: matchingRow?.updated_by_name ?? null,
+      updated_at: matchingRow?.updated_at ?? null,
+      ...(priorOutcomes.length > 0 ? { previous_outcomes: priorOutcomes } : {}),
     });
   }
   const openReferrals = allReferrals.filter((r) => r.status === 'pendiente');

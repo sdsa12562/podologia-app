@@ -8,6 +8,7 @@ import QRCode from 'qrcode';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import { getDb, getSetting, getUploadsDir, setSetting } from '../db';
+import { assertVisitAcceptsPhotos, validateClinicalImageBuffer } from '../mediaValidation';
 import type { PhotoMoment, VisitPhotoRecord } from '../types';
 
 export interface MobileOcrFile {
@@ -141,12 +142,15 @@ export function detectLanIpv4(): string {
 }
 
 function parseImageDataUrl(dataUrl: string): { ext: string; mime: string; buffer: Buffer } | null {
-  const match = /^data:(image\/(jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  const match = /^data:(image\/(jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(dataUrl.trim());
   if (!match) return null;
   const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
   const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
   const buffer = Buffer.from(match[3], 'base64');
-  if (buffer.length < 32 || buffer.length > 18 * 1024 * 1024) return null;
+  if (buffer.length < 12 || buffer.length > 18 * 1024 * 1024) return null;
+  // C16: Validate real binary image signature & structural header
+  const imgCheck = validateClinicalImageBuffer(buffer, mime);
+  if (!imgCheck.valid) return null;
   return { ext, mime, buffer };
 }
 
@@ -157,6 +161,15 @@ function saveVisitPhotoFromBridge(params: {
   parsed: { ext: string; mime: string; buffer: Buffer };
   nota: string | null;
 }): VisitPhotoRecord {
+  const db = getDb();
+  // C13: Enforce shared visit photo-attachment policy BEFORE writing any file or DB row
+  const policy = assertVisitAcceptsPhotos(db, params.visitId, params.patientId);
+  if (!policy.ok) {
+    const err = new Error(policy.error) as Error & { statusCode?: number };
+    err.statusCode = policy.status;
+    throw err;
+  }
+
   const visitsDir = path.join(getUploadsDir(), 'visits');
   fs.mkdirSync(visitsDir, { recursive: true });
   const filename = `visit_${params.visitId}_${params.momento}_${Date.now()}_${crypto
@@ -165,7 +178,6 @@ function saveVisitPhotoFromBridge(params: {
   const relativePath = path.posix.join('visits', filename);
   fs.writeFileSync(path.join(visitsDir, filename), params.parsed.buffer);
 
-  const db = getDb();
   const info = db
     .prepare(
       `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota)
@@ -873,14 +885,21 @@ export async function ensureLanBridgeServer(): Promise<number> {
     }
 
     if (resolvedTarget === 'visit' && visitId && patientId) {
-      const created = saveVisitPhotoFromBridge({
-        visitId,
-        patientId,
-        momento,
-        parsed,
-        nota,
-      });
-      res.status(201).json({ ok: true, photoId: created.id, destinationLabel });
+      try {
+        const created = saveVisitPhotoFromBridge({
+          visitId,
+          patientId,
+          momento,
+          parsed,
+          nota,
+        });
+        res.status(201).json({ ok: true, photoId: created.id, destinationLabel });
+      } catch (err) {
+        const status = (err as { statusCode?: number } | null)?.statusCode ?? 400;
+        res.status(status).json({
+          error: err instanceof Error ? err.message : 'No se pudo adjuntar la fotografía.',
+        });
+      }
       return;
     }
 
@@ -923,14 +942,21 @@ export async function ensureLanBridgeServer(): Promise<number> {
 
     if (session.target === 'visit' && session.visitId && session.patientId) {
       const nota = typeof body.nota === 'string' && body.nota.trim() ? body.nota.trim() : null;
-      const created = saveVisitPhotoFromBridge({
-        visitId: session.visitId,
-        patientId: session.patientId,
-        momento: session.momento,
-        parsed,
-        nota,
-      });
-      res.status(201).json({ ok: true, photoId: created.id });
+      try {
+        const created = saveVisitPhotoFromBridge({
+          visitId: session.visitId,
+          patientId: session.patientId,
+          momento: session.momento,
+          parsed,
+          nota,
+        });
+        res.status(201).json({ ok: true, photoId: created.id });
+      } catch (err) {
+        const status = (err as { statusCode?: number } | null)?.statusCode ?? 400;
+        res.status(status).json({
+          error: err instanceof Error ? err.message : 'No se pudo adjuntar la fotografía.',
+        });
+      }
       return;
     }
 

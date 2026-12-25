@@ -521,7 +521,9 @@ export function PatientDetailPage({
     setSigningVisitId(visit.id);
     setError(null);
     try {
-      const signed = await apiClient.signVisit(visit.id);
+      const signed = await apiClient.signVisit(visit.id, {
+        expected_revision: visit.clinical_revision,
+      });
       setVisits((prev) => prev.map((v) => (v.id === signed.id ? signed : v)));
       if (patient) {
         const refreshedPatient = await apiClient.getPatient(patient.id);

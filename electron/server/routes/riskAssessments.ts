@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { COMPLETED_VISIT_CONDITION, getDb } from '../db';
+import {
+  COMPLETED_VISIT_CONDITION,
+  getDb,
+  validRiskAssessmentConditionSql,
+} from '../db';
 
 const router = Router();
 router.use(requireAuth);
@@ -93,7 +97,9 @@ router.get('/patient/:patientId', (req, res) => {
       `SELECT r.*, u.nombre_completo AS created_by_name
        FROM risk_assessments r
        LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN visits v ON v.id = r.visit_id
        WHERE r.patient_id = ?
+         AND ${validRiskAssessmentConditionSql('r', 'v')}
        ORDER BY r.fecha DESC, r.id DESC`
     )
     .all(patientId) as RiskAssessmentRow[];

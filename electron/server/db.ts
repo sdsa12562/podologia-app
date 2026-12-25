@@ -23,6 +23,26 @@ export function completedVisitSql(alias?: string): string {
 }
 
 /**
+ * C09: Shared SQL predicate ensuring risk_assessments linked to a voided (`anulada = 1`)
+ * or unsigned draft (`borrador`) visit are excluded consistently across Evolution, Full-Chart PDF,
+ * Complete-Visit PDF, and Risk Assessment due checks.
+ */
+export function validRiskAssessmentConditionSql(raAlias = 'ra', visitAlias = 'v'): string {
+  return `(${raAlias}.visit_id IS NULL OR (${visitAlias}.id IS NOT NULL AND ${visitAlias}.patient_id = ${raAlias}.patient_id AND ${completedVisitSql(visitAlias)}))`;
+}
+
+/**
+ * C06: Normalized SHA-256 fingerprint of a medical referral text so referral follow-up rows
+ * are scoped to the specific referral text version and automatically reopen if the referral is amended.
+ */
+export function computeReferralTextHash(text: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(text.trim().replace(/\s+/g, ' ').toLowerCase())
+    .digest('hex');
+}
+
+/**
  * Normalizes Spanish text for accent-insensitive and case-insensitive search.
  */
 export function normalizeSpanish(value: unknown): string {
@@ -421,11 +441,14 @@ CREATE TABLE IF NOT EXISTS clinical_referral_followups (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
   visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  referral_version INTEGER NOT NULL DEFAULT 1,
+  referral_text_hash TEXT,
+  referral_snapshot TEXT,
   status TEXT CHECK(status IN ('pendiente', 'atendida', 'cerrada')) NOT NULL DEFAULT 'pendiente',
   outcome_note TEXT,
   updated_by INTEGER REFERENCES users(id),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  UNIQUE(patient_id, visit_id)
+  UNIQUE(patient_id, visit_id, referral_version)
 );
 `;
 
@@ -944,6 +967,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!colNames.has('vip_manual')) {
     db.exec('ALTER TABLE patients ADD COLUMN vip_manual INTEGER NOT NULL DEFAULT 0');
   }
+  if (!colNames.has('profile_version')) {
+    db.exec('ALTER TABLE patients ADD COLUMN profile_version INTEGER NOT NULL DEFAULT 1');
+  }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
   const userColNames = new Set(userCols.map((c) => c.name));
@@ -1046,6 +1072,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('anulada_by')) {
     db.exec('ALTER TABLE visits ADD COLUMN anulada_by INTEGER REFERENCES users(id)');
   }
+  if (!visitColNames.has('clinical_revision')) {
+    db.exec('ALTER TABLE visits ADD COLUMN clinical_revision INTEGER NOT NULL DEFAULT 1');
+  }
 
   // Reconcile any legacy pre-v1.5.3 rows that were previously stamped as 'firmada' without a signer
   // or given a fabricated 12:00:00 timestamp so legacy records honestly show as 'historica' (date-only).
@@ -1115,6 +1144,212 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!photoColNames.has('anatomical_zone')) {
     db.exec('ALTER TABLE visit_photos ADD COLUMN anatomical_zone TEXT');
+  }
+
+  // C06: Upgrade clinical_referral_followups to versioned schema with referral_text_hash + referral_snapshot
+  const refTableDdl = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinical_referral_followups'"
+    )
+    .get() as { sql?: string } | undefined;
+  const refCols = db
+    .prepare('PRAGMA table_info(clinical_referral_followups)')
+    .all() as { name: string }[];
+  const refColNames = new Set(refCols.map((c) => c.name));
+  if (refTableDdl?.sql && (!refColNames.has('referral_text_hash') || !refColNames.has('referral_version'))) {
+    const migrateRefTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE clinical_referral_followups_v164 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+          referral_version INTEGER NOT NULL DEFAULT 1,
+          referral_text_hash TEXT,
+          referral_snapshot TEXT,
+          status TEXT CHECK(status IN ('pendiente', 'atendida', 'cerrada')) NOT NULL DEFAULT 'pendiente',
+          outcome_note TEXT,
+          updated_by INTEGER REFERENCES users(id),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+          UNIQUE(patient_id, visit_id, referral_version)
+        );
+        INSERT INTO clinical_referral_followups_v164
+          (id, patient_id, visit_id, referral_version, referral_text_hash, referral_snapshot, status, outcome_note, updated_by, updated_at)
+        SELECT id, patient_id, visit_id, 1, NULL, NULL, status, outcome_note, updated_by, updated_at
+        FROM clinical_referral_followups;
+        DROP TABLE clinical_referral_followups;
+        ALTER TABLE clinical_referral_followups_v164 RENAME TO clinical_referral_followups;
+      `);
+    });
+    migrateRefTx();
+  }
+  // Backfill referral_text_hash & referral_snapshot for any pre-v1.6.4 rows missing hash
+  const unhashedReferrals = db
+    .prepare(
+      `SELECT f.id, v.referencia_medica
+       FROM clinical_referral_followups f
+       INNER JOIN visits v ON v.id = f.visit_id
+       WHERE f.referral_text_hash IS NULL AND v.referencia_medica IS NOT NULL AND TRIM(v.referencia_medica) != ''`
+    )
+    .all() as Array<{ id: number; referencia_medica: string }>;
+  if (unhashedReferrals.length > 0) {
+    const updateHashStmt = db.prepare(
+      'UPDATE clinical_referral_followups SET referral_text_hash = ?, referral_snapshot = ? WHERE id = ?'
+    );
+    const backfillHashTx = db.transaction(() => {
+      for (const r of unhashedReferrals) {
+        updateHashStmt.run(computeReferralTextHash(r.referencia_medica), r.referencia_medica.trim(), r.id);
+      }
+    });
+    backfillHashTx();
+  }
+
+  // C03: One-time backfill assigning persistent lesion_id to legacy podograma markers lacking lesion_id
+  // and remapping legacy podograma_finding_resolutions rows to match the persisted lesion:<id> key.
+  const lesionFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v164_lesion_ids_done'")
+    .get() as { value: string } | undefined;
+  if (!lesionFlag || lesionFlag.value !== '1') {
+    const backfillLesionTx = db.transaction(() => {
+      const patientIds = (
+        db
+          .prepare("SELECT DISTINCT patient_id FROM visits WHERE podograma_json IS NOT NULL AND podograma_json != ''")
+          .all() as Array<{ patient_id: number }>
+      ).map((r) => r.patient_id);
+
+      const updateVisitPod = db.prepare('UPDATE visits SET podograma_json = ? WHERE id = ?');
+      const selectRes = db.prepare(
+        'SELECT id, finding_key FROM podograma_finding_resolutions WHERE patient_id = ?'
+      );
+      const updateResKey = db.prepare(
+        'UPDATE OR IGNORE podograma_finding_resolutions SET finding_key = ? WHERE id = ?'
+      );
+
+      for (const pid of patientIds) {
+        const visits = db
+          .prepare('SELECT id, fecha, podograma_json FROM visits WHERE patient_id = ? ORDER BY fecha ASC, id ASC')
+          .all(pid) as Array<{ id: number; fecha: string; podograma_json: string | null }>;
+
+        const knownClusters: Array<{
+          lesionId: string;
+          legacyKey: string;
+          foot: string;
+          view: string;
+          zoneNorm: string;
+          type: string;
+          x: number;
+          y: number;
+        }> = [];
+        const slotCounters = new Map<string, number>();
+        const legacyKeyToLesionKey = new Map<string, string>();
+
+        for (const v of visits) {
+          if (!v.podograma_json) continue;
+          let parsed: { markers?: Array<Record<string, unknown>>; observaciones?: string } | null = null;
+          try {
+            parsed = JSON.parse(v.podograma_json) as {
+              markers?: Array<Record<string, unknown>>;
+              observaciones?: string;
+            };
+          } catch {
+            continue;
+          }
+          if (!parsed || !Array.isArray(parsed.markers) || parsed.markers.length === 0) continue;
+
+          let changed = false;
+          const claimedInVisit = new Set<string>();
+
+          for (let idx = 0; idx < parsed.markers.length; idx++) {
+            const m = parsed.markers[idx];
+            if (!m || typeof m !== 'object') continue;
+            const foot = String(m.foot || '');
+            const view = String(m.view || '');
+            const type = String(m.type || '');
+            const x = Number(m.x);
+            const y = Number(m.y);
+            if (!foot || !view || !type || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+            const zoneNorm = String(m.zone || 'Zona marcada').trim().replace(/\s+/g, ' ').toLowerCase();
+            const baseLegacy = `${foot}|${view}|${zoneNorm}|${type}`;
+
+            const existingLesionId =
+              typeof m.lesion_id === 'string' && m.lesion_id.trim() ? m.lesion_id.trim() : null;
+            if (existingLesionId) {
+              claimedInVisit.add(existingLesionId);
+              continue;
+            }
+
+            // Spatial match against earlier known legacy clusters within <= 10%
+            let matchedCluster: (typeof knownClusters)[number] | null = null;
+            let bestDist = Infinity;
+            for (const c of knownClusters) {
+              if (
+                c.foot === foot &&
+                c.view === view &&
+                c.zoneNorm === zoneNorm &&
+                c.type === type &&
+                !claimedInVisit.has(c.lesionId)
+              ) {
+                const dist = Math.hypot(c.x - x, c.y - y);
+                if (dist <= 10 && dist < bestDist) {
+                  bestDist = dist;
+                  matchedCluster = c;
+                }
+              }
+            }
+
+            if (matchedCluster) {
+              m.lesion_id = matchedCluster.lesionId;
+              matchedCluster.x = x;
+              matchedCluster.y = y;
+              claimedInVisit.add(matchedCluster.lesionId);
+              changed = true;
+            } else {
+              const slot = (slotCounters.get(baseLegacy) ?? 0) + 1;
+              slotCounters.set(baseLegacy, slot);
+              const legacyKey = slot === 1 ? baseLegacy : `${baseLegacy}#${slot}`;
+              const digest = crypto
+                .createHash('sha1')
+                .update(`${pid}|${v.id}|${idx}|${baseLegacy}|${x.toFixed(1)},${y.toFixed(1)}`)
+                .digest('hex')
+                .slice(0, 10);
+              const newLesionId = `leg-${v.id}-${digest}`;
+              m.lesion_id = newLesionId;
+              claimedInVisit.add(newLesionId);
+              knownClusters.push({
+                lesionId: newLesionId,
+                legacyKey,
+                foot,
+                view,
+                zoneNorm,
+                type,
+                x,
+                y,
+              });
+              legacyKeyToLesionKey.set(legacyKey, `lesion:${newLesionId}`);
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            updateVisitPod.run(JSON.stringify(parsed), v.id);
+          }
+        }
+
+        if (legacyKeyToLesionKey.size > 0) {
+          const resRows = selectRes.all(pid) as Array<{ id: number; finding_key: string }>;
+          for (const rr of resRows) {
+            const mapped = legacyKeyToLesionKey.get(rr.finding_key);
+            if (mapped) {
+              updateResKey.run(mapped, rr.id);
+            }
+          }
+        }
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v164_lesion_ids_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    backfillLesionTx();
   }
 
   // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:

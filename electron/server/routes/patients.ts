@@ -1,7 +1,13 @@
 import { Router } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, normalizeSpanish } from '../db';
+import {
+  COMPLETED_VISIT_CONDITION,
+  completedVisitSql,
+  getDb,
+  normalizeSpanish,
+  validRiskAssessmentConditionSql,
+} from '../db';
 import { generateFullChartPdfBuffer } from '../pdf/fullChartPdf';
 import type { PatientRecord, PodogramaReportRecord, VisitRecord } from '../types';
 
@@ -64,8 +70,27 @@ function getDateCutoffs(): {
   };
 }
 
+/**
+ * C15: Strictly validates YYYY-MM-DD against the real Gregorian calendar
+ * (rejects 2026-02-31, 2025-02-29, etc., while accepting leap 2024-02-29).
+ */
+function isValidCalendarIsoDate(iso: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() + 1 === m &&
+    dt.getUTCDate() === d
+  );
+}
+
 function computeAgeFromDob(dobIso: string | null | undefined): number | null {
-  if (!dobIso || !/^\d{4}-\d{2}-\d{2}$/.test(dobIso.trim())) return null;
+  if (!dobIso || !isValidCalendarIsoDate(dobIso.trim())) return null;
   const [y, m, d] = dobIso.trim().split('-').map(Number);
   const today = new Date();
   let age = today.getFullYear() - y;
@@ -200,14 +225,36 @@ function parseAndValidatePatient(
       ? body.fecha_registro.trim()
       : getLocalTodayIso();
 
-  const fecha_nacimiento =
-    typeof body.fecha_nacimiento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_nacimiento.trim())
-      ? body.fecha_nacimiento.trim()
-      : null;
-  const dobAge = computeAgeFromDob(fecha_nacimiento);
-  const edad = dobAge !== null ? dobAge : toNullableNumber(body.edad);
-  if (edad !== null && (!Number.isInteger(edad) || edad < 0 || edad > 125)) {
-    return { error: 'La edad debe ser un número entero entre 0 y 125 años.' };
+  // C15: Strict calendar & future-date validation for fecha_nacimiento.
+  // Never fall back to manual body.edad when an invalid or future DOB was supplied!
+  let fecha_nacimiento: string | null = null;
+  let edad: number | null = null;
+  const rawDob =
+    body.fecha_nacimiento !== undefined && body.fecha_nacimiento !== null
+      ? String(body.fecha_nacimiento).trim()
+      : '';
+  if (rawDob.length > 0) {
+    if (!isValidCalendarIsoDate(rawDob)) {
+      return {
+        error:
+          'La fecha de nacimiento no es válida en el calendario (usa formato AAAA-MM-DD y una fecha real).',
+      };
+    }
+    const todayIso = getLocalTodayIso();
+    if (rawDob > todayIso) {
+      return { error: 'La fecha de nacimiento no puede ser una fecha futura.' };
+    }
+    const dobAge = computeAgeFromDob(rawDob);
+    if (dobAge === null || dobAge < 0 || dobAge > 125) {
+      return { error: 'La fecha de nacimiento indica una edad fuera de rango (0 a 125 años).' };
+    }
+    fecha_nacimiento = rawDob;
+    edad = dobAge;
+  } else {
+    edad = toNullableNumber(body.edad);
+    if (edad !== null && (!Number.isInteger(edad) || edad < 0 || edad > 125)) {
+      return { error: 'La edad debe ser un número entero entre 0 y 125 años.' };
+    }
   }
 
   const peso_kg = toNullableNumber(body.peso_kg);
@@ -551,7 +598,12 @@ router.get('/:id/full-chart-pdf', async (req, res, next) => {
       .all(id) as PodogramaReportRecord[];
     const riskAssessments = db
       .prepare(
-        'SELECT fecha, sensibilidad_conservada, observaciones, assessment_json FROM risk_assessments WHERE patient_id = ? ORDER BY fecha DESC, id DESC'
+        `SELECT ra.fecha, ra.sensibilidad_conservada, ra.observaciones, ra.assessment_json
+         FROM risk_assessments ra
+         LEFT JOIN visits v ON v.id = ra.visit_id
+         WHERE ra.patient_id = ?
+           AND ${validRiskAssessmentConditionSql('ra', 'v')}
+         ORDER BY ra.fecha DESC, ra.id DESC`
       )
       .all(id) as {
       fecha: string;
@@ -729,28 +781,60 @@ router.put('/:id', (req, res) => {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, es_vip, COALESCE(vip_manual, 0) AS vip_manual, precio_congelado_vip, saldo_pendiente FROM patients WHERE id = ?')
+    .prepare(
+      `SELECT id, es_vip, COALESCE(vip_manual, 0) AS vip_manual, precio_congelado_vip,
+              saldo_pendiente, COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out,
+              COALESCE(profile_version, 1) AS profile_version
+       FROM patients WHERE id = ?`
+    )
     .get(id) as
-    | { id: number; es_vip: number; vip_manual: number; precio_congelado_vip: number | null; saldo_pendiente: number }
+    | {
+        id: number;
+        es_vip: number;
+        vip_manual: number;
+        precio_congelado_vip: number | null;
+        saldo_pendiente: number;
+        whatsapp_opt_out: number;
+        profile_version: number;
+      }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
     return;
   }
 
-  const { data, error } = parseAndValidatePatient(req.body ?? {});
+  const rawBody = (req.body ?? {}) as Record<string, unknown>;
+
+  // C07: Optimistic concurrency guard on profile_version when expected_version is supplied
+  if (
+    rawBody.expected_version !== undefined &&
+    rawBody.expected_version !== null &&
+    rawBody.expected_version !== ''
+  ) {
+    const expectedVersion = Number(rawBody.expected_version);
+    if (!Number.isInteger(expectedVersion) || expectedVersion !== existing.profile_version) {
+      res.status(409).json({
+        error:
+          'Este expediente fue modificado recientemente en otra vista o ventana. Recarga el perfil antes de guardar cambios.',
+        current_version: existing.profile_version,
+      });
+      return;
+    }
+  }
+
+  const { data, error } = parseAndValidatePatient(rawBody);
   if (error || !data) {
     res.status(400).json({ error: error ?? 'Datos del paciente inválidos.' });
     return;
   }
 
-  // Only administrator (podologa) can edit VIP pricing or manually override balance
+  // C07: Protect billing-owned saldo_pendiente and consent-owned whatsapp_opt_out
+  // from stale routine demographic profile saves!
+  data.saldo_pendiente = existing.saldo_pendiente;
+  data.whatsapp_opt_out = existing.whatsapp_opt_out;
+
   let nextVipManual = existing.vip_manual;
-  if (req.user?.role !== 'podologa') {
-    data.es_vip = existing.es_vip;
-    data.precio_congelado_vip = existing.precio_congelado_vip;
-    data.saldo_pendiente = existing.saldo_pendiente;
-  } else if (data.es_vip === 1 && existing.es_vip !== 1) {
+  if (data.es_vip === 1 && existing.es_vip !== 1) {
     nextVipManual = 1;
   } else if (data.es_vip === 0) {
     nextVipManual = 0;
@@ -795,8 +879,7 @@ router.put('/:id', (req, res) => {
       es_vip = @es_vip,
       vip_manual = @vip_manual,
       precio_congelado_vip = @precio_congelado_vip,
-      saldo_pendiente = @saldo_pendiente,
-      whatsapp_opt_out = @whatsapp_opt_out
+      profile_version = COALESCE(profile_version, 1) + 1
     WHERE id = @id`
   ).run({ ...data, vip_manual: nextVipManual, id });
 

@@ -54,6 +54,7 @@ export interface Patient {
   saldo_pendiente: number;
   archivado?: number;
   whatsapp_opt_out?: number;
+  profile_version?: number;
   created_at: string;
   estado_expediente?: 'activo' | 'inactivo';
   last_visit_date?: string | null;
@@ -100,6 +101,7 @@ export interface PatientPayload {
   precio_congelado_vip: string;
   saldo_pendiente: string;
   whatsapp_opt_out?: boolean;
+  expected_version?: number;
 }
 
 export type PatientSort = 'az' | 'za' | 'newest' | 'oldest';
@@ -286,6 +288,7 @@ export interface Visit {
   anulada_at?: string | null;
   anulada_by?: number | null;
   anulada_by_name?: string | null;
+  clinical_revision?: number;
   photos: VisitPhoto[];
   comparisons?: PhotoComparison[];
 }
@@ -1295,6 +1298,7 @@ export interface EvolutionPdfPayload {
   include_treatments?: boolean;
   include_recommendations?: boolean;
   confirm_historical_recommendations?: boolean;
+  allow_missing_photos?: boolean;
   custom_note?: string;
 }
 
