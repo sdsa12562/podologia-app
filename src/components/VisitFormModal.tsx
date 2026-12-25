@@ -705,6 +705,7 @@ export function VisitFormModal({
         markers: source.markers.map((m) => ({
           ...m,
           id: `${m.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          lesion_id: m.lesion_id || m.id,
         })),
         observaciones: source.observaciones ?? '',
       });

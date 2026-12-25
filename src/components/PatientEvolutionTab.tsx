@@ -21,7 +21,7 @@ import { apiClient } from '../api/client';
 import type {
   EvolutionFindingStatus,
   EvolutionFootFinding,
-  EvolutionZoneSummary,
+  EvolutionReferralItem,
   PatientEvolution,
   PodogramaFoot,
   PodogramaView,
@@ -122,19 +122,24 @@ export function PatientEvolutionTab({
 }: PatientEvolutionTabProps) {
   const isAdmin = currentUser.role === 'podologa';
   const [statusFilter, setStatusFilter] = useState<'all' | EvolutionFindingStatus>('all');
-  const [selectedZoneKey, setSelectedZoneKey] = useState<string | null>(null);
+  const [selectedFindingKey, setSelectedFindingKey] = useState<string | null>(null);
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [photoThumbs, setPhotoThumbs] = useState<Record<number, string>>({});
 
-  // Auto-select first zone with findings so the side panel is immediately informative
+  // Inline referral follow-up editor state (Admin only)
+  const [editingReferralVisitId, setEditingReferralVisitId] = useState<number | null>(null);
+  const [referralOutcomeInput, setReferralOutcomeInput] = useState('');
+  const [savingReferralVisitId, setSavingReferralVisitId] = useState<number | null>(null);
+
+  // Auto-select first individual lesion so the side panel is immediately informative
   useEffect(() => {
     if (!evolution) return;
-    if (selectedZoneKey && evolution.foot_map.zones.some((z) => z.zone_key === selectedZoneKey)) {
+    if (selectedFindingKey && evolution.foot_map.findings.some((f) => f.key === selectedFindingKey)) {
       return;
     }
-    setSelectedZoneKey(evolution.foot_map.zones[0]?.zone_key ?? null);
-  }, [evolution, selectedZoneKey]);
+    setSelectedFindingKey(evolution.foot_map.findings[0]?.key ?? null);
+  }, [evolution, selectedFindingKey]);
 
   // Load authenticated photo thumbnails cleanly
   useEffect(() => {
@@ -176,10 +181,21 @@ export function PatientEvolutionTab({
     return evolution.foot_map.findings.filter((f) => f.status === statusFilter);
   }, [evolution, statusFilter]);
 
-  const selectedZone: EvolutionZoneSummary | null = useMemo(() => {
-    if (!evolution || !selectedZoneKey) return null;
-    return evolution.foot_map.zones.find((z) => z.zone_key === selectedZoneKey) ?? null;
-  }, [evolution, selectedZoneKey]);
+  const selectedFinding: EvolutionFootFinding | null = useMemo(() => {
+    if (!evolution || !selectedFindingKey) return null;
+    return evolution.foot_map.findings.find((f) => f.key === selectedFindingKey) ?? null;
+  }, [evolution, selectedFindingKey]);
+
+  // Other individual lesions in the same zone (so Dinorah can switch between Ulcer #1 and Ulcer #2 in 1 tap!)
+  const siblingFindingsInSameZone: EvolutionFootFinding[] = useMemo(() => {
+    if (!evolution || !selectedFinding) return [];
+    return evolution.foot_map.findings.filter(
+      (f) =>
+        f.foot === selectedFinding.foot &&
+        f.view === selectedFinding.view &&
+        f.zone.toLowerCase() === selectedFinding.zone.toLowerCase()
+    );
+  }, [evolution, selectedFinding]);
 
   async function handleSetFindingStatus(
     finding: EvolutionFootFinding,
@@ -195,6 +211,7 @@ export function PatientEvolutionTab({
         toast.success(`"${finding.zone}" regresó a clasificación automática.`);
       } else {
         updated = await apiClient.upsertEvolutionResolution(patientId, {
+          finding_key: finding.key,
           foot: finding.foot,
           view: finding.view,
           zone: finding.zone,
@@ -219,6 +236,34 @@ export function PatientEvolutionTab({
     }
   }
 
+  async function handleCloseReferral(
+    ref: EvolutionReferralItem,
+    nextStatus: 'atendida' | 'cerrada'
+  ) {
+    if (!isAdmin) return;
+    setSavingReferralVisitId(ref.visit_id);
+    try {
+      const updated = await apiClient.updateEvolutionReferralFollowup(patientId, ref.visit_id, {
+        status: nextStatus,
+        outcome_note: referralOutcomeInput.trim() || undefined,
+      });
+      onEvolutionUpdated(updated);
+      setEditingReferralVisitId(null);
+      setReferralOutcomeInput('');
+      toast.success(
+        nextStatus === 'atendida'
+          ? 'Referencia médica marcada como atendida.'
+          : 'Seguimiento de referencia médica cerrado.'
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo actualizar el seguimiento de referencia.'
+      );
+    } finally {
+      setSavingReferralVisitId(null);
+    }
+  }
+
   if (loading && !evolution) {
     return (
       <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6">
@@ -239,7 +284,7 @@ export function PatientEvolutionTab({
     return null;
   }
 
-  const { summary, metrics, photos, foot_map, pending_today } = evolution;
+  const { summary, metrics, photos, foot_map, pending_today, open_referrals } = evolution;
 
   // Graceful empty state when patient has 0 completed consultations
   if (summary.completed_visits_count === 0) {
@@ -321,6 +366,8 @@ export function PatientEvolutionTab({
     { foot: 'derecho', view: 'dorsal', title: 'PIE DERECHO · DORSAL' },
     { foot: 'derecho', view: 'plantar', title: 'PIE DERECHO · PLANTAR' },
   ];
+
+  const nonReferralPending = pending_today.filter((p) => p.category !== 'referencia');
 
   return (
     <section className="space-y-5">
@@ -419,8 +466,8 @@ export function PatientEvolutionTab({
         )}
       </div>
 
-      {/* 2. "Pendiente para hoy" Actionable Clinical Reminders */}
-      {pending_today.length > 0 && (
+      {/* 2. "Pendiente para hoy" Actionable Clinical Reminders + Persistent Open Referrals */}
+      {(open_referrals.length > 0 || nonReferralPending.length > 0) && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
@@ -428,11 +475,96 @@ export function PatientEvolutionTab({
               Pendiente para hoy
             </h3>
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-              {pending_today.length} punto{pending_today.length === 1 ? '' : 's'}
+              {open_referrals.length + nonReferralPending.length} punto
+              {open_referrals.length + nonReferralPending.length === 1 ? '' : 's'}
             </span>
           </div>
+
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {pending_today.map((item) => (
+            {/* Persistent unresolved medical referrals (with Admin-only close/outcome control) */}
+            {open_referrals.map((ref) => {
+              const isEditing = editingReferralVisitId === ref.visit_id;
+              const isSaving = savingReferralVisitId === ref.visit_id;
+              return (
+                <div
+                  key={`open-ref-${ref.visit_id}`}
+                  className="flex flex-col gap-2 rounded-xl border border-red-200 bg-red-50/80 px-3.5 py-3 text-xs text-red-950"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-extrabold">Referencia médica pendiente</p>
+                        <span className="shrink-0 text-[10px] font-semibold opacity-75">
+                          {formatDateShort(ref.fecha)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 leading-relaxed opacity-95">{ref.referencia_medica}</p>
+                    </div>
+                  </div>
+
+                  {isAdmin && !isEditing && (
+                    <div className="pl-6">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingReferralVisitId(ref.visit_id);
+                          setReferralOutcomeInput(ref.outcome_note ?? '');
+                        }}
+                        className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 text-[11px] font-bold text-red-900 hover:bg-red-100"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Registrar resultado / Cerrar seguimiento
+                      </button>
+                    </div>
+                  )}
+
+                  {isAdmin && isEditing && (
+                    <div className="space-y-2 border-t border-red-200 pt-2 pl-6">
+                      <input
+                        type="text"
+                        value={referralOutcomeInput}
+                        onChange={(e) => setReferralOutcomeInput(e.target.value)}
+                        placeholder="Resultado o nota de seguimiento (ej. Valorado por angiología, sin obstrucción)..."
+                        className="w-full rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleCloseReferral(ref, 'atendida')}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                        >
+                          {isSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                          Marcar atendida
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleCloseReferral(ref, 'cerrada')}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                        >
+                          Cerrar seguimiento
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => {
+                            setEditingReferralVisitId(null);
+                            setReferralOutcomeInput('');
+                          }}
+                          className="inline-flex min-h-[30px] items-center rounded-lg px-2 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {nonReferralPending.map((item) => (
               <div
                 key={item.id}
                 className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs ${
@@ -525,7 +657,7 @@ export function PatientEvolutionTab({
 
               {/* Tamaño de lesión */}
               <tr>
-                <td className="py-3 pr-4 font-bold text-slate-800">Tamaño de lesión</td>
+                <td className="py-3 pr-4 font-bold text-slate-800">Tamaño de lesión (consulta)</td>
                 {(['first', 'previous', 'latest'] as const).map((slot) => {
                   const pt = metrics.lesion[slot];
                   return (
@@ -596,9 +728,9 @@ export function PatientEvolutionTab({
                 })}
               </tr>
 
-              {/* Nivel de riesgo */}
+              {/* Nivel de riesgo podológico (IWGDF — never downgraded by intact monofilament!) */}
               <tr>
-                <td className="py-3 pr-4 font-bold text-slate-800">Nivel de riesgo</td>
+                <td className="py-3 pr-4 font-bold text-slate-800">Nivel de riesgo podológico</td>
                 {(['first', 'previous', 'latest'] as const).map((slot) => {
                   const pt = metrics.riesgo_nivel[slot];
                   const badge = pt ? formatRiskBadge(pt.value) : null;
@@ -622,12 +754,44 @@ export function PatientEvolutionTab({
                   );
                 })}
               </tr>
+
+              {/* Sensibilidad protectora (Factor de Riesgo) — tracked independently */}
+              <tr>
+                <td className="py-3 pr-4 font-bold text-slate-800">
+                  Sensibilidad protectora (Factor de Riesgo)
+                </td>
+                {(['first', 'previous', 'latest'] as const).map((slot) => {
+                  const pt = metrics.sensibilidad_protectora[slot];
+                  return (
+                    <td key={slot} className="px-3 py-3">
+                      {pt ? (
+                        <div>
+                          <span
+                            className={`inline-flex rounded-lg border px-2 py-0.5 text-xs font-extrabold ${
+                              pt.value === 'conservada'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : 'border-red-200 bg-red-50 text-red-800'
+                            }`}
+                          >
+                            {pt.value === 'conservada' ? 'Conservada' : 'Alterada'}
+                          </span>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {formatDateShort(pt.date)}
+                          </p>
+                        </div>
+                      ) : (
+                        <span className="text-xs italic text-slate-400">Sin registro</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* 4. Interactive Historical Foot Map + Inline Zone Chronology Panel */}
+      {/* 4. Interactive Historical Foot Map + Individual Lesion Chronology Panel */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -637,7 +801,7 @@ export function PatientEvolutionTab({
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
               Color del círculo = tipo de hallazgo · Punto de estado en esquina = evolución. Toca
-              cualquier punto para ver su historial
+              cualquier punto para ver el historial individual de esa lesión
               {isAdmin ? ' o cambiar su estado (Resuelto, Persistente, Reevaluar).' : '.'}
             </p>
             <p className="mt-1 text-[11px] text-slate-400">
@@ -736,15 +900,14 @@ export function PatientEvolutionTab({
                       {panelFindings.map((finding) => {
                         const globalIndex =
                           foot_map.findings.findIndex((f) => f.key === finding.key) + 1;
-                        const zKey = `${finding.foot}|${finding.view}|${finding.zone.toLowerCase()}`;
-                        const isSelected = selectedZoneKey === zKey;
+                        const isSelected = selectedFindingKey === finding.key;
                         const meta = getFindingMeta(finding.finding_type);
                         const st = STATUS_CONFIG[finding.status];
                         return (
                           <button
                             key={finding.key}
                             type="button"
-                            onClick={() => setSelectedZoneKey(zKey)}
+                            onClick={() => setSelectedFindingKey(finding.key)}
                             style={{
                               left: `${finding.x}%`,
                               top: `${finding.y}%`,
@@ -763,13 +926,11 @@ export function PatientEvolutionTab({
                               />
                             )}
                             <span className="relative z-10">{globalIndex}</span>
-                            {/* Status mini-dot on corner so both finding color & evolution status are unmistakable */}
                             <span
                               aria-hidden="true"
                               style={{ backgroundColor: st.pinBg }}
                               className="keep-circle pointer-events-none absolute -right-1 -top-1 z-20 h-2.5 w-2.5 rounded-full border border-white shadow-sm"
                             />
-                            {/* Overlapping hover tooltip */}
                             <span className="pointer-events-none absolute bottom-full left-1/2 z-[70] mb-2 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[10px] font-bold text-white opacity-0 shadow-xl ring-1 ring-white/15 transition-all duration-150 ease-out group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100">
                               #{globalIndex} · {meta.shortLabel} · {st.short}
                             </span>
@@ -782,155 +943,182 @@ export function PatientEvolutionTab({
               })}
             </div>
 
-            {/* Inline Chronological Zone Side Panel */}
+            {/* Inline Individual Lesion Timeline Side Panel */}
             <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/50 p-4 lg:col-span-5">
-              {selectedZone ? (
+              {selectedFinding ? (
                 <>
                   <div className="border-b border-slate-200 pb-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                          {selectedZone.foot === 'derecho' ? 'Pie Derecho' : 'Pie Izquierdo'} ·{' '}
-                          {selectedZone.view === 'dorsal' ? 'Dorsal' : 'Plantar'}
+                          {selectedFinding.foot === 'derecho' ? 'Pie Derecho' : 'Pie Izquierdo'} ·{' '}
+                          {selectedFinding.view === 'dorsal' ? 'Dorsal' : 'Plantar'}
                         </p>
                         <h4 className="break-words text-base font-extrabold text-slate-900">
-                          {selectedZone.zone}
+                          {selectedFinding.zone}
                         </h4>
                       </div>
                       <span
                         className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${
-                          STATUS_CONFIG[selectedZone.primary_status].badgeCls
+                          STATUS_CONFIG[selectedFinding.status].badgeCls
                         }`}
                       >
-                        {STATUS_CONFIG[selectedZone.primary_status].short}
+                        {STATUS_CONFIG[selectedFinding.status].short}
                       </span>
                     </div>
 
-                    {/* Findings in this zone with Podóloga-only 1-tap status controls */}
-                    <div className="mt-3 space-y-2">
-                      {selectedZone.findings.map((finding) => {
-                        const globalIndex =
-                          foot_map.findings.findIndex((f) => f.key === finding.key) + 1;
-                        const meta = getFindingMeta(finding.finding_type);
-                        const st = STATUS_CONFIG[finding.status];
-                        const isBusy = resolvingKey === finding.key;
-                        return (
-                          <div
-                            key={finding.key}
-                            className="rounded-xl border border-slate-200 bg-white p-3"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div className="flex min-w-0 flex-1 items-start gap-2">
-                                <span
-                                  style={{ backgroundColor: meta.color }}
-                                  className="keep-circle mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-extrabold text-white"
-                                >
-                                  {globalIndex}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <p className="break-words text-xs font-extrabold text-slate-900">
-                                    {meta.label}
-                                  </p>
-                                  <p className="mt-0.5 text-[11px] text-slate-500">
-                                    {finding.occurrences_count} registro
-                                    {finding.occurrences_count === 1 ? '' : 's'} ·{' '}
-                                    {formatDateShort(finding.first_date)}
-                                    {finding.first_date !== finding.last_date
-                                      ? ` → ${formatDateShort(finding.last_date)}`
-                                      : ''}
-                                  </p>
-                                </div>
-                              </div>
+                    {/* Quick selector when multiple distinct lesions exist in the same zone */}
+                    {siblingFindingsInSameZone.length > 1 && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        {siblingFindingsInSameZone.map((sib) => {
+                          const sibIdx =
+                            foot_map.findings.findIndex((f) => f.key === sib.key) + 1;
+                          const sibMeta = getFindingMeta(sib.finding_type);
+                          const active = sib.key === selectedFinding.key;
+                          return (
+                            <button
+                              key={sib.key}
+                              type="button"
+                              onClick={() => setSelectedFindingKey(sib.key)}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                                active
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
                               <span
-                                className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${st.badgeCls}`}
+                                style={{ backgroundColor: sibMeta.color }}
+                                className="keep-circle inline-block h-2 w-2 rounded-full"
+                              />
+                              #{sibIdx} {sibMeta.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Selected Individual Lesion Card + Admin 1-tap Status Controls */}
+                    {(() => {
+                      const globalIndex =
+                        foot_map.findings.findIndex((f) => f.key === selectedFinding.key) + 1;
+                      const meta = getFindingMeta(selectedFinding.finding_type);
+                      const isBusy = resolvingKey === selectedFinding.key;
+                      return (
+                        <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                              <span
+                                style={{ backgroundColor: meta.color }}
+                                className="keep-circle mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-extrabold text-white"
                               >
-                                {st.short}
+                                {globalIndex}
                               </span>
-                            </div>
-
-                            {finding.resolution && (
-                              <p className="mt-1.5 text-[11px] font-medium text-slate-500">
-                                Actualizado por{' '}
-                                {finding.resolution.resolved_by_name || 'Dinorah Salas Blancarte'} el{' '}
-                                {formatDateShort(finding.resolution.resolved_at)}
-                              </p>
-                            )}
-
-                            {isAdmin && (
-                              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={isBusy || finding.status === 'resuelto'}
-                                  onClick={() => handleSetFindingStatus(finding, 'resuelto')}
-                                  className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
-                                    finding.status === 'resuelto'
-                                      ? 'border-emerald-500 bg-emerald-600 text-white'
-                                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                  }`}
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <CheckCircle2 className="h-3 w-3" />
-                                  )}
-                                  Resuelto
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy || finding.status === 'persistente'}
-                                  onClick={() => handleSetFindingStatus(finding, 'persistente')}
-                                  className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
-                                    finding.status === 'persistente'
-                                      ? 'border-amber-500 bg-amber-500 text-white'
-                                      : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                  }`}
-                                >
-                                  Persistente
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy || finding.status === 'pendiente_reevaluacion'}
-                                  onClick={() =>
-                                    handleSetFindingStatus(finding, 'pendiente_reevaluacion')
-                                  }
-                                  className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
-                                    finding.status === 'pendiente_reevaluacion'
-                                      ? 'border-violet-500 bg-violet-600 text-white'
-                                      : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
-                                  }`}
-                                >
-                                  Reevaluar
-                                </button>
-                                {finding.resolution?.id && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleSetFindingStatus(finding, 'auto')}
-                                    title="Volver a clasificación automática por consultas"
-                                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-                                  >
-                                    <RotateCcw className="h-3 w-3" />
-                                    Auto
-                                  </button>
-                                )}
+                              <div className="min-w-0 flex-1">
+                                <p className="break-words text-xs font-extrabold text-slate-900">
+                                  {meta.label}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-slate-500">
+                                  {selectedFinding.occurrences_count} registro
+                                  {selectedFinding.occurrences_count === 1 ? '' : 's'} ·{' '}
+                                  {formatDateShort(selectedFinding.first_date)}
+                                  {selectedFinding.first_date !== selectedFinding.last_date
+                                    ? ` → ${formatDateShort(selectedFinding.last_date)}`
+                                    : ''}
+                                </p>
                               </div>
-                            )}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+
+                          {selectedFinding.resolution && (
+                            <p className="mt-1.5 text-[11px] font-medium text-slate-500">
+                              Actualizado por{' '}
+                              {selectedFinding.resolution.resolved_by_name ||
+                                'Dinorah Salas Blancarte'}{' '}
+                              el {formatDateShort(selectedFinding.resolution.resolved_at)}
+                            </p>
+                          )}
+
+                          {isAdmin && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy || selectedFinding.status === 'resuelto'}
+                                onClick={() => handleSetFindingStatus(selectedFinding, 'resuelto')}
+                                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                  selectedFinding.status === 'resuelto'
+                                    ? 'border-emerald-500 bg-emerald-600 text-white'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                }`}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                )}
+                                Resuelto
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy || selectedFinding.status === 'persistente'}
+                                onClick={() =>
+                                  handleSetFindingStatus(selectedFinding, 'persistente')
+                                }
+                                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                  selectedFinding.status === 'persistente'
+                                    ? 'border-amber-500 bg-amber-500 text-white'
+                                    : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                }`}
+                              >
+                                Persistente
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  isBusy || selectedFinding.status === 'pendiente_reevaluacion'
+                                }
+                                onClick={() =>
+                                  handleSetFindingStatus(
+                                    selectedFinding,
+                                    'pendiente_reevaluacion'
+                                  )
+                                }
+                                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                  selectedFinding.status === 'pendiente_reevaluacion'
+                                    ? 'border-violet-500 bg-violet-600 text-white'
+                                    : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                                }`}
+                              >
+                                Reevaluar
+                              </button>
+                              {selectedFinding.resolution?.id && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleSetFindingStatus(selectedFinding, 'auto')}
+                                  title="Volver a clasificación automática por consultas"
+                                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  Auto
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
-                  {/* Chronological history for this zone */}
-                  <div className="mt-3 flex-1 space-y-2.5 overflow-y-auto max-h-[290px] pr-1">
+                  {/* Dedicated Longitudinal Timeline for THIS Individual Lesion */}
+                  <div className="mt-3 max-h-[290px] flex-1 space-y-2.5 overflow-y-auto pr-1">
                     <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                      Historial cronológico de la zona ({selectedZone.history.length})
+                      Línea evolutiva de esta lesión ({selectedFinding.history.length})
                     </p>
-                    {selectedZone.history.map((h, idx) => {
+                    {selectedFinding.history.map((h, idx) => {
                       const meta = getFindingMeta(h.finding_type);
                       return (
                         <div
-                          key={`${h.visit_id}-${h.finding_type}-${idx}`}
+                          key={`${h.visit_id}-${h.finding_key}-${idx}`}
                           className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -941,28 +1129,69 @@ export function PatientEvolutionTab({
                             <span className="font-bold text-slate-600">{meta.shortLabel}</span>
                           </div>
                           {h.note && <p className="mt-1 text-slate-700">{h.note}</p>}
-                          {h.lesion && (
+
+                          {/* Lesion-specific measurement */}
+                          {h.lesion_measurement && (
                             <p className="mt-1 font-semibold text-rose-700">
-                              Medida registrada: {h.lesion.formatted}
+                              Medida de esta lesión: {h.lesion_measurement.formatted}
                             </p>
                           )}
+
+                          {/* Visit-wide measurement explicitly distinguished */}
+                          {!h.lesion_measurement && h.visit_lesion && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              <span className="font-semibold">
+                                Registro general de la consulta (sin zona asignada):
+                              </span>{' '}
+                              {h.visit_lesion.formatted}
+                            </p>
+                          )}
+
                           {h.procedimientos.length > 0 && (
                             <p className="mt-1 text-[11px] text-slate-500">
                               Procedimientos: {h.procedimientos.join(', ')}
                             </p>
                           )}
-                          {h.photos.length > 0 && (
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              {h.photos.slice(0, 3).map((ph) =>
-                                photoThumbs[ph.id] ? (
-                                  <img
-                                    key={ph.id}
-                                    src={photoThumbs[ph.id]}
-                                    alt={ph.momento}
-                                    className="h-12 w-12 rounded-lg border border-slate-200 object-cover"
-                                  />
-                                ) : null
-                              )}
+
+                          {/* Lesion-specific photos */}
+                          {h.lesion_photos.length > 0 && (
+                            <div className="mt-2">
+                              <p className="mb-1 text-[10px] font-bold text-emerald-700">
+                                Fotos vinculadas a esta zona:
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {h.lesion_photos.slice(0, 3).map((ph) =>
+                                  photoThumbs[ph.id] ? (
+                                    <img
+                                      key={ph.id}
+                                      src={photoThumbs[ph.id]}
+                                      alt={ph.momento}
+                                      className="h-12 w-12 rounded-lg border border-emerald-200 object-cover"
+                                    />
+                                  ) : null
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Unlinked visit-wide photos explicitly labeled */}
+                          {h.lesion_photos.length === 0 && h.visit_photos.length > 0 && (
+                            <div className="mt-2">
+                              <p className="mb-1 text-[10px] italic text-slate-400">
+                                Registro general de la consulta (sin zona asignada):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {h.visit_photos.slice(0, 3).map((ph) =>
+                                  photoThumbs[ph.id] ? (
+                                    <img
+                                      key={ph.id}
+                                      src={photoThumbs[ph.id]}
+                                      alt={ph.momento}
+                                      className="h-11 w-11 rounded-lg border border-slate-200 object-cover opacity-90"
+                                    />
+                                  ) : null
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1042,6 +1271,11 @@ export function PatientEvolutionTab({
                     <p className="text-xs font-extrabold text-slate-900">
                       {momentLabel} · {formatDateShort(photo.fecha)}
                     </p>
+                    {photo.anatomical_zone && (
+                      <p className="mt-0.5 truncate text-[10px] font-bold text-emerald-700">
+                        Zona: {photo.anatomical_zone}
+                      </p>
+                    )}
                     {photo.nota && (
                       <p className="mt-0.5 truncate text-[11px] text-slate-500">{photo.nota}</p>
                     )}

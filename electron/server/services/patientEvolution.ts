@@ -6,6 +6,7 @@ import type {
   PodogramaFindingType,
   PodogramaFoot,
   PodogramaMarker,
+  PodogramaMarkerMeasurement,
   PodogramaView,
   VisitPhotoRecord,
   VisitRecord,
@@ -16,6 +17,14 @@ export type EvolutionFindingStatus =
   | 'persistente'
   | 'nuevo'
   | 'pendiente_reevaluacion';
+
+export type EvolutionResolutionStatus =
+  | 'resuelto'
+  | 'reabierto'
+  | 'persistente'
+  | 'pendiente_reevaluacion';
+
+export type ReferralFollowupStatus = 'pendiente' | 'atendida' | 'cerrada';
 
 export interface EvolutionMetricPoint<T> {
   value: T;
@@ -36,6 +45,7 @@ export interface EvolutionLesionValue {
   ancho_cm: number | null;
   profundidad_cm: number | null;
   formatted: string;
+  scope?: 'lesion' | 'visit';
 }
 
 export interface EvolutionPhotoItem {
@@ -46,17 +56,22 @@ export interface EvolutionPhotoItem {
   nota: string | null;
   url: string;
   file_path: string;
+  finding_key: string | null;
+  anatomical_zone: string | null;
   created_at: string;
 }
 
-export type EvolutionResolutionStatus =
-  | 'resuelto'
-  | 'reabierto'
-  | 'persistente'
-  | 'pendiente_reevaluacion';
+export interface EvolutionScopedPhotoRef {
+  id: number;
+  momento: 'antes' | 'despues' | 'seguimiento';
+  url: string;
+  nota: string | null;
+  scope: 'lesion' | 'visit';
+}
 
 export interface EvolutionResolutionInfo {
   id: number;
+  finding_key: string;
   status: EvolutionResolutionStatus;
   resolved_by: number | null;
   resolved_by_name: string | null;
@@ -65,8 +80,28 @@ export interface EvolutionResolutionInfo {
   nota: string | null;
 }
 
+export interface EvolutionZoneHistoryEntry {
+  visit_id: number;
+  fecha: string;
+  finding_key: string;
+  finding_type: PodogramaFindingType;
+  note: string | null;
+  x: number;
+  y: number;
+  procedimientos: string[];
+  /** Measurement specifically recorded on this marker (never copied from unrelated zones). */
+  lesion_measurement: EvolutionLesionValue | null;
+  /** Visit-wide lesion measurement explicitly scoped as 'visit' (general visit context). */
+  visit_lesion: EvolutionLesionValue | null;
+  /** Photos specifically linked to this lesion/zone. */
+  lesion_photos: EvolutionScopedPhotoRef[];
+  /** Unlinked visit-wide photos (finding_key & anatomical_zone both null), explicitly scoped as 'visit'. */
+  visit_photos: EvolutionScopedPhotoRef[];
+}
+
 export interface EvolutionFootFinding {
   key: string;
+  lesion_id: string | null;
   foot: PodogramaFoot;
   view: PodogramaView;
   zone: string;
@@ -81,23 +116,7 @@ export interface EvolutionFootFinding {
   in_latest_visit: boolean;
   notes: string[];
   resolution: EvolutionResolutionInfo | null;
-}
-
-export interface EvolutionZoneHistoryEntry {
-  visit_id: number;
-  fecha: string;
-  finding_type: PodogramaFindingType;
-  note: string | null;
-  x: number;
-  y: number;
-  procedimientos: string[];
-  lesion: EvolutionLesionValue | null;
-  photos: Array<{
-    id: number;
-    momento: 'antes' | 'despues' | 'seguimiento';
-    url: string;
-    nota: string | null;
-  }>;
+  history: EvolutionZoneHistoryEntry[];
 }
 
 export interface EvolutionZoneSummary {
@@ -112,6 +131,17 @@ export interface EvolutionZoneSummary {
   history: EvolutionZoneHistoryEntry[];
 }
 
+export interface EvolutionReferralItem {
+  visit_id: number;
+  fecha: string;
+  referencia_medica: string;
+  status: ReferralFollowupStatus;
+  outcome_note: string | null;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
+}
+
 export interface EvolutionPendingItem {
   id: string;
   category: 'ulcera' | 'reevaluacion' | 'plantillas' | 'referencia' | 'recomendaciones' | 'factor_riesgo';
@@ -119,6 +149,7 @@ export interface EvolutionPendingItem {
   title: string;
   detail: string;
   date?: string | null;
+  visit_id?: number | null;
 }
 
 export interface EvolutionTreatmentSummary {
@@ -143,6 +174,7 @@ export interface PatientEvolutionPayload {
     glucosa_capilar: EvolutionMetricTriple<number>;
     presion_arterial: EvolutionMetricTriple<string>;
     riesgo_nivel: EvolutionMetricTriple<'bajo' | 'moderado' | 'alto'>;
+    sensibilidad_protectora: EvolutionMetricTriple<'conservada' | 'alterada'>;
   };
   photos: {
     items: EvolutionPhotoItem[];
@@ -163,12 +195,15 @@ export interface PatientEvolutionPayload {
       total: number;
     };
   };
+  open_referrals: EvolutionReferralItem[];
+  referrals: EvolutionReferralItem[];
   pending_today: EvolutionPendingItem[];
   treatments: EvolutionTreatmentSummary[];
   latest_recommendations: {
     text: string;
     date: string;
     visit_id: number;
+    is_from_latest_visit: boolean;
   } | null;
 }
 
@@ -211,7 +246,7 @@ function parseProcedures(jsonStr: string | null): string[] {
   }
 }
 
-function parseDiabetic(jsonStr: string | null): DiabeticFootAssessment | null {
+function parseDiabetic(jsonStr: string | null | undefined): DiabeticFootAssessment | null {
   if (!jsonStr) return null;
   try {
     const parsed = JSON.parse(jsonStr) as DiabeticFootAssessment;
@@ -221,18 +256,17 @@ function parseDiabetic(jsonStr: string | null): DiabeticFootAssessment | null {
   }
 }
 
-function formatLesionMeasurement(v: VisitRecord): EvolutionLesionValue | null {
-  const l = v.lesion_largo_cm !== null && v.lesion_largo_cm !== undefined && Number.isFinite(v.lesion_largo_cm)
-    ? Number(v.lesion_largo_cm)
-    : null;
-  const a = v.lesion_ancho_cm !== null && v.lesion_ancho_cm !== undefined && Number.isFinite(v.lesion_ancho_cm)
-    ? Number(v.lesion_ancho_cm)
-    : null;
+function formatDimensions(
+  largo: number | null | undefined,
+  ancho: number | null | undefined,
+  profundidad: number | null | undefined,
+  scope: 'lesion' | 'visit'
+): EvolutionLesionValue | null {
+  const l = largo !== null && largo !== undefined && Number.isFinite(largo) ? Number(largo) : null;
+  const a = ancho !== null && ancho !== undefined && Number.isFinite(ancho) ? Number(ancho) : null;
   const p =
-    v.lesion_profundidad_cm !== null &&
-    v.lesion_profundidad_cm !== undefined &&
-    Number.isFinite(v.lesion_profundidad_cm)
-      ? Number(v.lesion_profundidad_cm)
+    profundidad !== null && profundidad !== undefined && Number.isFinite(profundidad)
+      ? Number(profundidad)
       : null;
 
   if (l === null && a === null && p === null) return null;
@@ -246,7 +280,17 @@ function formatLesionMeasurement(v: VisitRecord): EvolutionLesionValue | null {
     ancho_cm: a,
     profundidad_cm: p,
     formatted: `${dims.join(' × ')} cm`,
+    scope,
   };
+}
+
+function formatLesionMeasurement(v: VisitRecord): EvolutionLesionValue | null {
+  return formatDimensions(v.lesion_largo_cm, v.lesion_ancho_cm, v.lesion_profundidad_cm, 'visit');
+}
+
+function formatMarkerMeasurement(m: PodogramaMarkerMeasurement | undefined): EvolutionLesionValue | null {
+  if (!m) return null;
+  return formatDimensions(m.largo_cm, m.ancho_cm, m.profundidad_cm, 'lesion');
 }
 
 function buildMetricTriple<T>(points: EvolutionMetricPoint<T>[]): EvolutionMetricTriple<T> {
@@ -276,9 +320,18 @@ const STATUS_SEVERITY_ORDER: Record<EvolutionFindingStatus, number> = {
   resuelto: 1,
 };
 
+const RISK_SEVERITY_ORDER: Record<'bajo' | 'moderado' | 'alto', number> = {
+  bajo: 1,
+  moderado: 2,
+  alto: 3,
+};
+
+const LEGACY_CLUSTER_RADIUS = 10; // <= 10% Euclidean coordinate distance on 0..100 foot canvas
+
 interface ResolutionDbRow {
   id: number;
   patient_id: number;
+  finding_key: string;
   foot: PodogramaFoot;
   view: PodogramaView;
   zone: string;
@@ -288,12 +341,25 @@ interface ResolutionDbRow {
   resolved_by_name: string | null;
   resolved_at: string;
   source_visit_id: number | null;
+  source_visit_fecha: string | null;
   nota: string | null;
+}
+
+interface ReferralFollowupDbRow {
+  id: number;
+  patient_id: number;
+  visit_id: number;
+  status: ReferralFollowupStatus;
+  outcome_note: string | null;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  updated_at: string;
 }
 
 /**
  * Synthesizes a patient's complete Historia Clínica Evolutiva from completed clinical visits,
- * podograma markers, clinical photos, risk assessments, orthotic orders, and clinician-confirmed
+ * podograma markers (preserving individual lesion identity), clinical photos (anatomically scoped),
+ * valid risk assessments, orthotic orders, persistent open referrals, and clinician-confirmed
  * finding resolutions. Strictly excludes voided visits and unsigned 'borrador' drafts.
  */
 export function buildPatientEvolution(patientId: number): PatientEvolutionPayload | null {
@@ -305,6 +371,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
 
   const todayIso = getLocalTodayIso();
 
+  // Chronological order strictly by clinical date (`fecha`), using `id` only as same-day tie-breaker
   const completedVisits = db
     .prepare(
       `SELECT * FROM visits
@@ -325,7 +392,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   const firstVisit = completedVisits[0] ?? null;
   const latestVisit = completedVisits[completedVisits.length - 1] ?? null;
 
-  // Chronological photos from completed visits ONLY
+  // Chronological photos from completed visits ONLY — url matches registered /api/visits/photos/:id/file
   const photoRows = db
     .prepare(
       `SELECT vp.*, v.fecha AS visit_fecha
@@ -346,8 +413,10 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       fecha: p.visit_fecha,
       momento: p.momento,
       nota: p.nota,
-      url: `/api/visits/photos/${p.id}`,
+      url: `/api/visits/photos/${p.id}/file`,
       file_path: p.file_path,
+      finding_key: p.finding_key ?? null,
+      anatomical_zone: p.anatomical_zone ?? null,
       created_at: p.created_at,
     };
     const bucket = photosByVisit.get(p.visit_id) ?? [];
@@ -370,11 +439,12 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   const lesionPoints: EvolutionMetricPoint<EvolutionLesionValue>[] = [];
   const glucosaPoints: EvolutionMetricPoint<number>[] = [];
   const paPoints: EvolutionMetricPoint<string>[] = [];
-  const riesgoRawPoints: Array<EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> & { sortOrder: number }> = [];
+  const riesgoByDateMap = new Map<string, EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>>();
+  const riesgoTimeline: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>[] = [];
+  const sensibilidadPoints: EvolutionMetricPoint<'conservada' | 'alterada'>[] = [];
 
   const treatmentMap = new Map<string, { name: string; count: number; last_date: string }>();
 
-  let sortCounter = 0;
   for (const v of completedVisits) {
     if (v.dolor_eva !== null && v.dolor_eva !== undefined && Number.isFinite(v.dolor_eva)) {
       evaPoints.push({ value: Number(v.dolor_eva), date: v.fecha, visit_id: v.id, source: 'visit' });
@@ -406,13 +476,20 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
 
     const pie = parseDiabetic(v.pie_diabetico_json ?? null);
     if (pie?.riesgo_nivel && ['bajo', 'moderado', 'alto'].includes(pie.riesgo_nivel)) {
-      riesgoRawPoints.push({
+      const pt: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> = {
         value: pie.riesgo_nivel as 'bajo' | 'moderado' | 'alto',
         date: v.fecha,
         visit_id: v.id,
         source: 'visit',
-        sortOrder: ++sortCounter,
-      });
+      };
+      riesgoTimeline.push(pt);
+      const existingSameDay = riesgoByDateMap.get(v.fecha);
+      if (
+        !existingSameDay ||
+        RISK_SEVERITY_ORDER[pt.value] >= RISK_SEVERITY_ORDER[existingSameDay.value]
+      ) {
+        riesgoByDateMap.set(v.fecha, pt);
+      }
     }
 
     for (const proc of parseProcedures(v.procedimientos_json)) {
@@ -427,13 +504,16 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     }
   }
 
-  // Integrate Factor de Riesgo assessments into riesgo_nivel timeline + semiannual reminder
+  // Filter linked risk_assessments strictly by consultation validity (v1.6.2 Fix #8):
+  // exclude assessments linked to voided (anulada=1) or unsigned draft ('borrador') visits!
   const riskRows = db
     .prepare(
-      `SELECT id, visit_id, fecha, sensibilidad_conservada
-       FROM risk_assessments
-       WHERE patient_id = ?
-       ORDER BY fecha ASC, id ASC`
+      `SELECT ra.id, ra.visit_id, ra.fecha, ra.sensibilidad_conservada
+       FROM risk_assessments ra
+       LEFT JOIN visits v ON v.id = ra.visit_id
+       WHERE ra.patient_id = ?
+         AND (ra.visit_id IS NULL OR (v.id IS NOT NULL AND v.patient_id = ra.patient_id AND ${completedVisitSql('v')}))
+       ORDER BY ra.fecha ASC, ra.id ASC`
     )
     .all(patientId) as Array<{
     id: number;
@@ -442,46 +522,69 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     sensibilidad_conservada: number | null;
   }>;
 
+  // Separate protective sensitivity metric (v1.6.2 Fix #7):
+  // NEVER coerce sensibilidad_conservada = 1 into riesgo_nivel = 'bajo'!
+  // Only sensibilidad_conservada = 0 (loss of protective sensation) may ESCALATE risk to 'alto'.
   for (const r of riskRows) {
     if (r.sensibilidad_conservada === 0 || r.sensibilidad_conservada === 1) {
-      riesgoRawPoints.push({
-        value: r.sensibilidad_conservada === 0 ? 'alto' : 'bajo',
+      sensibilidadPoints.push({
+        value: r.sensibilidad_conservada === 1 ? 'conservada' : 'alterada',
         date: r.fecha,
         visit_id: r.visit_id ?? null,
         source: 'risk_assessment',
-        sortOrder: ++sortCounter,
       });
     }
+    if (r.sensibilidad_conservada === 0) {
+      const sameDayPt = riesgoByDateMap.get(r.fecha);
+      if (sameDayPt) {
+        // Escalate same-day visit risk to 'alto' (never downgrade)
+        if (RISK_SEVERITY_ORDER[sameDayPt.value] < RISK_SEVERITY_ORDER.alto) {
+          sameDayPt.value = 'alto';
+        }
+      } else {
+        const escalatedPt: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'> = {
+          value: 'alto',
+          date: r.fecha,
+          visit_id: r.visit_id ?? null,
+          source: 'risk_assessment',
+        };
+        riesgoTimeline.push(escalatedPt);
+        riesgoByDateMap.set(r.fecha, escalatedPt);
+      }
+    }
   }
-  riesgoRawPoints.sort(
-    (a, b) => a.date.localeCompare(b.date) || a.sortOrder - b.sortOrder
-  );
-  const riesgoPoints: EvolutionMetricPoint<'bajo' | 'moderado' | 'alto'>[] = riesgoRawPoints.map(
-    ({ sortOrder: _s, ...rest }) => rest
-  );
+  riesgoTimeline.sort((a, b) => a.date.localeCompare(b.date));
 
-  // Load explicit clinician resolutions
+  // Load explicit clinician resolutions (including source_visit_fecha for chronology-only recurrence!)
   const resolutionRows = db
     .prepare(
-      `SELECT r.*, u.nombre_completo AS resolved_by_name
+      `SELECT r.*, u.nombre_completo AS resolved_by_name, sv.fecha AS source_visit_fecha
        FROM podograma_finding_resolutions r
        LEFT JOIN users u ON u.id = r.resolved_by
+       LEFT JOIN visits sv ON sv.id = r.source_visit_id
        WHERE r.patient_id = ?`
     )
     .all(patientId) as ResolutionDbRow[];
 
-  const resolutionMap = new Map<string, ResolutionDbRow>();
+  const resolutionByKey = new Map<string, ResolutionDbRow>();
   for (const row of resolutionRows) {
-    const key = `${row.foot}|${row.view}|${normalizeZoneKey(row.zone).toLowerCase()}|${row.finding_type}`;
-    resolutionMap.set(key, row);
+    resolutionByKey.set(row.finding_key, row);
   }
 
-  // Aggregate podograma markers chronologically across completed visits
+  // Aggregate podograma markers chronologically across completed visits with persistent individual lesion identity
+  interface FindingOccurrence {
+    visit_id: number;
+    fecha: string;
+    visit_timestamp: string | null;
+  }
+
   interface FindingAccumulator {
     key: string;
+    lesion_id: string | null;
     foot: PodogramaFoot;
     view: PodogramaView;
     zone: string;
+    zoneNorm: string;
     finding_type: PodogramaFindingType;
     x: number;
     y: number;
@@ -492,9 +595,12 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     in_latest_visit: boolean;
     in_prior_visit: boolean;
     notes: string[];
+    occurrences: FindingOccurrence[];
+    history: EvolutionZoneHistoryEntry[];
   }
 
   const findingAccum = new Map<string, FindingAccumulator>();
+  const legacySlotCounters = new Map<string, number>();
   const zoneHistoryMap = new Map<
     string,
     {
@@ -511,31 +617,138 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   for (const v of completedVisits) {
     const podo = parsePodograma(v.podograma_json);
     const procs = parseProcedures(v.procedimientos_json);
-    const lesion = formatLesionMeasurement(v);
-    const visitPhotos = (photosByVisit.get(v.id) ?? []).map((ph) => ({
-      id: ph.id,
-      momento: ph.momento,
-      url: ph.url,
-      nota: ph.nota,
-    }));
+    const visitLesion = formatLesionMeasurement(v);
+    const rawVisitPhotos = photosByVisit.get(v.id) ?? [];
+    const visitTimestamp = v.signed_at || v.created_at || null;
 
     const isLatest = latestVisit !== null && v.id === latestVisit.id;
-    const seenInThisVisit = new Set<string>();
+    const claimedKeysInThisVisit = new Set<string>();
 
     for (const rawMarker of podo.markers as PodogramaMarker[]) {
       if (!rawMarker || !rawMarker.foot || !rawMarker.view || !rawMarker.type) continue;
       const zoneDisplay = normalizeZoneKey(rawMarker.zone);
       const zoneNorm = zoneDisplay.toLowerCase();
-      const fKey = `${rawMarker.foot}|${rawMarker.view}|${zoneNorm}|${rawMarker.type}`;
+      const baseLegacyKey = `${rawMarker.foot}|${rawMarker.view}|${zoneNorm}|${rawMarker.type}`;
       const zKey = `${rawMarker.foot}|${rawMarker.view}|${zoneNorm}`;
 
-      let acc = findingAccum.get(fKey);
+      // Resolve persistent individual lesion key (v1.6.2 Fix #1):
+      // 1) Explicit marker.lesion_id -> stable key `lesion:<id>` (distinct slot if duplicated in same visit)
+      // 2) Legacy marker without lesion_id -> spatial clustering within <= 10% distance across visits,
+      //    never collapsing two markers in the same visit or far apart in the same zone!
+      let resolvedKey: string;
+      const explicitLesionId =
+        typeof rawMarker.lesion_id === 'string' && rawMarker.lesion_id.trim()
+          ? rawMarker.lesion_id.trim()
+          : null;
+
+      if (explicitLesionId) {
+        let candidate = `lesion:${explicitLesionId}`;
+        if (claimedKeysInThisVisit.has(candidate)) {
+          let dupIdx = 2;
+          while (claimedKeysInThisVisit.has(`${candidate}#${dupIdx}`)) dupIdx++;
+          candidate = `${candidate}#${dupIdx}`;
+        }
+        resolvedKey = candidate;
+      } else {
+        // Look for an unclaimed existing lesion in same (foot, view, zone, type) within spatial radius
+        let bestMatchKey: string | null = null;
+        let bestDist = Infinity;
+        for (const acc of findingAccum.values()) {
+          if (
+            acc.lesion_id === null &&
+            acc.foot === rawMarker.foot &&
+            acc.view === rawMarker.view &&
+            acc.zoneNorm === zoneNorm &&
+            acc.finding_type === rawMarker.type &&
+            !claimedKeysInThisVisit.has(acc.key)
+          ) {
+            const dist = Math.hypot(acc.x - rawMarker.x, acc.y - rawMarker.y);
+            if (dist <= LEGACY_CLUSTER_RADIUS && dist < bestDist) {
+              bestDist = dist;
+              bestMatchKey = acc.key;
+            }
+          }
+        }
+
+        if (bestMatchKey) {
+          resolvedKey = bestMatchKey;
+        } else {
+          const nextSlot = (legacySlotCounters.get(baseLegacyKey) ?? 0) + 1;
+          legacySlotCounters.set(baseLegacyKey, nextSlot);
+          resolvedKey = nextSlot === 1 ? baseLegacyKey : `${baseLegacyKey}#${nextSlot}`;
+        }
+      }
+
+      claimedKeysInThisVisit.add(resolvedKey);
+
+      // Anatomically scoped photos & measurements (v1.6.2 Fix #3):
+      // NEVER attach a photo tagged for Zone A onto Zone B!
+      const lesionMeasurement = formatMarkerMeasurement(rawMarker.measurement);
+      const lesionPhotos: EvolutionScopedPhotoRef[] = [];
+      const unlinkedVisitPhotos: EvolutionScopedPhotoRef[] = [];
+
+      for (const ph of rawVisitPhotos) {
+        const phKey = ph.finding_key?.trim() || null;
+        const phZone = ph.anatomical_zone ? normalizeZoneKey(ph.anatomical_zone).toLowerCase() : null;
+
+        if (phKey) {
+          // Explicitly linked to a finding_key -> ONLY attach to that exact finding!
+          if (phKey === resolvedKey) {
+            lesionPhotos.push({
+              id: ph.id,
+              momento: ph.momento,
+              url: ph.url,
+              nota: ph.nota,
+              scope: 'lesion',
+            });
+          }
+        } else if (phZone) {
+          // Explicitly linked to an anatomical_zone -> ONLY attach to matching zone!
+          if (phZone === zoneNorm || phZone === zKey) {
+            lesionPhotos.push({
+              id: ph.id,
+              momento: ph.momento,
+              url: ph.url,
+              nota: ph.nota,
+              scope: 'lesion',
+            });
+          }
+        } else {
+          // Unlinked general visit photo -> strictly scoped as 'visit'
+          unlinkedVisitPhotos.push({
+            id: ph.id,
+            momento: ph.momento,
+            url: ph.url,
+            nota: ph.nota,
+            scope: 'visit',
+          });
+        }
+      }
+
+      const historyEntry: EvolutionZoneHistoryEntry = {
+        visit_id: v.id,
+        fecha: v.fecha,
+        finding_key: resolvedKey,
+        finding_type: rawMarker.type,
+        note: rawMarker.note ?? null,
+        x: rawMarker.x,
+        y: rawMarker.y,
+        procedimientos: procs,
+        lesion_measurement: lesionMeasurement,
+        visit_lesion: visitLesion,
+        lesion_photos: lesionPhotos,
+        visit_photos: unlinkedVisitPhotos,
+      };
+
+      let acc = findingAccum.get(resolvedKey);
       if (!acc) {
         acc = {
-          key: fKey,
+          key: resolvedKey,
+          lesion_id: explicitLesionId,
           foot: rawMarker.foot,
           view: rawMarker.view,
           zone: zoneDisplay,
+          zoneNorm,
           finding_type: rawMarker.type,
           x: rawMarker.x,
           y: rawMarker.y,
@@ -546,17 +759,25 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
           in_latest_visit: isLatest,
           in_prior_visit: !isLatest,
           notes: rawMarker.note ? [rawMarker.note] : [],
+          occurrences: [{ visit_id: v.id, fecha: v.fecha, visit_timestamp: visitTimestamp }],
+          history: [historyEntry],
         };
-        findingAccum.set(fKey, acc);
-        seenInThisVisit.add(fKey);
+        findingAccum.set(resolvedKey, acc);
       } else {
-        acc.x = rawMarker.x;
-        acc.y = rawMarker.y;
-        if (v.fecha >= acc.last_date) acc.last_date = v.fecha;
-        if (v.id > acc.last_visit_id) acc.last_visit_id = v.id;
-        if (!seenInThisVisit.has(fKey)) {
-          acc.occurrences_count += 1;
-          seenInThisVisit.add(fKey);
+        acc.occurrences_count += 1;
+        acc.occurrences.push({ visit_id: v.id, fecha: v.fecha, visit_timestamp: visitTimestamp });
+        acc.history.push(historyEntry);
+
+        // Update latest occurrence strictly by clinical date `fecha` (id only breaks same-date ties)
+        if (v.fecha > acc.last_date || (v.fecha === acc.last_date && v.id > acc.last_visit_id)) {
+          acc.last_date = v.fecha;
+          acc.last_visit_id = v.id;
+          acc.x = rawMarker.x;
+          acc.y = rawMarker.y;
+          acc.zone = zoneDisplay;
+        }
+        if (v.fecha < acc.first_date) {
+          acc.first_date = v.fecha;
         }
         if (isLatest) acc.in_latest_visit = true;
         else acc.in_prior_visit = true;
@@ -582,21 +803,11 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         zEntry.y = rawMarker.y;
       }
 
-      zEntry.history.push({
-        visit_id: v.id,
-        fecha: v.fecha,
-        finding_type: rawMarker.type,
-        note: rawMarker.note ?? null,
-        x: rawMarker.x,
-        y: rawMarker.y,
-        procedimientos: procs,
-        lesion,
-        photos: visitPhotos,
-      });
+      zEntry.history.push(historyEntry);
     }
   }
 
-  // Classify each finding into one of 4 clinical evolution statuses
+  // Classify each individual lesion finding into one of 4 clinical evolution statuses
   const findings: EvolutionFootFinding[] = [];
   const counts = {
     resuelto: 0,
@@ -607,10 +818,11 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
   };
 
   for (const acc of findingAccum.values()) {
-    const resRow = resolutionMap.get(acc.key) ?? null;
+    const resRow = resolutionByKey.get(acc.key) ?? null;
     const resolutionInfo: EvolutionResolutionInfo | null = resRow
       ? {
           id: resRow.id,
+          finding_key: resRow.finding_key,
           status: resRow.status,
           resolved_by: resRow.resolved_by,
           resolved_by_name: resRow.resolved_by_name ?? null,
@@ -620,14 +832,45 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         }
       : null;
 
-    // A clinician status override ('resuelto', 'persistente', 'pendiente_reevaluacion') stands
-    // unless a 'resuelto' or 'pendiente_reevaluacion' finding recurred in a newer completed visit.
-    const resolvedDateIso = (resRow?.resolved_at || '').slice(0, 10);
-    const recurredByDate = Boolean(resRow && resolvedDateIso && acc.last_date > resolvedDateIso);
-    const recurredByVisitId = Boolean(
-      resRow && resRow.source_visit_id !== null && acc.last_visit_id > resRow.source_visit_id
-    );
-    const hasRecurred = recurredByDate || recurredByVisitId;
+    // Chronology-only recurrence detection (v1.6.2 Fix #4):
+    // A resolved finding recurs ONLY if a completed visit containing this finding occurred
+    // strictly AFTER the resolution anchor date (max(source_visit.fecha, resolved_at_date)),
+    // OR on the exact same date after the resolution timestamp/source visit.
+    // Backdated historical visits (e.g., entering January after resolving August) NEVER reopen it!
+    let hasRecurred = false;
+    if (resRow && (resRow.status === 'resuelto' || resRow.status === 'pendiente_reevaluacion')) {
+      const resolvedDateIso = (resRow.resolved_at || '').slice(0, 10);
+      const sourceFecha = (resRow.source_visit_fecha || '').slice(0, 10);
+      const anchorDate =
+        sourceFecha && resolvedDateIso
+          ? sourceFecha > resolvedDateIso
+            ? sourceFecha
+            : resolvedDateIso
+          : sourceFecha || resolvedDateIso;
+
+      for (const occ of acc.occurrences) {
+        if (anchorDate && occ.fecha > anchorDate) {
+          hasRecurred = true;
+          break;
+        }
+        if (anchorDate && occ.fecha === anchorDate) {
+          const tsNewer = Boolean(
+            occ.visit_timestamp && resRow.resolved_at && occ.visit_timestamp > resRow.resolved_at
+          );
+          const sameSecNewerVisit = Boolean(
+            resRow.source_visit_id !== null &&
+              occ.visit_id > resRow.source_visit_id &&
+              (!occ.visit_timestamp ||
+                !resRow.resolved_at ||
+                occ.visit_timestamp >= resRow.resolved_at)
+          );
+          if (tsNewer || sameSecNewerVisit) {
+            hasRecurred = true;
+            break;
+          }
+        }
+      }
+    }
 
     let status: EvolutionFindingStatus;
     if (resRow?.status === 'resuelto' && !hasRecurred) {
@@ -647,8 +890,13 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     counts[status] += 1;
     counts.total += 1;
 
+    const sortedHistory = [...acc.history].sort(
+      (a, b) => b.fecha.localeCompare(a.fecha) || b.visit_id - a.visit_id
+    );
+
     findings.push({
       key: acc.key,
+      lesion_id: acc.lesion_id,
       foot: acc.foot,
       view: acc.view,
       zone: acc.zone,
@@ -663,6 +911,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       in_latest_visit: acc.in_latest_visit,
       notes: acc.notes,
       resolution: resolutionInfo,
+      history: sortedHistory,
     });
   }
 
@@ -700,13 +949,47 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     });
   }
 
+  // Persistent clinical follow-up for ALL completed-visit medical referrals (v1.6.2 Fix #9)
+  const referralFollowupRows = db
+    .prepare(
+      `SELECT f.*, u.nombre_completo AS updated_by_name
+       FROM clinical_referral_followups f
+       LEFT JOIN users u ON u.id = f.updated_by
+       WHERE f.patient_id = ?`
+    )
+    .all(patientId) as ReferralFollowupDbRow[];
+
+  const referralFollowupByVisit = new Map<number, ReferralFollowupDbRow>();
+  for (const row of referralFollowupRows) {
+    referralFollowupByVisit.set(row.visit_id, row);
+  }
+
+  const allReferrals: EvolutionReferralItem[] = [];
+  for (let i = completedVisits.length - 1; i >= 0; i--) {
+    const v = completedVisits[i];
+    const refText = v.referencia_medica?.trim();
+    if (!refText) continue;
+    const fRow = referralFollowupByVisit.get(v.id);
+    allReferrals.push({
+      visit_id: v.id,
+      fecha: v.fecha,
+      referencia_medica: refText,
+      status: fRow?.status ?? 'pendiente',
+      outcome_note: fRow?.outcome_note ?? null,
+      updated_by: fRow?.updated_by ?? null,
+      updated_by_name: fRow?.updated_by_name ?? null,
+      updated_at: fRow?.updated_at ?? null,
+    });
+  }
+  const openReferrals = allReferrals.filter((r) => r.status === 'pendiente');
+
   // "Pendiente para hoy" actionable clinical reminders
   const pendingToday: EvolutionPendingItem[] = [];
 
   const activeUlcers = findings.filter((f) => f.finding_type === 'ulcera' && f.status !== 'resuelto');
   if (activeUlcers.length > 0) {
     const zonesList = activeUlcers
-      .map((u) => `${u.zone} (${u.foot === 'derecho' ? 'PD' : 'PI'})`)
+      .map((u, i) => `${u.zone} (${u.foot === 'derecho' ? 'PD' : 'PI'}${activeUlcers.length > 1 ? ` #${i + 1}` : ''})`)
       .join(', ');
     pendingToday.push({
       id: 'active-ulcers',
@@ -715,6 +998,19 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       title: `Úlcera / herida activa sin confirmación de cierre (${activeUlcers.length})`,
       detail: `Revalorar tamaño, bordes y perfusión en: ${zonesList}.`,
       date: activeUlcers[0].last_date,
+    });
+  }
+
+  // Every unresolved referral across ALL completed visits remains visible until closed/attended!
+  for (const ref of openReferrals) {
+    pendingToday.push({
+      id: `referral-${ref.visit_id}`,
+      category: 'referencia',
+      severity: 'high',
+      title: `Referencia médica pendiente de seguimiento (${ref.fecha})`,
+      detail: ref.referencia_medica,
+      date: ref.fecha,
+      visit_id: ref.visit_id,
     });
   }
 
@@ -769,18 +1065,6 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     });
   }
 
-  // Last completed visit's medical referral or follow-up recommendations
-  if (latestVisit?.referencia_medica && latestVisit.referencia_medica.trim()) {
-    pendingToday.push({
-      id: `referral-${latestVisit.id}`,
-      category: 'referencia',
-      severity: 'high',
-      title: 'Seguimiento de referencia médica previa',
-      detail: latestVisit.referencia_medica.trim(),
-      date: latestVisit.fecha,
-    });
-  }
-
   if (latestVisit?.recomendaciones && latestVisit.recomendaciones.trim()) {
     pendingToday.push({
       id: `recommendations-${latestVisit.id}`,
@@ -789,10 +1073,11 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       title: 'Revisar apego a indicaciones de última consulta',
       detail: latestVisit.recomendaciones.trim(),
       date: latestVisit.fecha,
+      visit_id: latestVisit.id,
     });
   }
 
-  // Semiannual Factor de Riesgo due reminder (180 days)
+  // Semiannual Factor de Riesgo due reminder (180 days) — computed strictly from VALID risk_assessments!
   const latestRisk = riskRows[riskRows.length - 1] ?? null;
   if (!latestRisk) {
     pendingToday.push({
@@ -822,7 +1107,12 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     (a, b) => b.count - a.count || b.last_date.localeCompare(a.last_date)
   );
 
-  let latestRecommendations: { text: string; date: string; visit_id: number } | null = null;
+  let latestRecommendations: {
+    text: string;
+    date: string;
+    visit_id: number;
+    is_from_latest_visit: boolean;
+  } | null = null;
   for (let i = completedVisits.length - 1; i >= 0; i--) {
     const rec = completedVisits[i].recomendaciones?.trim();
     if (rec) {
@@ -830,6 +1120,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         text: rec,
         date: completedVisits[i].fecha,
         visit_id: completedVisits[i].id,
+        is_from_latest_visit: Boolean(latestVisit && completedVisits[i].id === latestVisit.id),
       };
       break;
     }
@@ -853,7 +1144,8 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       lesion: buildMetricTriple(lesionPoints),
       glucosa_capilar: buildMetricTriple(glucosaPoints),
       presion_arterial: buildMetricTriple(paPoints),
-      riesgo_nivel: buildMetricTriple(riesgoPoints),
+      riesgo_nivel: buildMetricTriple(riesgoTimeline),
+      sensibilidad_protectora: buildMetricTriple(sensibilidadPoints),
     },
     photos: {
       items: allPhotos,
@@ -864,6 +1156,8 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       zones,
       counts,
     },
+    open_referrals: openReferrals,
+    referrals: allReferrals,
     pending_today: pendingToday,
     treatments,
     latest_recommendations: latestRecommendations,

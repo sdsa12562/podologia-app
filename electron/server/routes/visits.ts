@@ -151,8 +151,30 @@ function sanitizePodograma(value: unknown): PodogramaData {
       continue;
     }
 
+    let measurement: PodogramaMarker['measurement'] | undefined;
+    if (m.measurement && typeof m.measurement === 'object') {
+      const rawMeas = m.measurement as Record<string, unknown>;
+      const parseDim = (v: unknown, max: number): number | null => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 && n <= max ? Number(n.toFixed(2)) : null;
+      };
+      const l = parseDim(rawMeas.largo_cm, 50);
+      const a = parseDim(rawMeas.ancho_cm, 50);
+      const p = parseDim(rawMeas.profundidad_cm, 20);
+      if (l !== null || a !== null || p !== null) {
+        measurement = { largo_cm: l, ancho_cm: a, profundidad_cm: p };
+      }
+    }
+
+    const lesionId =
+      typeof m.lesion_id === 'string' && m.lesion_id.trim()
+        ? m.lesion_id.trim().slice(0, 80)
+        : undefined;
+
     markers.push({
       id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : crypto.randomUUID(),
+      ...(lesionId ? { lesion_id: lesionId } : {}),
       foot,
       view,
       x: Math.max(0, Math.min(100, Number(x.toFixed(1)))),
@@ -160,6 +182,7 @@ function sanitizePodograma(value: unknown): PodogramaData {
       type,
       zone: typeof m.zone === 'string' && m.zone.trim() ? m.zone.trim() : 'Zona marcada',
       note: typeof m.note === 'string' && m.note.trim() ? m.note.trim() : undefined,
+      ...(measurement ? { measurement } : {}),
     });
   }
 
@@ -1284,12 +1307,20 @@ router.post('/visits/:visitId/photos', (req, res) => {
   fs.writeFileSync(fullPath, buffer);
 
   const nota = toNullableText(body.nota);
+  const findingKey =
+    typeof body.finding_key === 'string' && body.finding_key.trim()
+      ? body.finding_key.trim().slice(0, 200)
+      : null;
+  const anatomicalZone =
+    typeof body.anatomical_zone === 'string' && body.anatomical_zone.trim()
+      ? body.anatomical_zone.trim().slice(0, 120)
+      : null;
   const info = db
     .prepare(
-      `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota, finding_key, anatomical_zone)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(visit.id, visit.patient_id, momento, relativePath, nota);
+    .run(visit.id, visit.patient_id, momento, relativePath, nota, findingKey, anatomicalZone);
 
   const photo = db
     .prepare('SELECT * FROM visit_photos WHERE id = ?')

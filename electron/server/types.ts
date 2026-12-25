@@ -112,8 +112,15 @@ export type PodogramaFindingType =
   | 'otro'
   | (string & {});
 
+export interface PodogramaMarkerMeasurement {
+  largo_cm?: number | null;
+  ancho_cm?: number | null;
+  profundidad_cm?: number | null;
+}
+
 export interface PodogramaMarker {
   id: string;
+  lesion_id?: string;
   foot: PodogramaFoot;
   view: PodogramaView;
   x: number; // 0..100 percentage within foot SVG viewBox
@@ -121,6 +128,7 @@ export interface PodogramaMarker {
   type: PodogramaFindingType;
   zone: string;
   note?: string;
+  measurement?: PodogramaMarkerMeasurement;
 }
 
 export interface PodogramaData {
@@ -137,6 +145,8 @@ export interface VisitPhotoRecord {
   momento: PhotoMoment;
   file_path: string;
   nota: string | null;
+  finding_key?: string | null;
+  anatomical_zone?: string | null;
   created_at: string;
 }
 

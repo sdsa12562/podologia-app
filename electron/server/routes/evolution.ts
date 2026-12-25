@@ -3,12 +3,17 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { completedVisitSql, getDb, getUploadsDir } from '../db';
+import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, getUploadsDir } from '../db';
 import {
   generateEvolutionPatientPdfBuffer,
   type EvolutionPdfPhotoInput,
 } from '../pdf/evolutionPatientPdf';
-import { buildPatientEvolution, normalizeZoneKey } from '../services/patientEvolution';
+import {
+  buildPatientEvolution,
+  normalizeZoneKey,
+  type EvolutionResolutionStatus,
+  type ReferralFollowupStatus,
+} from '../services/patientEvolution';
 import type { PatientRecord, PodogramaFoot, PodogramaView, VisitPhotoRecord } from '../types';
 
 const router = Router();
@@ -16,6 +21,17 @@ router.use(requireAuth);
 
 const VALID_FEET = new Set<PodogramaFoot>(['izquierdo', 'derecho']);
 const VALID_VIEWS = new Set<PodogramaView>(['dorsal', 'plantar']);
+const ALLOWED_RESOLUTION_STATUSES = new Set<EvolutionResolutionStatus>([
+  'resuelto',
+  'reabierto',
+  'persistente',
+  'pendiente_reevaluacion',
+]);
+const ALLOWED_REFERRAL_STATUSES = new Set<ReferralFollowupStatus>([
+  'pendiente',
+  'atendida',
+  'cerrada',
+]);
 
 function getLocalTodayIso(): string {
   const now = new Date();
@@ -45,8 +61,6 @@ function resolveUploadPathSafe(relativeFilePath: string): string | null {
 /**
  * GET /api/patients/:id/evolution
  * Authenticated (both podologa & asistente may view).
- * Synthesizes completed clinical visits, metrics, photos, interactive foot map,
- * and actionable "Pendiente para hoy" reminders.
  */
 router.get('/:id/evolution', (req, res) => {
   const patientId = Number(req.params.id);
@@ -66,12 +80,13 @@ router.get('/:id/evolution', (req, res) => {
 
 /**
  * POST /api/patients/:id/evolution/resolutions
- * Podóloga (Admin) ONLY: confirms a finding/zone as 'resuelto' or reopens ('reabierto').
+ * Podóloga (Admin) ONLY: requires an EXPLICIT status (never defaults to 'resuelto')
+ * and keys resolutions by persistent individual `finding_key`.
  */
 router.post('/:id/evolution/resolutions', (req, res) => {
   if (req.user?.role !== 'podologa') {
     res.status(403).json({
-      error: 'Solo la podóloga (administradora) puede confirmar o reabrir resoluciones clínicas.',
+      error: 'Solo la podóloga (administradora) puede confirmar o cambiar el estado clínico de hallazgos.',
     });
     return;
   }
@@ -92,19 +107,25 @@ router.post('/:id/evolution/resolutions', (req, res) => {
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+
+  // Fix #2: Require explicit non-empty valid status — NEVER default to 'resuelto'!
+  if (typeof body.status !== 'string' || !ALLOWED_RESOLUTION_STATUSES.has(body.status.trim() as EvolutionResolutionStatus)) {
+    res.status(400).json({
+      error:
+        'Debes confirmar explícitamente el estado clínico (resuelto, persistente, pendiente_reevaluacion o reabierto).',
+    });
+    return;
+  }
+  const status = body.status.trim() as EvolutionResolutionStatus;
+
   const foot = body.foot as PodogramaFoot;
   const view = body.view as PodogramaView;
   const rawZone = typeof body.zone === 'string' ? body.zone.trim() : '';
   const findingType = typeof body.finding_type === 'string' ? body.finding_type.trim() : '';
-  const rawStatus = typeof body.status === 'string' ? body.status.trim() : 'resuelto';
-  const ALLOWED_STATUSES = new Set(['resuelto', 'reabierto', 'persistente', 'pendiente_reevaluacion']);
-  if (!ALLOWED_STATUSES.has(rawStatus)) {
-    res.status(400).json({
-      error: 'Estado clínico inválido. Usa: resuelto, persistente, pendiente_reevaluacion o reabierto.',
-    });
-    return;
-  }
-  const status = rawStatus as 'resuelto' | 'reabierto' | 'persistente' | 'pendiente_reevaluacion';
+  const rawFindingKey =
+    typeof body.finding_key === 'string' && body.finding_key.trim()
+      ? body.finding_key.trim().slice(0, 200)
+      : null;
   const nota = typeof body.nota === 'string' && body.nota.trim() ? body.nota.trim().slice(0, 500) : null;
 
   if (!VALID_FEET.has(foot) || !VALID_VIEWS.has(view) || !rawZone || !findingType) {
@@ -115,14 +136,25 @@ router.post('/:id/evolution/resolutions', (req, res) => {
   }
 
   const currentEv = buildPatientEvolution(patientId);
-  const matching = currentEv?.foot_map.findings.find(
-    (f) =>
-      f.foot === foot &&
-      f.view === view &&
-      normalizeZoneKey(f.zone).toLowerCase() === normalizeZoneKey(rawZone).toLowerCase() &&
-      f.finding_type === findingType
-  );
+  const matchingByKey = rawFindingKey
+    ? currentEv?.foot_map.findings.find((f) => f.key === rawFindingKey)
+    : undefined;
+  const matchingByLegacy = !matchingByKey
+    ? currentEv?.foot_map.findings.find(
+        (f) =>
+          f.foot === foot &&
+          f.view === view &&
+          normalizeZoneKey(f.zone).toLowerCase() === normalizeZoneKey(rawZone).toLowerCase() &&
+          f.finding_type === findingType
+      )
+    : undefined;
+  const matching = matchingByKey ?? matchingByLegacy;
+
   const zone = matching ? matching.zone : normalizeZoneKey(rawZone);
+  const findingKey =
+    rawFindingKey ||
+    matching?.key ||
+    `${foot}|${view}|${normalizeZoneKey(zone).toLowerCase()}|${findingType}`;
 
   let sourceVisitId: number | null = null;
   if (body.source_visit_id !== null && body.source_visit_id !== undefined && body.source_visit_id !== '') {
@@ -142,8 +174,6 @@ router.post('/:id/evolution/resolutions', (req, res) => {
     }
     sourceVisitId = parsedVisitId;
   } else if (matching) {
-    // Default source_visit_id to the latest completed visit where this finding occurred
-    // so any newer completed visit with the same finding automatically reactivates it.
     sourceVisitId = matching.last_visit_id;
   }
 
@@ -151,11 +181,15 @@ router.post('/:id/evolution/resolutions', (req, res) => {
 
   db.prepare(
     `INSERT INTO podograma_finding_resolutions (
-       patient_id, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota
+       patient_id, finding_key, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota
      ) VALUES (
-       @patient_id, @foot, @view, @zone, @finding_type, @status, @resolved_by, @resolved_at, @source_visit_id, @nota
+       @patient_id, @finding_key, @foot, @view, @zone, @finding_type, @status, @resolved_by, @resolved_at, @source_visit_id, @nota
      )
-     ON CONFLICT(patient_id, foot, view, zone, finding_type) DO UPDATE SET
+     ON CONFLICT(patient_id, finding_key) DO UPDATE SET
+       foot = excluded.foot,
+       view = excluded.view,
+       zone = excluded.zone,
+       finding_type = excluded.finding_type,
        status = excluded.status,
        resolved_by = excluded.resolved_by,
        resolved_at = excluded.resolved_at,
@@ -163,6 +197,7 @@ router.post('/:id/evolution/resolutions', (req, res) => {
        nota = excluded.nota`
   ).run({
     patient_id: patientId,
+    finding_key: findingKey,
     foot,
     view,
     zone,
@@ -179,11 +214,11 @@ router.post('/:id/evolution/resolutions', (req, res) => {
       `SELECT r.*, u.nombre_completo AS resolved_by_name
        FROM podograma_finding_resolutions r
        LEFT JOIN users u ON u.id = r.resolved_by
-       WHERE r.patient_id = ? AND r.foot = ? AND r.view = ? AND r.zone = ? AND r.finding_type = ?`
+       WHERE r.patient_id = ? AND r.finding_key = ?`
     )
-    .get(patientId, foot, view, zone, findingType) as { id: number };
+    .get(patientId, findingKey) as { id: number };
 
-  const statusSummaryVerb: Record<typeof status, string> = {
+  const statusSummaryVerb: Record<EvolutionResolutionStatus, string> = {
     resuelto: 'Confirmó resuelto',
     persistente: 'Marcó como persistente',
     pendiente_reevaluacion: 'Marcó para reevaluación',
@@ -196,7 +231,16 @@ router.post('/:id/evolution/resolutions', (req, res) => {
     entityType: 'podograma_finding_resolution',
     entityId: saved.id,
     summary: `${statusSummaryVerb[status]} hallazgo "${findingType}" en ${zone} (${foot}/${view}) de ${patient.apellidos}, ${patient.nombres}`,
-    details: { patient_id: patientId, foot, view, zone, finding_type: findingType, status, nota },
+    details: {
+      patient_id: patientId,
+      finding_key: findingKey,
+      foot,
+      view,
+      zone,
+      finding_type: findingType,
+      status,
+      nota,
+    },
   });
 
   res.status(200).json({
@@ -233,7 +277,7 @@ router.delete('/:id/evolution/resolutions/:resolutionId', (req, res) => {
   const existing = db
     .prepare('SELECT * FROM podograma_finding_resolutions WHERE id = ? AND patient_id = ?')
     .get(resolutionId, patientId) as
-    | { id: number; foot: string; view: string; zone: string; finding_type: string }
+    | { id: number; finding_key: string; foot: string; view: string; zone: string; finding_type: string }
     | undefined;
 
   if (!existing) {
@@ -253,7 +297,7 @@ router.delete('/:id/evolution/resolutions/:resolutionId', (req, res) => {
     entityType: 'podograma_finding_resolution',
     entityId: resolutionId,
     summary: `Deshizo confirmación de resolución de "${existing.finding_type}" en ${existing.zone} (Expediente #${patientId})`,
-    details: { patient_id: patientId, resolution_id: resolutionId },
+    details: { patient_id: patientId, resolution_id: resolutionId, finding_key: existing.finding_key },
   });
 
   res.json({
@@ -263,9 +307,111 @@ router.delete('/:id/evolution/resolutions/:resolutionId', (req, res) => {
 });
 
 /**
+ * POST /api/patients/:id/evolution/referrals/:visitId
+ * Podóloga (Admin) ONLY: records follow-up status ('atendida' | 'cerrada' | 'pendiente')
+ * and optional outcome note for a medical referral from a completed consultation.
+ */
+router.post('/:id/evolution/referrals/:visitId', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede registrar el seguimiento de referencias médicas.',
+    });
+    return;
+  }
+
+  const patientId = Number(req.params.id);
+  const visitId = Number(req.params.visitId);
+  if (!Number.isInteger(patientId) || patientId <= 0 || !Number.isInteger(visitId) || visitId <= 0) {
+    res.status(400).json({ error: 'Identificadores inválidos.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (
+    typeof body.status !== 'string' ||
+    !ALLOWED_REFERRAL_STATUSES.has(body.status.trim() as ReferralFollowupStatus)
+  ) {
+    res.status(400).json({
+      error: 'Debes indicar explícitamente el estado de la referencia (pendiente, atendida o cerrada).',
+    });
+    return;
+  }
+  const status = body.status.trim() as ReferralFollowupStatus;
+  const outcomeNote =
+    typeof body.outcome_note === 'string' && body.outcome_note.trim()
+      ? body.outcome_note.trim().slice(0, 800)
+      : null;
+
+  const db = getDb();
+  const visit = db
+    .prepare(
+      `SELECT id, patient_id, fecha, referencia_medica
+       FROM visits
+       WHERE id = ? AND patient_id = ? AND ${COMPLETED_VISIT_CONDITION}`
+    )
+    .get(visitId, patientId) as
+    | { id: number; patient_id: number; fecha: string; referencia_medica: string | null }
+    | undefined;
+
+  if (!visit) {
+    res.status(404).json({
+      error: 'No se encontró una consulta completada con referencia médica para este paciente.',
+    });
+    return;
+  }
+  if (!visit.referencia_medica || !visit.referencia_medica.trim()) {
+    res.status(400).json({ error: 'La consulta seleccionada no tiene una referencia médica registrada.' });
+    return;
+  }
+
+  const updatedAt = getLocalTimestamp();
+  db.prepare(
+    `INSERT INTO clinical_referral_followups (patient_id, visit_id, status, outcome_note, updated_by, updated_at)
+     VALUES (@patient_id, @visit_id, @status, @outcome_note, @updated_by, @updated_at)
+     ON CONFLICT(patient_id, visit_id) DO UPDATE SET
+       status = excluded.status,
+       outcome_note = excluded.outcome_note,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run({
+    patient_id: patientId,
+    visit_id: visitId,
+    status,
+    outcome_note: outcomeNote,
+    updated_by: req.user.id,
+    updated_at: updatedAt,
+  });
+
+  const saved = db
+    .prepare(
+      `SELECT f.*, u.nombre_completo AS updated_by_name
+       FROM clinical_referral_followups f
+       LEFT JOIN users u ON u.id = f.updated_by
+       WHERE f.patient_id = ? AND f.visit_id = ?`
+    )
+    .get(patientId, visitId) as { id: number };
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'update_referral_followup',
+    entityType: 'clinical_referral_followup',
+    entityId: saved.id,
+    summary: `Actualizó seguimiento de referencia médica (Consulta #${visitId}, ${visit.fecha}) a "${status}"`,
+    details: { patient_id: patientId, visit_id: visitId, status, outcome_note: outcomeNote },
+  });
+
+  res.status(200).json({
+    followup: saved,
+    evolution: buildPatientEvolution(patientId),
+  });
+});
+
+/**
  * POST /api/patients/:id/evolution-pdf
- * Podóloga (Admin) ONLY: generates the curated patient-facing "Mi evolución podológica" PDF.
- * Validates every photo_id belongs to this patient AND to a completed (non-voided, non-draft) visit.
+ * Podóloga (Admin) ONLY: generates curated patient-facing "Mi evolución podológica" PDF.
+ * Enforces photo ownership + completed-visit status, and requires explicit confirmation
+ * when including historical recommendations from an earlier consultation.
  */
 router.post('/:id/evolution-pdf', async (req, res, next) => {
   try {
@@ -302,10 +448,24 @@ router.post('/:id/evolution-pdf', async (req, res, next) => {
     const includeFootMap = body.include_foot_map !== false;
     const includeTreatments = body.include_treatments !== false;
     const includeRecommendations = body.include_recommendations !== false;
+    const confirmHistoricalRecs = body.confirm_historical_recommendations === true;
     const customNote =
       typeof body.custom_note === 'string' && body.custom_note.trim()
         ? body.custom_note.trim().slice(0, 1200)
         : null;
+
+    // Fix #6: Require explicit confirmation when including stale historical recommendations
+    if (
+      includeRecommendations &&
+      evolution.latest_recommendations &&
+      !evolution.latest_recommendations.is_from_latest_visit &&
+      !confirmHistoricalRecs
+    ) {
+      res.status(400).json({
+        error: `Las recomendaciones disponibles provienen de una consulta anterior (${evolution.latest_recommendations.date}). Confirma explícitamente que siguen vigentes (confirm_historical_recommendations: true) o desactiva la inclusión de recomendaciones.`,
+      });
+      return;
+    }
 
     const rawPhotoIds = Array.isArray(body.photo_ids) ? body.photo_ids : [];
     const selectedPhotos: EvolutionPdfPhotoInput[] = [];
@@ -384,6 +544,7 @@ router.post('/:id/evolution-pdf', async (req, res, next) => {
         include_foot_map: includeFootMap,
         include_treatments: includeTreatments,
         include_recommendations: includeRecommendations,
+        confirm_historical_recommendations: confirmHistoricalRecs,
       },
     });
 

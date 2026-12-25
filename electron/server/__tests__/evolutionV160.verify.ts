@@ -567,6 +567,7 @@ async function runEvolutionV160Verification(): Promise<void> {
         include_foot_map: true,
         include_treatments: true,
         include_recommendations: true,
+        confirm_historical_recommendations: true,
         custom_note: 'Excelente progreso en tus pies, sigue asi.',
       }),
     });

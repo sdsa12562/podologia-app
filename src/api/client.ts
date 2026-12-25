@@ -1338,6 +1338,7 @@ export const apiClient = {
   async upsertEvolutionResolution(
     patientId: number,
     payload: {
+      finding_key?: string;
       foot: 'izquierdo' | 'derecho';
       view: 'dorsal' | 'plantar';
       zone: string;
@@ -1364,6 +1365,24 @@ export const apiClient = {
     const data = await request<{ evolution: PatientEvolution }>(
       `/api/patients/${patientId}/evolution/resolutions/${resolutionId}`,
       { method: 'DELETE' }
+    );
+    return data.evolution;
+  },
+
+  async updateEvolutionReferralFollowup(
+    patientId: number,
+    visitId: number,
+    payload: {
+      status: 'pendiente' | 'atendida' | 'cerrada';
+      outcome_note?: string;
+    }
+  ): Promise<PatientEvolution> {
+    const data = await request<{ evolution: PatientEvolution }>(
+      `/api/patients/${patientId}/evolution/referrals/${visitId}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
     );
     return data.evolution;
   },

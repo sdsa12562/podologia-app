@@ -302,6 +302,18 @@ export function generateEvolutionPatientPdfBuffer(input: EvolutionPatientPdfInpu
             ? `${formatRiskEs(ev.metrics.riesgo_nivel.latest.value)} (${formatDateShortEs(ev.metrics.riesgo_nivel.latest.date)})`
             : 'Sin registro',
         },
+        {
+          label: 'Sensibilidad protectora',
+          first: ev.metrics.sensibilidad_protectora.first
+            ? `${ev.metrics.sensibilidad_protectora.first.value === 'conservada' ? 'Conservada' : 'Alterada'} (${formatDateShortEs(ev.metrics.sensibilidad_protectora.first.date)})`
+            : 'Sin registro',
+          previous: ev.metrics.sensibilidad_protectora.previous
+            ? `${ev.metrics.sensibilidad_protectora.previous.value === 'conservada' ? 'Conservada' : 'Alterada'} (${formatDateShortEs(ev.metrics.sensibilidad_protectora.previous.date)})`
+            : 'Sin registro',
+          latest: ev.metrics.sensibilidad_protectora.latest
+            ? `${ev.metrics.sensibilidad_protectora.latest.value === 'conservada' ? 'Conservada' : 'Alterada'} (${formatDateShortEs(ev.metrics.sensibilidad_protectora.latest.date)})`
+            : 'Sin registro',
+        },
       ];
 
       const colWidths = [150, 123, 123, 124];
@@ -524,15 +536,20 @@ export function generateEvolutionPatientPdfBuffer(input: EvolutionPatientPdfInpu
       doc.moveDown(0.35);
     }
 
-    // 7. Care Recommendations (strictly patient-facing — NEVER notas_evolucion!)
+    // 7. Care Recommendations (strictly patient-facing — ALWAYS dated; NEVER notas_evolucion!)
     if (input.includeRecommendations && ev.latest_recommendations) {
       drawSectionTitle('Recomendaciones y cuidados en casa');
-      const recText = ev.latest_recommendations.text;
+      const recObj = ev.latest_recommendations;
+      const dateStr = formatDateShortEs(recObj.date);
+      const recHeader = recObj.is_from_latest_visit
+        ? `Indicaciones registradas el ${dateStr}`
+        : `Indicaciones previas vigentes confirmadas (consulta del ${dateStr})`;
+      const recText = recObj.text;
       const textH = doc
         .font('Helvetica')
         .fontSize(9)
         .heightOfString(sanitizePdfText(recText), { width: pageWidth - 24 });
-      const boxH = Math.max(36, textH + 22);
+      const boxH = Math.max(46, textH + 34);
       ensureSpace(boxH + 12);
       const recY = doc.y;
       doc.save();
@@ -540,10 +557,15 @@ export function generateEvolutionPatientPdfBuffer(input: EvolutionPatientPdfInpu
         .roundedRect(leftX, recY, pageWidth, boxH, 6)
         .fillAndStroke(minimal ? '#ffffff' : PDF_BRAND.softBg, minimal ? '#cbd5e1' : '#a7f3d0');
       doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(minimal ? '#334155' : PDF_BRAND.primaryDark)
+        .text(sanitizePdfText(recHeader), leftX + 12, recY + 8, { width: pageWidth - 24 });
+      doc
         .font('Helvetica')
         .fontSize(9)
         .fillColor(PDF_BRAND.ink)
-        .text(sanitizePdfText(recText), leftX + 12, recY + 10, { width: pageWidth - 24 });
+        .text(sanitizePdfText(recText), leftX + 12, recY + 22, { width: pageWidth - 24 });
       doc.restore();
       doc.y = recY + boxH + 10;
     }

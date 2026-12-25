@@ -25,12 +25,16 @@ export function EvolutionPdfModal({
   onClose,
   onPreviewPdf,
 }: EvolutionPdfModalProps) {
+  const isHistoricalRec = Boolean(
+    evolution.latest_recommendations && !evolution.latest_recommendations.is_from_latest_visit
+  );
   const [includeMetrics, setIncludeMetrics] = useState(true);
   const [includeFootMap, setIncludeFootMap] = useState(evolution.foot_map.findings.length > 0);
   const [includeTreatments, setIncludeTreatments] = useState(evolution.treatments.length > 0);
   const [includeRecommendations, setIncludeRecommendations] = useState(
-    Boolean(evolution.latest_recommendations)
+    Boolean(evolution.latest_recommendations?.is_from_latest_visit)
   );
+  const [confirmHistoricalRecs, setConfirmHistoricalRecs] = useState(false);
   const [customNote, setCustomNote] = useState('');
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<number[]>(() => {
     // Pre-select up to 2 milestone photos (first & latest) when available
@@ -86,6 +90,12 @@ export function EvolutionPdfModal({
   }
 
   async function handleGenerate(mode: 'preview' | 'download') {
+    if (includeRecommendations && isHistoricalRec && !confirmHistoricalRecs) {
+      toast.error(
+        'Confirma que las indicaciones de la consulta anterior siguen vigentes antes de incluirlas.'
+      );
+      return;
+    }
     setGeneratingMode(mode);
     try {
       const blob = await apiClient.fetchEvolutionPdfBlob(patientId, {
@@ -94,6 +104,7 @@ export function EvolutionPdfModal({
         include_foot_map: includeFootMap,
         include_treatments: includeTreatments,
         include_recommendations: includeRecommendations,
+        confirm_historical_recommendations: isHistoricalRec ? confirmHistoricalRecs : undefined,
         custom_note: customNote.trim() || undefined,
       });
 
@@ -199,10 +210,15 @@ export function EvolutionPdfModal({
                 },
                 {
                   checked: includeRecommendations,
-                  onChange: setIncludeRecommendations,
+                  onChange: (val: boolean) => {
+                    setIncludeRecommendations(val);
+                    if (!val) setConfirmHistoricalRecs(false);
+                  },
                   label: 'Recomendaciones en casa',
                   desc: evolution.latest_recommendations
-                    ? `Últimas del ${formatDateShort(evolution.latest_recommendations.date)}`
+                    ? evolution.latest_recommendations.is_from_latest_visit
+                      ? `Última consulta (${formatDateShort(evolution.latest_recommendations.date)})`
+                      : `Consulta anterior (${formatDateShort(evolution.latest_recommendations.date)}) — requiere confirmación`
                     : 'Sin indicaciones registradas',
                 },
               ].map((item) => (
@@ -227,6 +243,23 @@ export function EvolutionPdfModal({
                 </label>
               ))}
             </div>
+
+            {includeRecommendations && isHistoricalRec && evolution.latest_recommendations && (
+              <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={confirmHistoricalRecs}
+                  onChange={(e) => setConfirmHistoricalRecs(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-600"
+                />
+                <span>
+                  <strong>Confirmar indicaciones anteriores:</strong> la última consulta no registró
+                  recomendaciones nuevas. Confirmo que las indicaciones del{' '}
+                  <strong>{formatDateShort(evolution.latest_recommendations.date)}</strong> siguen
+                  vigentes y deseo incluirlas con su fecha original en el PDF.
+                </span>
+              </label>
+            )}
           </div>
 
           {/* Curated photo selector */}

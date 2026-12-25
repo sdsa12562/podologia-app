@@ -404,6 +404,7 @@ CREATE TABLE IF NOT EXISTS visit_amendments (
 CREATE TABLE IF NOT EXISTS podograma_finding_resolutions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  finding_key TEXT NOT NULL,
   foot TEXT CHECK(foot IN ('izquierdo', 'derecho')) NOT NULL,
   view TEXT CHECK(view IN ('dorsal', 'plantar')) NOT NULL,
   zone TEXT NOT NULL,
@@ -413,7 +414,18 @@ CREATE TABLE IF NOT EXISTS podograma_finding_resolutions (
   resolved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
   nota TEXT,
-  UNIQUE(patient_id, foot, view, zone, finding_type)
+  UNIQUE(patient_id, finding_key)
+);
+
+CREATE TABLE IF NOT EXISTS clinical_referral_followups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  status TEXT CHECK(status IN ('pendiente', 'atendida', 'cerrada')) NOT NULL DEFAULT 'pendiente',
+  outcome_note TEXT,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  UNIQUE(patient_id, visit_id)
 );
 `;
 
@@ -467,6 +479,8 @@ CREATE INDEX IF NOT EXISTS idx_visit_amendments_visit_id
   ON visit_amendments (visit_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_podograma_resolutions_patient
   ON podograma_finding_resolutions (patient_id, foot, view);
+CREATE INDEX IF NOT EXISTS idx_referral_followups_patient
+  ON clinical_referral_followups (patient_id, status);
 `;
 
 export function getDataDir(): string {
@@ -872,18 +886,24 @@ function ensureSchemaMigrations(db: Database.Database): void {
     "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
   ).run();
 
-  // Upgrade podograma_finding_resolutions CHECK constraint if created by v1.6.0 (adding 'persistente' & 'pendiente_reevaluacion')
+  // Upgrade podograma_finding_resolutions if created by v1.6.0/v1.6.1 (adding finding_key + UNIQUE(patient_id, finding_key))
   const resTableDdl = db
     .prepare(
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'podograma_finding_resolutions'"
     )
     .get() as { sql?: string } | undefined;
-  if (resTableDdl?.sql && !resTableDdl.sql.includes('persistente')) {
+  const resCols = db
+    .prepare('PRAGMA table_info(podograma_finding_resolutions)')
+    .all() as { name: string }[];
+  const resColNames = new Set(resCols.map((c) => c.name));
+  if (resTableDdl?.sql && (!resColNames.has('finding_key') || !resTableDdl.sql.includes('persistente'))) {
     const migrateResTx = db.transaction(() => {
+      const hasKeyCol = resColNames.has('finding_key');
       db.exec(`
-        CREATE TABLE podograma_finding_resolutions_v161 (
+        CREATE TABLE podograma_finding_resolutions_v162 (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          finding_key TEXT NOT NULL,
           foot TEXT CHECK(foot IN ('izquierdo', 'derecho')) NOT NULL,
           view TEXT CHECK(view IN ('dorsal', 'plantar')) NOT NULL,
           zone TEXT NOT NULL,
@@ -893,17 +913,29 @@ function ensureSchemaMigrations(db: Database.Database): void {
           resolved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
           source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
           nota TEXT,
-          UNIQUE(patient_id, foot, view, zone, finding_type)
+          UNIQUE(patient_id, finding_key)
         );
-        INSERT INTO podograma_finding_resolutions_v161
-          (id, patient_id, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota)
-        SELECT id, patient_id, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota
+        INSERT INTO podograma_finding_resolutions_v162
+          (id, patient_id, finding_key, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota)
+        SELECT id, patient_id,
+          ${hasKeyCol ? "COALESCE(NULLIF(TRIM(finding_key), ''), foot || '|' || view || '|' || LOWER(TRIM(zone)) || '|' || finding_type)" : "foot || '|' || view || '|' || LOWER(TRIM(zone)) || '|' || finding_type"},
+          foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota
         FROM podograma_finding_resolutions;
         DROP TABLE podograma_finding_resolutions;
-        ALTER TABLE podograma_finding_resolutions_v161 RENAME TO podograma_finding_resolutions;
+        ALTER TABLE podograma_finding_resolutions_v162 RENAME TO podograma_finding_resolutions;
       `);
     });
     migrateResTx();
+  }
+
+  // Add optional anatomical linkage columns to visit_photos (v1.6.2)
+  const photoCols = db.prepare('PRAGMA table_info(visit_photos)').all() as { name: string }[];
+  const photoColNames = new Set(photoCols.map((c) => c.name));
+  if (!photoColNames.has('finding_key')) {
+    db.exec('ALTER TABLE visit_photos ADD COLUMN finding_key TEXT');
+  }
+  if (!photoColNames.has('anatomical_zone')) {
+    db.exec('ALTER TABLE visit_photos ADD COLUMN anatomical_zone TEXT');
   }
 
   // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:

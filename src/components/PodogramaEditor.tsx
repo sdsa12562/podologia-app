@@ -497,9 +497,12 @@ export function PodogramaEditor({
 
   function handlePlaceMarker(foot: PodogramaFoot, view: PodogramaView, xPct: number, yPct: number) {
     if (!onChange) return;
-    const newId = `mk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const rand = Math.random().toString(36).slice(2, 7);
+    const now = Date.now();
+    const newId = `mk-${now}-${rand}`;
     const newMarker: PodogramaMarker = {
       id: newId,
+      lesion_id: `les-${now}-${rand}`,
       foot,
       view,
       x: xPct,

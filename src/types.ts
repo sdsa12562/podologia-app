@@ -178,8 +178,15 @@ export interface PodogramaFindingsConfig {
   hidden_findings: string[];
 }
 
+export interface PodogramaMarkerMeasurement {
+  largo_cm?: number | null;
+  ancho_cm?: number | null;
+  profundidad_cm?: number | null;
+}
+
 export interface PodogramaMarker {
   id: string;
+  lesion_id?: string;
   foot: PodogramaFoot;
   view: PodogramaView;
   x: number;
@@ -187,6 +194,7 @@ export interface PodogramaMarker {
   type: PodogramaFindingType;
   zone: string;
   note?: string;
+  measurement?: PodogramaMarkerMeasurement;
 }
 
 export interface PodogramaData {
@@ -1110,6 +1118,7 @@ export interface EvolutionLesionValue {
   ancho_cm: number | null;
   profundidad_cm: number | null;
   formatted: string;
+  scope?: 'lesion' | 'visit';
 }
 
 export interface EvolutionPhotoItem {
@@ -1120,7 +1129,17 @@ export interface EvolutionPhotoItem {
   nota: string | null;
   url: string;
   file_path: string;
+  finding_key: string | null;
+  anatomical_zone: string | null;
   created_at: string;
+}
+
+export interface EvolutionScopedPhotoRef {
+  id: number;
+  momento: PhotoMoment;
+  url: string;
+  nota: string | null;
+  scope: 'lesion' | 'visit';
 }
 
 export type EvolutionResolutionStatus =
@@ -1129,8 +1148,11 @@ export type EvolutionResolutionStatus =
   | 'persistente'
   | 'pendiente_reevaluacion';
 
+export type ReferralFollowupStatus = 'pendiente' | 'atendida' | 'cerrada';
+
 export interface EvolutionResolutionInfo {
   id: number;
+  finding_key: string;
   status: EvolutionResolutionStatus;
   resolved_by: number | null;
   resolved_by_name: string | null;
@@ -1139,8 +1161,24 @@ export interface EvolutionResolutionInfo {
   nota: string | null;
 }
 
+export interface EvolutionZoneHistoryEntry {
+  visit_id: number;
+  fecha: string;
+  finding_key: string;
+  finding_type: PodogramaFindingType;
+  note: string | null;
+  x: number;
+  y: number;
+  procedimientos: string[];
+  lesion_measurement: EvolutionLesionValue | null;
+  visit_lesion: EvolutionLesionValue | null;
+  lesion_photos: EvolutionScopedPhotoRef[];
+  visit_photos: EvolutionScopedPhotoRef[];
+}
+
 export interface EvolutionFootFinding {
   key: string;
+  lesion_id: string | null;
   foot: PodogramaFoot;
   view: PodogramaView;
   zone: string;
@@ -1155,23 +1193,7 @@ export interface EvolutionFootFinding {
   in_latest_visit: boolean;
   notes: string[];
   resolution: EvolutionResolutionInfo | null;
-}
-
-export interface EvolutionZoneHistoryEntry {
-  visit_id: number;
-  fecha: string;
-  finding_type: PodogramaFindingType;
-  note: string | null;
-  x: number;
-  y: number;
-  procedimientos: string[];
-  lesion: EvolutionLesionValue | null;
-  photos: Array<{
-    id: number;
-    momento: PhotoMoment;
-    url: string;
-    nota: string | null;
-  }>;
+  history: EvolutionZoneHistoryEntry[];
 }
 
 export interface EvolutionZoneSummary {
@@ -1186,6 +1208,17 @@ export interface EvolutionZoneSummary {
   history: EvolutionZoneHistoryEntry[];
 }
 
+export interface EvolutionReferralItem {
+  visit_id: number;
+  fecha: string;
+  referencia_medica: string;
+  status: ReferralFollowupStatus;
+  outcome_note: string | null;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
+}
+
 export interface EvolutionPendingItem {
   id: string;
   category: 'ulcera' | 'reevaluacion' | 'plantillas' | 'referencia' | 'recomendaciones' | 'factor_riesgo';
@@ -1193,6 +1226,7 @@ export interface EvolutionPendingItem {
   title: string;
   detail: string;
   date?: string | null;
+  visit_id?: number | null;
 }
 
 export interface EvolutionTreatmentSummary {
@@ -1217,6 +1251,7 @@ export interface PatientEvolution {
     glucosa_capilar: EvolutionMetricTriple<number>;
     presion_arterial: EvolutionMetricTriple<string>;
     riesgo_nivel: EvolutionMetricTriple<'bajo' | 'moderado' | 'alto'>;
+    sensibilidad_protectora: EvolutionMetricTriple<'conservada' | 'alterada'>;
   };
   photos: {
     items: EvolutionPhotoItem[];
@@ -1237,12 +1272,15 @@ export interface PatientEvolution {
       total: number;
     };
   };
+  open_referrals: EvolutionReferralItem[];
+  referrals: EvolutionReferralItem[];
   pending_today: EvolutionPendingItem[];
   treatments: EvolutionTreatmentSummary[];
   latest_recommendations: {
     text: string;
     date: string;
     visit_id: number;
+    is_from_latest_visit: boolean;
   } | null;
 }
 
@@ -1252,6 +1290,7 @@ export interface EvolutionPdfPayload {
   include_foot_map?: boolean;
   include_treatments?: boolean;
   include_recommendations?: boolean;
+  confirm_historical_recommendations?: boolean;
   custom_note?: string;
 }
 
