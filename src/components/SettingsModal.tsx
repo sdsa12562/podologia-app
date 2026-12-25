@@ -288,7 +288,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.6.2');
+  const [appVersion, setAppVersion] = useState<string>('1.6.3');
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
@@ -1124,9 +1124,13 @@ export function SettingsModal({
       setStorage(res.storage);
       setBackups(res.backups);
       setPendingRestore(null);
+      const warningsSuffix =
+        Array.isArray(res.cleanupWarnings) && res.cleanupWarnings.length > 0
+          ? ` (Aviso no crítico: ${res.cleanupWarnings.join(' ')})`
+          : '';
       setFeedback({
         type: 'success',
-        text: `Respaldo restaurado correctamente. Se guardó copia de seguridad previa: ${res.safetyBackupFilename}`,
+        text: `Respaldo restaurado correctamente. Se guardó copia de seguridad previa: ${res.safetyBackupFilename}${warningsSuffix}`,
       });
       onDataRestored();
     } catch (err) {
@@ -2420,6 +2424,11 @@ export function SettingsModal({
                     <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700">
                       Destino: {settings.auto_backup_dir || 'Carpeta local (backups/)'}
                     </span>
+                    {settings.usb_backup_pending && settings.auto_backup_dir && (
+                      <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900">
+                        Copia externa/USB pendiente (se ejecutará automáticamente al reconectar)
+                      </span>
+                    )}
                     {isAdmin && (
                       <>
                         <button

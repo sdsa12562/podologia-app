@@ -765,6 +765,10 @@ export interface AppSettings {
   auto_backup_retention: number;
   auto_backup_dir?: string;
   last_auto_backup_date: string;
+  last_auto_backup_local_date?: string;
+  last_auto_backup_custom_date?: string;
+  usb_backup_pending?: boolean;
+  pending_custom_backup_mode?: '' | 'full' | 'db_only';
   next_auto_backup_date?: string;
   professional_signature_data_url?: string;
   has_github_token?: boolean;

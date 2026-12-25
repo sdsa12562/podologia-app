@@ -4,7 +4,17 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { closeDb, getDataDir, getDb, getSetting, initDb, setSetting } from './db';
+import {
+  closeDb,
+  getDataDir,
+  getDb,
+  getSetting,
+  initDb,
+  RESTORE_JOURNAL_FILENAME,
+  setSetting,
+  writeRestoreJournalAtomic,
+  type RestoreJournalRecord,
+} from './db';
 
 const SECRET_SETTING_KEYS = [
   'github_update_token',
@@ -13,20 +23,33 @@ const SECRET_SETTING_KEYS = [
   'whatsapp_api_token',
 ] as const;
 
-function scrubSecretsFromStagedDb(stagedDbPath: string): void {
-  try {
-    const tmpDb = new Database(stagedDbPath);
-    const stmt = tmpDb.prepare("UPDATE app_settings SET value = '' WHERE key = ?");
-    const tx = tmpDb.transaction(() => {
-      for (const k of SECRET_SETTING_KEYS) {
-        stmt.run(k);
-      }
-    });
-    tx();
-    tmpDb.close();
-  } catch (err) {
-    console.warn('[backup] Could not strip secret tokens from staged backup DB:', err);
-  }
+/**
+ * B06: Strict date-pattern regexes for automatic backups.
+ * Retention pruning MUST ONLY touch files matching these exact patterns — never user-named archives.
+ */
+export const AUTO_DB_ONLY_BACKUP_RE = /^auto-respaldo-db-\d{4}-\d{2}-\d{2}\.zip$/i;
+export const AUTO_FULL_BACKUP_RE = /^auto-respaldo-\d{4}-\d{2}-\d{2}\.zip$/i;
+
+export interface BackupMediaFileEntry {
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface BackupMediaInventory {
+  fileCount: number;
+  totalBytes: number;
+  files: BackupMediaFileEntry[];
+}
+
+export interface BackupManifestMeta {
+  app?: string;
+  schemaVersion?: number;
+  createdAt?: string;
+  sourceDataDir?: string;
+  mode?: 'full' | 'db_only';
+  secretsExcluded?: boolean;
+  mediaInventory?: BackupMediaInventory | null;
 }
 
 export interface BackupFileInfo {
@@ -43,6 +66,70 @@ export interface StorageStats {
   uploadsSizeBytes: number;
   backupsSizeBytes: number;
   totalSizeBytes: number;
+}
+
+export interface RestoreBackupOptions {
+  allowDbOnlyFallback?: boolean;
+  allowPartialMedia?: boolean;
+  _testFailAfterSwap?: () => void;
+  _testFailDuringCleanup?: () => void;
+  _testFailStageCleanup?: (stageDir: string) => void;
+  _testFailStaleLeftoverCleanup?: (name: string) => void;
+}
+
+export interface RestoreBackupResult {
+  safetyBackupFilename: string;
+  cleanupWarnings: string[];
+}
+
+/**
+ * B07: Fail-closed secret scrubbing + read-only post-scrub verification.
+ * Never swallows errors; throws if scrubbing or verification fails so no un-scrubbed
+ * ZIP can ever be published labelled as `secretsExcluded: true`.
+ */
+function scrubSecretsFromStagedDb(stagedDbPath: string, testFailHook?: () => void): void {
+  if (testFailHook) {
+    testFailHook();
+  }
+
+  let tmpDb: Database.Database | null = null;
+  try {
+    tmpDb = new Database(stagedDbPath);
+    const stmt = tmpDb.prepare("UPDATE app_settings SET value = '' WHERE key = ?");
+    const tx = tmpDb.transaction(() => {
+      for (const k of SECRET_SETTING_KEYS) {
+        stmt.run(k);
+      }
+    });
+    tx();
+  } finally {
+    if (tmpDb) {
+      tmpDb.close();
+    }
+  }
+
+  // Reopen read-only and verify every secret key is absent or blank
+  let verifyDb: Database.Database | null = null;
+  try {
+    verifyDb = new Database(stagedDbPath, { readonly: true, fileMustExist: true });
+    const placeholders = SECRET_SETTING_KEYS.map(() => '?').join(', ');
+    const rows = verifyDb
+      .prepare(`SELECT key, value FROM app_settings WHERE key IN (${placeholders})`)
+      .all(...SECRET_SETTING_KEYS) as Array<{ key: string; value: string }>;
+
+    const remaining = rows.filter((r) => typeof r.value === 'string' && r.value.trim().length > 0);
+    if (remaining.length > 0) {
+      throw new Error(
+        `No se pudieron limpiar los tokens confidenciales del respaldo temporal (${remaining
+          .map((r) => r.key)
+          .join(', ')}). El respaldo fue cancelado para proteger tus credenciales.`
+      );
+    }
+  } finally {
+    if (verifyDb) {
+      verifyDb.close();
+    }
+  }
 }
 
 function getLocalStamp(): { date: string; stamp: string } {
@@ -90,41 +177,187 @@ function copyDirRecursive(src: string, dest: string): void {
   }
 }
 
-function createZipFromFolder(sourceDir: string, zipPath: string): void {
-  fs.mkdirSync(path.dirname(zipPath), { recursive: true });
-  if (fs.existsSync(zipPath)) {
-    fs.unlinkSync(zipPath);
+function sha256File(filePath: string): string {
+  const hash = crypto.createHash('sha256');
+  const data = fs.readFileSync(filePath);
+  hash.update(data);
+  return hash.digest('hex');
+}
+
+/**
+ * B03: Walks an uploads directory deterministically and produces a verified media inventory
+ * with relative POSIX paths, byte sizes, and SHA-256 digests.
+ */
+export function buildMediaInventory(uploadsDir: string): BackupMediaInventory {
+  const files: BackupMediaFileEntry[] = [];
+  if (!fs.existsSync(uploadsDir)) {
+    return { fileCount: 0, totalBytes: 0, files: [] };
   }
 
-  if (process.platform === 'win32') {
-    try {
-      // Windows 10/11 bsdtar supports -a (auto-format .zip) and is super fast
-      execFileSync('tar.exe', ['-a', '-c', '-f', zipPath, '-C', sourceDir, '.'], {
-        stdio: 'pipe',
-      });
-      if (fs.existsSync(zipPath) && fs.statSync(zipPath).size > 0) {
-        return;
+  const walk = (dir: string, relPrefix: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        const st = fs.statSync(full);
+        files.push({
+          relativePath: rel,
+          sizeBytes: st.size,
+          sha256: sha256File(full),
+        });
       }
+    }
+  };
+
+  walk(uploadsDir, '');
+  files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const totalBytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
+  return {
+    fileCount: files.length,
+    totalBytes,
+    files,
+  };
+}
+
+/**
+ * Verifies that a file exists, is non-empty (>= 22 bytes), and starts with a valid ZIP signature
+ * (`PK\x03\x04` local file header or `PK\x05\x06` empty archive EOCD).
+ */
+function verifyZipMagicHeader(zipFilePath: string): void {
+  if (!fs.existsSync(zipFilePath)) {
+    throw new Error('No se generó el archivo temporal de respaldo (.zip).');
+  }
+  const st = fs.statSync(zipFilePath);
+  if (st.size < 22) {
+    throw new Error('El archivo temporal de respaldo (.zip) está vacío o truncado.');
+  }
+  const magic = Buffer.alloc(4);
+  const fd = fs.openSync(zipFilePath, 'r');
+  try {
+    fs.readSync(fd, magic, 0, 4, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const isLocalHeader = magic[0] === 0x50 && magic[1] === 0x4b && magic[2] === 0x03 && magic[3] === 0x04;
+  const isEmptyEocd = magic[0] === 0x50 && magic[1] === 0x4b && magic[2] === 0x05 && magic[3] === 0x06;
+  if (!isLocalHeader && !isEmptyEocd) {
+    throw new Error('El archivo temporal de respaldo no tiene una cabecera ZIP válida.');
+  }
+}
+
+/**
+ * Atomically publishes `tmpPath` onto `destPath` on the same directory/volume without ever
+ * destroying an existing valid `destPath` if the swap fails.
+ */
+function atomicReplaceFile(tmpPath: string, destPath: string): void {
+  try {
+    fs.renameSync(tmpPath, destPath);
+    return;
+  } catch (renameErr) {
+    // On some Windows filesystems, renameSync over an existing target may fail with EEXIST/EPERM.
+    // Perform a safe 2-step same-volume swap with rollback so destPath is never lost.
+    if (!fs.existsSync(destPath)) {
+      throw renameErr;
+    }
+    const prevPath = `${destPath}.prev-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    fs.renameSync(destPath, prevPath);
+    try {
+      fs.renameSync(tmpPath, destPath);
+    } catch (swapErr) {
+      // Roll back original destPath immediately
+      try {
+        if (!fs.existsSync(destPath) && fs.existsSync(prevPath)) {
+          fs.renameSync(prevPath, destPath);
+        }
+      } catch {
+        // ignore
+      }
+      throw swapErr;
+    }
+    try {
+      fs.unlinkSync(prevPath);
     } catch {
-      // fallback to PowerShell Compress-Archive
+      // non-fatal cleanup
+    }
+  }
+}
+
+/**
+ * B08: Atomic temp-file ZIP creation.
+ * Writes the new archive to a unique temporary file in the destination directory, verifies its
+ * ZIP magic header and size, and atomically swaps it into `zipPath`. Never deletes or corrupts
+ * an existing valid archive at `zipPath` if compression or disk I/O fails.
+ */
+function createZipFromFolder(
+  sourceDir: string,
+  zipPath: string,
+  testFailHook?: () => void
+): void {
+  const destDir = path.dirname(zipPath);
+  fs.mkdirSync(destDir, { recursive: true });
+
+  const tmpZipPath = path.join(
+    destDir,
+    `${path.basename(zipPath)}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.zip`
+  );
+
+  try {
+    if (process.platform === 'win32') {
+      let compressed = false;
+      try {
+        // Windows 10/11 bsdtar supports -a (auto-format .zip) and is super fast
+        execFileSync('tar.exe', ['-a', '-c', '-f', tmpZipPath, '-C', sourceDir, '.'], {
+          stdio: 'pipe',
+        });
+        if (fs.existsSync(tmpZipPath) && fs.statSync(tmpZipPath).size >= 22) {
+          compressed = true;
+        }
+      } catch {
+        // Clean any partial tmp before fallback
+        try {
+          if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!compressed) {
+        const escapedSrc = path.join(sourceDir, '*').replace(/'/g, "''");
+        const escapedZip = tmpZipPath.replace(/'/g, "''");
+        execFileSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `Compress-Archive -Path '${escapedSrc}' -DestinationPath '${escapedZip}' -Force`,
+          ],
+          { stdio: 'pipe' }
+        );
+      }
+    } else {
+      execFileSync('zip', ['-r', '-q', tmpZipPath, '.'], { cwd: sourceDir, stdio: 'pipe' });
     }
 
-    const escapedSrc = path.join(sourceDir, '*').replace(/'/g, "''");
-    const escapedZip = zipPath.replace(/'/g, "''");
-    execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Compress-Archive -Path '${escapedSrc}' -DestinationPath '${escapedZip}' -Force`,
-      ],
-      { stdio: 'pipe' }
-    );
-    return;
-  }
+    if (testFailHook) {
+      testFailHook();
+    }
 
-  execFileSync('zip', ['-r', '-q', zipPath, '.'], { cwd: sourceDir, stdio: 'pipe' });
+    verifyZipMagicHeader(tmpZipPath);
+    atomicReplaceFile(tmpZipPath, zipPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpZipPath)) {
+        fs.unlinkSync(tmpZipPath);
+      }
+    } catch {
+      // ignore cleanup errors on temp file
+    }
+    throw err;
+  }
 }
 
 function extractZipToFolder(zipPath: string, targetDir: string): void {
@@ -196,7 +429,7 @@ export function listLocalBackups(dataDir = getDataDir()): BackupFileInfo[] {
         fullPath,
         sizeBytes: stat.size,
         createdAt: stat.mtime.toISOString(),
-        isAuto: filename.startsWith('auto-respaldo-'),
+        isAuto: AUTO_DB_ONLY_BACKUP_RE.test(filename) || AUTO_FULL_BACKUP_RE.test(filename),
       });
     } catch {
       // ignore
@@ -208,8 +441,36 @@ export function listLocalBackups(dataDir = getDataDir()): BackupFileInfo[] {
 }
 
 /**
- * Creates a hot, crash-consistent SQLite backup (+ optional uploads/ copy) packaged into a .zip archive.
- * Supports lightweight dbOnly backups and optional stripping of secret tokens from exported snapshots.
+ * B04: Best-effort sweep of old temporary `podologia-restore-stage-*` directories in os.tmpdir()
+ * left behind by prior Windows file-locked cleanups (only sweeps folders older than 1 hour).
+ */
+export function cleanupStaleTempRestoreStages(maxAgeMs = 60 * 60 * 1000): void {
+  try {
+    const tmpDir = os.tmpdir();
+    const now = Date.now();
+    const entries = fs.readdirSync(tmpDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith('podologia-restore-stage-')) {
+        continue;
+      }
+      const fullPath = path.join(tmpDir, entry.name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (now - st.mtimeMs >= maxAgeMs) {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
+ * Creates a hot, crash-consistent SQLite backup (+ optional uploads/ copy with B03 mediaInventory)
+ * packaged atomically (B08) into a .zip archive with fail-closed secret scrubbing (B07).
  */
 export async function createBackupZip(options?: {
   targetDir?: string;
@@ -217,6 +478,8 @@ export async function createBackupZip(options?: {
   dataDir?: string;
   dbOnly?: boolean;
   excludeSecrets?: boolean;
+  _testFailSecretScrub?: () => void;
+  _testFailZipCreation?: () => void;
 }): Promise<BackupFileInfo> {
   const dataDir = options?.dataDir ?? getDataDir();
   const targetDir = options?.targetDir ? path.resolve(options.targetDir) : getBackupsDir(dataDir);
@@ -246,10 +509,15 @@ export async function createBackupZip(options?: {
     // Use better-sqlite3 native online backup API for 100% consistent snapshot
     const stagedDbPath = path.join(stageDir, 'podologia.db');
     await db.backup(stagedDbPath);
+
+    // B07: Fail closed — scrub AND verify read-only before marking secretsExcluded: true
+    let secretsVerifiedExcluded = false;
     if (excludeSecrets) {
-      scrubSecretsFromStagedDb(stagedDbPath);
+      scrubSecretsFromStagedDb(stagedDbPath, options?._testFailSecretScrub);
+      secretsVerifiedExcluded = true;
     }
 
+    let mediaInventory: BackupMediaInventory | null = null;
     if (!dbOnly) {
       const uploadsSrc = path.join(dataDir, 'uploads');
       const uploadsDest = path.join(stageDir, 'uploads');
@@ -258,142 +526,269 @@ export async function createBackupZip(options?: {
       } else {
         fs.mkdirSync(uploadsDest, { recursive: true });
       }
+      mediaInventory = buildMediaInventory(uploadsDest);
     }
 
-    fs.writeFileSync(
-      path.join(stageDir, 'backup-meta.json'),
-      JSON.stringify(
-        {
-          app: 'Podologia Clinica - Cuidando Tus Pies',
-          createdAt: new Date().toISOString(),
-          sourceDataDir: dataDir,
-          mode: dbOnly ? 'db_only' : 'full',
-          secretsExcluded: excludeSecrets,
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
+    const meta: BackupManifestMeta = {
+      app: 'Podologia Clinica - Cuidando Tus Pies',
+      schemaVersion: 2,
+      createdAt: new Date().toISOString(),
+      sourceDataDir: dataDir,
+      mode: dbOnly ? 'db_only' : 'full',
+      secretsExcluded: secretsVerifiedExcluded,
+      ...(dbOnly ? {} : { mediaInventory }),
+    };
 
-    createZipFromFolder(stageDir, zipPath);
+    fs.writeFileSync(path.join(stageDir, 'backup-meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
+
+    // B08: Atomic temp-file ZIP creation
+    createZipFromFolder(stageDir, zipPath, options?._testFailZipCreation);
     const stat = fs.statSync(zipPath);
     return {
       filename,
       fullPath: zipPath,
       sizeBytes: stat.size,
       createdAt: stat.mtime.toISOString(),
-      isAuto: filename.startsWith('auto-respaldo-'),
+      isAuto: AUTO_DB_ONLY_BACKUP_RE.test(filename) || AUTO_FULL_BACKUP_RE.test(filename),
     };
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // non-fatal staging cleanup
+    }
   }
 }
 
 /**
- * Runs once per calendar day when automatic local backups are enabled.
- * In 'smart' mode (default): runs lightweight .db-only backups daily and a full .zip (with photos)
- * once a week (Sunday or if 7+ days since last full backup) so SSD space stays low even with 1+ GB of photos.
+ * B06: Prunes older automatic backups strictly matching the exact app-generated date patterns:
+ *  - Daily DB-only pool: `/^auto-respaldo-db-\d{4}-\d{2}-\d{2}\.zip$/i`
+ *  - Full auto pool:     `/^auto-respaldo-\d{4}-\d{2}-\d{2}\.zip$/i`
+ * Never deletes user-named files (e.g. `auto-respaldo-personal.zip`, `pre-restauracion-*.zip`, etc.).
  */
-export async function runAutoDailyBackupIfNeeded(dataDir = getDataDir()): Promise<BackupFileInfo | null> {
+export function pruneAutoBackups(
+  targetDir: string,
+  retention: number,
+  mode: string
+): { deletedFiles: string[] } {
+  const deletedFiles: string[] = [];
+  if (!fs.existsSync(targetDir)) return { deletedFiles };
+
+  const safeRetention = Math.max(1, Math.min(90, Math.round(retention || 7)));
+
   try {
+    const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+
+    const dbOnlyFiles = entries
+      .filter((e) => e.isFile() && AUTO_DB_ONLY_BACKUP_RE.test(e.name))
+      .map((e) => {
+        const full = path.join(targetDir, e.name);
+        return { name: e.name, fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
+
+    const fullAutoFiles = entries
+      .filter((e) => e.isFile() && AUTO_FULL_BACKUP_RE.test(e.name))
+      .map((e) => {
+        const full = path.join(targetDir, e.name);
+        return { name: e.name, fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
+
+    if (dbOnlyFiles.length > safeRetention) {
+      for (const old of dbOnlyFiles.slice(safeRetention)) {
+        try {
+          fs.unlinkSync(old.fullPath);
+          deletedFiles.push(old.name);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Always keep at least the latest 2 full backups (with uploads/ photos) even when retention is 1-3 days
+    const fullKeepCount = mode === 'full' ? Math.max(2, safeRetention) : 2;
+    if (fullAutoFiles.length > fullKeepCount) {
+      for (const old of fullAutoFiles.slice(fullKeepCount)) {
+        try {
+          fs.unlinkSync(old.fullPath);
+          deletedFiles.push(old.name);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore prune issues
+  }
+
+  return { deletedFiles };
+}
+
+function computeShouldBeDbOnly(mode: string, lastFullDate: string): boolean {
+  if (mode === 'db_only') return true;
+  if (mode === 'full') return false;
+  // 'smart' mode: full on Sunday or when >= 7 days since last full backup
+  const isSunday = new Date().getDay() === 0;
+  let daysSinceFull = 999;
+  if (lastFullDate && /^\d{4}-\d{2}-\d{2}$/.test(lastFullDate)) {
+    const [y, m, d] = lastFullDate.split('-').map(Number);
+    daysSinceFull = Math.floor(
+      (Date.now() - new Date(y, m - 1, d).getTime()) / (1000 * 60 * 60 * 24)
+    );
+  }
+  return !isSunday && daysSinceFull < 7;
+}
+
+/**
+ * B05: Runs automatic daily backup with independent tracking for local vs custom/USB destinations.
+ * - If `auto_backup_dir` (USB/synced folder) is unavailable, falls back to local `backups/`,
+ *   marks `usb_backup_pending = '1'` + `pending_custom_backup_mode`, and does NOT advance
+ *   `last_auto_backup_custom_date` or `last_auto_full_backup_custom_date`.
+ * - When `auto_backup_dir` becomes available later the same day, executes the pending external
+ *   backup (preserving due `'full'` mode) and clears the pending flag.
+ */
+export async function runAutoDailyBackupIfNeeded(
+  dataDir = getDataDir()
+): Promise<BackupFileInfo | null> {
+  try {
+    // Best-effort sweep of stale leftovers on periodic auto-backup runs
+    cleanupStaleTempRestoreStages();
+    if (!fs.existsSync(path.join(dataDir, RESTORE_JOURNAL_FILENAME))) {
+      cleanupStaleRestoreBackups(dataDir);
+    }
+
     const enabled = getSetting('auto_backup_enabled', '1') === '1';
     if (!enabled) return null;
 
     const { date } = getLocalStamp();
-    const lastDate = getSetting('last_auto_backup_date', '');
-    if (lastDate === date) return null;
-
     const retentionRaw = Number(getSetting('auto_backup_retention', '7'));
-    const retention = Number.isFinite(retentionRaw) && retentionRaw >= 1 ? Math.min(90, Math.round(retentionRaw)) : 7;
+    const retention =
+      Number.isFinite(retentionRaw) && retentionRaw >= 1 ? Math.min(90, Math.round(retentionRaw)) : 7;
     const mode = getSetting('auto_backup_mode', 'smart');
-
     const customDir = getSetting('auto_backup_dir', '').trim();
-    let targetDir = getBackupsDir(dataDir);
+
     if (customDir) {
+      const lastCustomDate = getSetting('last_auto_backup_custom_date', '');
+      const pendingMode = getSetting('pending_custom_backup_mode', '');
+      const customNeedsBackup = lastCustomDate !== date || pendingMode !== '';
+
+      if (!customNeedsBackup) {
+        return null;
+      }
+
+      // Probe custom/USB destination availability
+      let customAvailable = false;
       try {
+        // Ensure parent drive/root exists on Windows before attempting mkdirSync on a missing drive letter
         fs.mkdirSync(customDir, { recursive: true });
-        targetDir = customDir;
+        fs.accessSync(customDir, fs.constants.W_OK);
+        customAvailable = true;
       } catch (dirErr) {
         console.warn(
-          `[backup] Custom auto_backup_dir "${customDir}" unavailable; falling back to local backups/:`,
+          `[backup] Custom auto_backup_dir "${customDir}" unavailable; marking USB backup pending and falling back to local backups/:`,
           dirErr
         );
       }
+
+      const lastCustomFullDate = getSetting('last_auto_full_backup_custom_date', '');
+      const dueCustomDbOnly =
+        pendingMode === 'full'
+          ? false
+          : computeShouldBeDbOnly(mode, lastCustomFullDate);
+
+      if (customAvailable) {
+        const filename = dueCustomDbOnly
+          ? `auto-respaldo-db-${date}.zip`
+          : `auto-respaldo-${date}.zip`;
+        const created = await createBackupZip({
+          dataDir,
+          targetDir: customDir,
+          filename,
+          dbOnly: dueCustomDbOnly,
+        });
+
+        setSetting('last_auto_backup_custom_date', date);
+        setSetting('last_auto_backup_date', date);
+        if (!dueCustomDbOnly) {
+          setSetting('last_auto_full_backup_custom_date', date);
+          setSetting('last_auto_full_backup_date', date);
+        }
+        setSetting('usb_backup_pending', '0');
+        setSetting('pending_custom_backup_mode', '');
+
+        pruneAutoBackups(customDir, retention, mode);
+        console.log(`[backup] Automatic daily external/USB backup created: ${created.fullPath}`);
+        return created;
+      }
+
+      // Custom/USB destination unavailable -> mark pending, NEVER advance custom dates!
+      setSetting('usb_backup_pending', '1');
+      const nextPendingMode = !dueCustomDbOnly || pendingMode === 'full' ? 'full' : 'db_only';
+      setSetting('pending_custom_backup_mode', nextPendingMode);
+
+      const lastLocalDate = getSetting('last_auto_backup_local_date', '');
+      if (lastLocalDate === date) {
+        // Local fallback already succeeded today; external copy remains pending until USB reconnects
+        return null;
+      }
+
+      const localDir = getBackupsDir(dataDir);
+      const lastLocalFullDate =
+        getSetting('last_auto_full_backup_local_date', '') ||
+        getSetting('last_auto_full_backup_date', '');
+      const localDbOnly = computeShouldBeDbOnly(mode, lastLocalFullDate);
+      const localFilename = localDbOnly
+        ? `auto-respaldo-db-${date}.zip`
+        : `auto-respaldo-${date}.zip`;
+
+      const localCreated = await createBackupZip({
+        dataDir,
+        targetDir: localDir,
+        filename: localFilename,
+        dbOnly: localDbOnly,
+      });
+
+      setSetting('last_auto_backup_local_date', date);
+      setSetting('last_auto_backup_date', date);
+      if (!localDbOnly) {
+        setSetting('last_auto_full_backup_local_date', date);
+        setSetting('last_auto_full_backup_date', date);
+      }
+
+      pruneAutoBackups(localDir, retention, mode);
+      console.log(
+        `[backup] Automatic local fallback backup created (USB/external copy pending): ${localCreated.fullPath}`
+      );
+      return localCreated;
     }
 
-    let dbOnly = false;
-    if (mode === 'db_only') {
-      dbOnly = true;
-    } else if (mode === 'smart') {
-      const isSunday = new Date().getDay() === 0;
-      const lastFullDate = getSetting('last_auto_full_backup_date', '');
-      let daysSinceFull = 999;
-      if (lastFullDate && /^\d{4}-\d{2}-\d{2}$/.test(lastFullDate)) {
-        const [y, m, d] = lastFullDate.split('-').map(Number);
-        daysSinceFull = Math.floor((Date.now() - new Date(y, m - 1, d).getTime()) / (1000 * 60 * 60 * 24));
-      }
-      dbOnly = !isSunday && daysSinceFull < 7;
+    // Standard local-only mode (no customDir configured)
+    if (getSetting('usb_backup_pending', '0') === '1') {
+      setSetting('usb_backup_pending', '0');
+      setSetting('pending_custom_backup_mode', '');
     }
+
+    const lastLocalDate =
+      getSetting('last_auto_backup_local_date', '') || getSetting('last_auto_backup_date', '');
+    if (lastLocalDate === date) return null;
+
+    const targetDir = getBackupsDir(dataDir);
+    const lastFullDate =
+      getSetting('last_auto_full_backup_local_date', '') ||
+      getSetting('last_auto_full_backup_date', '');
+    const dbOnly = computeShouldBeDbOnly(mode, lastFullDate);
 
     const filename = dbOnly ? `auto-respaldo-db-${date}.zip` : `auto-respaldo-${date}.zip`;
     const created = await createBackupZip({ dataDir, targetDir, filename, dbOnly });
+    setSetting('last_auto_backup_local_date', date);
     setSetting('last_auto_backup_date', date);
     if (!dbOnly) {
+      setSetting('last_auto_full_backup_local_date', date);
       setSetting('last_auto_full_backup_date', date);
     }
 
-    // Prune older auto backups cleanly in SEPARATE pools so daily .db-only backups
-    // NEVER push out and delete the latest full photo backups (auto-respaldo-YYYY-MM-DD.zip).
-    try {
-      const entries = fs.readdirSync(targetDir, { withFileTypes: true });
-      const dbOnlyFiles = entries
-        .filter((e) => e.isFile() && e.name.startsWith('auto-respaldo-db-') && e.name.toLowerCase().endsWith('.zip'))
-        .map((e) => {
-          const full = path.join(targetDir, e.name);
-          return { fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-      const fullAutoFiles = entries
-        .filter(
-          (e) =>
-            e.isFile() &&
-            e.name.startsWith('auto-respaldo-') &&
-            !e.name.startsWith('auto-respaldo-db-') &&
-            e.name.toLowerCase().endsWith('.zip')
-        )
-        .map((e) => {
-          const full = path.join(targetDir, e.name);
-          return { fullPath: full, mtimeMs: fs.statSync(full).mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-      if (dbOnlyFiles.length > retention) {
-        for (const old of dbOnlyFiles.slice(retention)) {
-          try {
-            fs.unlinkSync(old.fullPath);
-          } catch {
-            // ignore
-          }
-        }
-      }
-
-      // Always keep at least the latest 2 full backups (with uploads/ photos) even when retention is 1-3 days
-      const fullKeepCount = mode === 'full' ? Math.max(2, retention) : 2;
-      if (fullAutoFiles.length > fullKeepCount) {
-        for (const old of fullAutoFiles.slice(fullKeepCount)) {
-          try {
-            fs.unlinkSync(old.fullPath);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    } catch {
-      // ignore prune issues
-    }
-
+    pruneAutoBackups(targetDir, retention, mode);
     console.log(`[backup] Automatic daily backup created: ${created.fullPath}`);
     return created;
   } catch (err) {
@@ -465,6 +860,145 @@ export function verifyBackupDbIntegrity(dbPath: string): void {
 }
 
 /**
+ * Resolves a stored upload relative path strictly inside `uploadsRoot`, guarding against traversal.
+ */
+function resolveRelativeUploadSafely(uploadsRoot: string, rawPath: string): string | null {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^uploads\//i, '');
+  if (!normalized || normalized.includes('..')) {
+    return null;
+  }
+  const absRoot = path.resolve(uploadsRoot);
+  const absTarget = path.resolve(absRoot, normalized);
+  if (!absTarget.startsWith(absRoot + path.sep)) {
+    return null;
+  }
+  return absTarget;
+}
+
+/**
+ * B03: Verifies `backup-meta.json` mediaInventory (if present) and cross-checks all media paths
+ * referenced in the staged SQLite DB against `extractedUploadsDir` BEFORE any live file is touched.
+ */
+function verifyStagedMediaManifestAndReferences(params: {
+  extractedDbPath: string;
+  extractedUploadsDir: string;
+  meta: BackupManifestMeta | null;
+  allowPartialMedia: boolean;
+}): void {
+  const { extractedDbPath, extractedUploadsDir, meta, allowPartialMedia } = params;
+  const absUploadsRoot = path.resolve(extractedUploadsDir);
+
+  // 1. Validate mediaInventory from backup-meta.json if present
+  if (meta?.mediaInventory && typeof meta.mediaInventory === 'object') {
+    const inv = meta.mediaInventory;
+    const filesList = Array.isArray(inv.files) ? inv.files : [];
+    if (typeof inv.fileCount === 'number' && inv.fileCount !== filesList.length) {
+      throw new Error(
+        `El manifiesto del respaldo (backup-meta.json) indica ${inv.fileCount} archivo(s) multimedia, pero solo lista ${filesList.length}. Restauración cancelada.`
+      );
+    }
+
+    const missingInvFiles: string[] = [];
+    const corruptedInvFiles: string[] = [];
+
+    for (const entry of filesList) {
+      if (!entry || typeof entry.relativePath !== 'string') continue;
+      const targetPath = resolveRelativeUploadSafely(absUploadsRoot, entry.relativePath);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        missingInvFiles.push(entry.relativePath);
+        continue;
+      }
+      const st = fs.statSync(targetPath);
+      if (typeof entry.sizeBytes === 'number' && st.size !== entry.sizeBytes) {
+        corruptedInvFiles.push(`${entry.relativePath} (tamaño esperado ${entry.sizeBytes}, encontrado ${st.size})`);
+        continue;
+      }
+      if (typeof entry.sha256 === 'string' && entry.sha256.length === 64) {
+        const actualHash = sha256File(targetPath);
+        if (actualHash !== entry.sha256) {
+          corruptedInvFiles.push(`${entry.relativePath} (SHA-256 no coincide)`);
+        }
+      }
+    }
+
+    if (corruptedInvFiles.length > 0) {
+      throw new Error(
+        `El respaldo contiene ${corruptedInvFiles.length} archivo(s) multimedia dañado(s) en uploads/: ${corruptedInvFiles
+          .slice(0, 5)
+          .join(', ')}. No se modificó ningún dato actual.`
+      );
+    }
+    if (missingInvFiles.length > 0 && !allowPartialMedia) {
+      throw new Error(
+        `Faltan ${missingInvFiles.length} archivo(s) multimedia listados en el manifiesto del respaldo: ${missingInvFiles
+          .slice(0, 5)
+          .join(', ')}. No se modificó ningún dato actual.`
+      );
+    }
+  }
+
+  // 2. Cross-check media paths referenced in the staged SQLite DB
+  let probe: Database.Database | null = null;
+  const missingDbRefs: string[] = [];
+  try {
+    probe = new Database(extractedDbPath, { readonly: true, fileMustExist: true });
+    const existingTables = new Set(
+      (
+        probe
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as { name: string }[]
+      ).map((r) => r.name)
+    );
+
+    const tableColumnsToCheck: Array<{ table: string; column: string }> = [
+      { table: 'visit_photos', column: 'file_path' },
+      { table: 'photo_comparisons', column: 'file_path' },
+      { table: 'documents', column: 'file_path' },
+      { table: 'consent_forms', column: 'pdf_path' },
+      { table: 'tickets', column: 'pdf_path' },
+      { table: 'podograma_reports', column: 'pdf_path' },
+    ];
+
+    for (const spec of tableColumnsToCheck) {
+      if (!existingTables.has(spec.table)) continue;
+      const cols = probe.pragma(`table_info(${spec.table})`) as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === spec.column)) continue;
+
+      const rows = probe
+        .prepare(
+          `SELECT ${spec.column} AS ref_path FROM ${spec.table} WHERE ${spec.column} IS NOT NULL AND TRIM(${spec.column}) != ''`
+        )
+        .all() as Array<{ ref_path: string }>;
+
+      for (const row of rows) {
+        const refPath = String(row.ref_path || '').trim();
+        if (!refPath) continue;
+        const targetPath = resolveRelativeUploadSafely(absUploadsRoot, refPath);
+        if (!targetPath || !fs.existsSync(targetPath)) {
+          missingDbRefs.push(`${spec.table}:${refPath}`);
+        }
+      }
+    }
+  } finally {
+    if (probe) {
+      try {
+        probe.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (missingDbRefs.length > 0 && !allowPartialMedia) {
+    throw new Error(
+      `El respaldo completo tiene ${missingDbRefs.length} archivo(s) referenciado(s) en la base de datos que faltan en uploads/ (${missingDbRefs
+        .slice(0, 5)
+        .join(', ')}). La restauración fue cancelada antes de modificar tus datos actuales.`
+    );
+  }
+}
+
+/**
  * Best-effort non-fatal cleanup of stale `*.restore-bak*` artifacts left behind by
  * earlier interrupted or file-locked restores. Runs BEFORE `closeDb()` and never throws.
  */
@@ -499,31 +1033,31 @@ function cleanupStaleRestoreBackups(
 }
 
 /**
- * Safely restores podologia.db + uploads/ from a .zip backup with full integrity verification
- * and an atomic recoverable rename-swap (.restore-bak-<timestamp>) that automatically rolls back
- * on any failure and guarantees SQLite is never left closed.
+ * Safely restores podologia.db + uploads/ from a .zip backup with:
+ * - Full SQLite integrity verification + B03 backup-meta.json & media inventory cross-check BEFORE closeDb()
+ * - B01 durable atomic `restore-journal.json` written BEFORE moving any live file
+ * - Atomic recoverable rename-swap with exact generation pairing & automatic rollback
+ * - B04 non-fatal post-commit cleanup returning `cleanupWarnings[]` so locked temp files never mask a committed restore
  */
 export async function restoreFromBackupZip(
   zipPath: string,
   dataDir = getDataDir(),
-  options?: {
-    _testFailAfterSwap?: () => void;
-    _testFailDuringCleanup?: () => void;
-    _testFailStaleLeftoverCleanup?: (name: string) => void;
-  }
-): Promise<{
-  safetyBackupFilename: string;
-}> {
+  options?: RestoreBackupOptions
+): Promise<RestoreBackupResult> {
   const resolvedZip = path.resolve(zipPath);
   if (!fs.existsSync(resolvedZip)) {
     throw new Error('El archivo de respaldo (.zip) seleccionado no existe.');
   }
+
+  const cleanupWarnings: string[] = [];
+  let committed = false;
 
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-restore-stage-'));
   try {
     extractZipToFolder(resolvedZip, stageDir);
 
     // Locate podologia.db either at root or 1 level nested
+    let backupRootDir = stageDir;
     let extractedDbPath = path.join(stageDir, 'podologia.db');
     let extractedUploadsDir = path.join(stageDir, 'uploads');
 
@@ -534,8 +1068,9 @@ export async function restoreFromBackupZip(
       for (const sub of subDirs) {
         const candidate = path.join(stageDir, sub.name, 'podologia.db');
         if (fs.existsSync(candidate)) {
+          backupRootDir = path.join(stageDir, sub.name);
           extractedDbPath = candidate;
-          extractedUploadsDir = path.join(stageDir, sub.name, 'uploads');
+          extractedUploadsDir = path.join(backupRootDir, 'uploads');
           break;
         }
       }
@@ -549,6 +1084,57 @@ export async function restoreFromBackupZip(
 
     // 1. Strictly verify staged DB integrity BEFORE touching any live file
     verifyBackupDbIntegrity(extractedDbPath);
+
+    // 2. B03: Parse and validate backup-meta.json & media inventory BEFORE touching any live file
+    const metaPath = path.join(backupRootDir, 'backup-meta.json');
+    let parsedMeta: BackupManifestMeta | null = null;
+    if (fs.existsSync(metaPath)) {
+      try {
+        parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupManifestMeta;
+      } catch {
+        throw new Error(
+          'El archivo backup-meta.json dentro del respaldo está dañado y no se puede leer.'
+        );
+      }
+    }
+
+    const archiveMode: 'full' | 'db_only' | 'legacy' =
+      parsedMeta?.mode === 'full'
+        ? 'full'
+        : parsedMeta?.mode === 'db_only'
+          ? 'db_only'
+          : 'legacy';
+
+    const hasExtractedUploads = fs.existsSync(extractedUploadsDir);
+
+    if (archiveMode === 'full') {
+      if (!hasExtractedUploads) {
+        if (!options?.allowDbOnlyFallback) {
+          throw new Error(
+            'El respaldo está marcado como completo ("full"), pero no contiene la carpeta uploads/. Para evitar mezclar expedientes con fotos antiguas, la restauración fue cancelada.'
+          );
+        }
+      } else {
+        verifyStagedMediaManifestAndReferences({
+          extractedDbPath,
+          extractedUploadsDir,
+          meta: parsedMeta,
+          allowPartialMedia: Boolean(options?.allowPartialMedia),
+        });
+      }
+    }
+
+    // Determine explicitly whether live uploads/ should be replaced:
+    // - full with uploads/ (even empty fileCount === 0!) -> replace live uploads/ cleanly
+    // - db_only -> explicitly preserve live uploads/
+    // - full with allowDbOnlyFallback && !hasExtractedUploads -> preserve live uploads/
+    // - legacy -> replace only if archive contains uploads/
+    const shouldReplaceUploads =
+      archiveMode === 'db_only'
+        ? false
+        : archiveMode === 'full'
+          ? hasExtractedUploads
+          : hasExtractedUploads;
 
     // Snapshot local device tokens before closeDb() so restoring a secret-scrubbed backup
     // onto the same clinic PC doesn't silently unlink the phone, GitHub updater, Confirmafy, or WhatsApp Bot.
@@ -569,21 +1155,38 @@ export async function restoreFromBackupZip(
     });
 
     // Best-effort cleanup of stale *.restore-bak* leftovers BEFORE closing SQLite.
-    // Never throws — and each restore uses its own unique suffix so a locked stale leftover
+    // Never throws — and each restore uses its own unique restoreId so a locked stale leftover
     // can NEVER collide with or abort this restore.
     cleanupStaleRestoreBackups(dataDir, options?._testFailStaleLeftoverCleanup);
 
-    const uniqueSuffix = `.restore-bak-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const restoreId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const uniqueSuffix = `.restore-bak-${restoreId}`;
     const liveDbPath = path.join(dataDir, 'podologia.db');
-    const bakDbPath = path.join(dataDir, `podologia.db${uniqueSuffix}`);
+    const bakDbName = `podologia.db${uniqueSuffix}`;
+    const bakDbPath = path.join(dataDir, bakDbName);
     const liveUploads = path.join(dataDir, 'uploads');
-    const bakUploads = path.join(dataDir, `uploads${uniqueSuffix}`);
-    const hasExtractedUploads = fs.existsSync(extractedUploadsDir);
+    const hasLiveUploadsToBackup = shouldReplaceUploads && fs.existsSync(liveUploads);
+    const bakUploadsName = hasLiveUploadsToBackup ? `uploads${uniqueSuffix}` : null;
+    const bakUploads = bakUploadsName ? path.join(dataDir, bakUploadsName) : null;
+    const journalPath = path.join(dataDir, RESTORE_JOURNAL_FILENAME);
+
+    const journalRecord: RestoreJournalRecord = {
+      restoreId,
+      startedAt: new Date().toISOString(),
+      mode: archiveMode,
+      hasUploads: shouldReplaceUploads,
+      bakDbName,
+      bakUploadsName,
+      stage: 'swapping',
+    };
 
     let movedDb = false;
     let movedUploads = false;
 
     try {
+      // B01: Write durable atomic restore journal BEFORE moving any live file
+      writeRestoreJournalAtomic(dataDir, journalRecord);
+
       // Close DB cleanly inside the protected swap/rollback/finally block so SQLite is NEVER left closed.
       closeDb();
 
@@ -594,19 +1197,23 @@ export async function restoreFromBackupZip(
         }
       }
 
-      // 2. Move live files to unique .restore-bak-<timestamp> (atomic rename on same volume)
+      // 3. Move live files to exact paired .restore-bak-<restoreId> (atomic rename on same volume)
       if (fs.existsSync(liveDbPath)) {
         fs.renameSync(liveDbPath, bakDbPath);
         movedDb = true;
       }
-      if (hasExtractedUploads && fs.existsSync(liveUploads)) {
+      if (hasLiveUploadsToBackup && bakUploads) {
         fs.renameSync(liveUploads, bakUploads);
         movedUploads = true;
       }
 
-      // 3. Copy staged files into place
+      // 4. Copy staged files into place
       fs.copyFileSync(extractedDbPath, liveDbPath);
-      if (hasExtractedUploads) {
+      if (shouldReplaceUploads) {
+        if (fs.existsSync(liveUploads)) {
+          fs.rmSync(liveUploads, { recursive: true, force: true });
+        }
+        fs.mkdirSync(liveUploads, { recursive: true });
         copyDirRecursive(extractedUploadsDir, liveUploads);
       }
 
@@ -614,8 +1221,8 @@ export async function restoreFromBackupZip(
         options._testFailAfterSwap();
       }
 
-      // 4. Open & validate restored DB in-process
-      initDb(dataDir);
+      // 5. Open & validate restored DB in-process (skipStartupRecovery because journal is still 'swapping' until verified)
+      initDb(dataDir, { skipStartupRecovery: true });
 
       // Re-apply preserved local device tokens if the restored backup had them scrubbed/blank
       for (const [key, val] of preservedDeviceSecrets.entries()) {
@@ -623,6 +1230,10 @@ export async function restoreFromBackupZip(
           setSetting(key, val);
         }
       }
+
+      // 6. B01: Mark journal 'committed' ONLY after DB + uploads copied & initDb verified!
+      writeRestoreJournalAtomic(dataDir, { ...journalRecord, stage: 'committed' });
+      committed = true;
     } catch (swapErr) {
       // Automatic rollback to original live data on ANY swap/init failure
       console.error('[backup] Restore swap failed; rolling back to original live data:', swapErr);
@@ -641,24 +1252,35 @@ export async function restoreFromBackupZip(
           }
         }
       }
+      let rollbackOk = true;
       if (movedDb) {
         try {
           if (fs.existsSync(liveDbPath)) fs.rmSync(liveDbPath, { force: true });
           if (fs.existsSync(bakDbPath)) fs.renameSync(bakDbPath, liveDbPath);
         } catch (rbErr) {
+          rollbackOk = false;
           console.error('[backup] Failed rolling back podologia.db:', rbErr);
         }
       }
-      if (movedUploads) {
+      if (movedUploads && bakUploads) {
         try {
           if (fs.existsSync(liveUploads)) fs.rmSync(liveUploads, { recursive: true, force: true });
           if (fs.existsSync(bakUploads)) fs.renameSync(bakUploads, liveUploads);
         } catch (rbErr) {
+          rollbackOk = false;
           console.error('[backup] Failed rolling back uploads/:', rbErr);
         }
       }
+      // Remove journal only if in-process rollback succeeded cleanly
+      if (rollbackOk && fs.existsSync(journalPath)) {
+        try {
+          fs.rmSync(journalPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
       try {
-        initDb(dataDir);
+        initDb(dataDir, { skipStartupRecovery: true });
       } catch (reopenErr) {
         console.error('[backup] Failed reopening original DB after rollback:', reopenErr);
       }
@@ -669,20 +1291,36 @@ export async function restoreFromBackupZip(
         getDb();
       } catch {
         try {
-          initDb(dataDir);
+          initDb(dataDir, { skipStartupRecovery: true });
         } catch (finalReopenErr) {
           console.error('[backup] Final safeguard failed to reopen DB:', finalReopenErr);
         }
       }
     }
 
-    // 5. Commit already succeeded — delete this attempt's .restore-bak artifacts OUTSIDE the rollback catch
-    // in non-fatal try/catch blocks so a Windows file lock can NEVER roll back or erase the live DB.
+    // 7. B04: Commit already succeeded — delete journal & .restore-bak artifacts OUTSIDE rollback catch
+    // in non-fatal try/catch blocks, collecting cleanupWarnings[] so locked files NEVER fail or roll back a committed restore.
+    if (fs.existsSync(journalPath)) {
+      try {
+        fs.rmSync(journalPath, { force: true });
+      } catch (cleanupErr) {
+        console.warn('[backup] Non-fatal warning removing restore-journal.json:', cleanupErr);
+        cleanupWarnings.push(
+          `No se pudo borrar el diario temporal (${RESTORE_JOURNAL_FILENAME}); se limpiará automáticamente en el próximo inicio.`
+        );
+      }
+    }
+
     if (options?._testFailDuringCleanup) {
       try {
         options._testFailDuringCleanup();
       } catch (cleanupErr) {
         console.warn('[backup] Non-fatal warning cleaning .restore-bak after successful restore:', cleanupErr);
+        cleanupWarnings.push(
+          `No se pudieron eliminar algunos archivos temporales previos (${
+            cleanupErr instanceof Error ? cleanupErr.message : 'archivo en uso'
+          }). La restauración ya se aplicó correctamente.`
+        );
       }
     }
     if (movedDb && fs.existsSync(bakDbPath)) {
@@ -690,18 +1328,42 @@ export async function restoreFromBackupZip(
         fs.rmSync(bakDbPath, { force: true });
       } catch (cleanupErr) {
         console.warn('[backup] Non-fatal warning removing podologia.db.restore-bak:', cleanupErr);
+        cleanupWarnings.push(
+          `No se pudo eliminar el respaldo temporal "${bakDbName}" (archivo en uso). Se limpiará automáticamente después.`
+        );
       }
     }
-    if (movedUploads && fs.existsSync(bakUploads)) {
+    if (movedUploads && bakUploads && fs.existsSync(bakUploads)) {
       try {
         fs.rmSync(bakUploads, { recursive: true, force: true });
       } catch (cleanupErr) {
         console.warn('[backup] Non-fatal warning removing uploads.restore-bak:', cleanupErr);
+        cleanupWarnings.push(
+          `No se pudo eliminar la carpeta temporal "${bakUploadsName}" (archivo en uso). Se limpiará automáticamente después.`
+        );
       }
     }
 
-    return { safetyBackupFilename: safety.filename };
+    return {
+      safetyBackupFilename: safety.filename,
+      cleanupWarnings,
+    };
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    // B04: Non-fatal stageDir cleanup — a Windows lock here MUST NEVER throw after commit or mask a prior error!
+    try {
+      if (options?._testFailStageCleanup) {
+        options._testFailStageCleanup(stageDir);
+      }
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch (stageErr) {
+      console.warn('[backup] Non-fatal warning removing restore staging folder:', stageErr);
+      if (committed) {
+        cleanupWarnings.push(
+          `No se pudo eliminar la carpeta temporal de extracción (${path.basename(
+            stageDir
+          )}). La restauración ya quedó aplicada correctamente y la carpeta se limpiará más adelante.`
+        );
+      }
+    }
   }
 }

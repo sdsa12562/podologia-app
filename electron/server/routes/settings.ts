@@ -188,6 +188,13 @@ function readAllSettings() {
     auto_backup_retention: Math.max(1, Number(getSetting('auto_backup_retention', '7')) || 7),
     auto_backup_dir: getSetting('auto_backup_dir', ''),
     last_auto_backup_date: lastAutoDate,
+    last_auto_backup_local_date: getSetting('last_auto_backup_local_date', ''),
+    last_auto_backup_custom_date: getSetting('last_auto_backup_custom_date', ''),
+    usb_backup_pending: getSetting('usb_backup_pending', '0') === '1',
+    pending_custom_backup_mode: getSetting('pending_custom_backup_mode', '') as
+      | ''
+      | 'full'
+      | 'db_only',
     next_auto_backup_date: autoEnabled ? (lastAutoDate === todayIso ? tomorrowIso : todayIso) : '',
     professional_signature_data_url: getSetting('professional_signature_data_url', ''),
     has_github_token: getSetting('github_update_token', '').trim().length > 0,
@@ -580,18 +587,32 @@ router.post('/restore', async (req, res, next) => {
       return;
     }
 
-    const { safetyBackupFilename } = await restoreFromBackupZip(targetZipPath);
+    const allowDbOnlyFallback = body.allowDbOnlyFallback === true;
+    const allowPartialMedia = body.allowPartialMedia === true;
+
+    const { safetyBackupFilename, cleanupWarnings } = await restoreFromBackupZip(
+      targetZipPath,
+      undefined,
+      {
+        allowDbOnlyFallback,
+        allowPartialMedia,
+      }
+    );
 
     logActivity({
       user: req.user,
       module: 'auth',
       action: 'backup_restore',
-      summary: `Restauró respaldo desde ${path.basename(targetZipPath)} (respaldo previo de seguridad: ${safetyBackupFilename})`,
+      summary: `Restauró respaldo desde ${path.basename(targetZipPath)} (respaldo previo de seguridad: ${safetyBackupFilename})${
+        cleanupWarnings.length > 0 ? ` — ${cleanupWarnings.length} aviso(s) de limpieza temporal` : ''
+      }`,
+      details: cleanupWarnings.length > 0 ? { cleanupWarnings } : undefined,
     });
 
     res.json({
       ok: true,
       safetyBackupFilename,
+      cleanupWarnings,
       settings: readAllSettings(),
       storage: getStorageStats(),
       backups: listLocalBackups(),

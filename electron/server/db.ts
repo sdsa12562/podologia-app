@@ -503,22 +503,226 @@ export function getDb(): Database.Database {
   return dbInstance;
 }
 
+export const RESTORE_JOURNAL_FILENAME = 'restore-journal.json';
+
+export interface RestoreJournalRecord {
+  restoreId: string;
+  startedAt: string;
+  mode: 'full' | 'db_only' | 'legacy';
+  hasUploads: boolean;
+  bakDbName: string;
+  bakUploadsName: string | null;
+  stage: 'swapping' | 'committed';
+}
+
+export class RestoreGenerationMismatchError extends Error {
+  public readonly code = 'RESTORE_GENERATION_MISMATCH';
+  public readonly dbCandidate: string;
+  public readonly uploadsCandidates: string[];
+
+  constructor(dbCandidate: string, uploadsCandidates: string[]) {
+    super(
+      `Recuperación interrumpida detenida por seguridad: se encontró "${dbCandidate}" pero la carpeta de respaldos de archivos (${uploadsCandidates.join(
+        ', '
+      )}) pertenece a una generación diferente. Ambos respaldos se conservaron intactos para evitar mezclar expedientes con fotos de otra fecha.`
+    );
+    this.name = 'RestoreGenerationMismatchError';
+    this.dbCandidate = dbCandidate;
+    this.uploadsCandidates = uploadsCandidates;
+  }
+}
+
+export function writeRestoreJournalAtomic(dataDir: string, journal: RestoreJournalRecord): void {
+  const journalPath = path.join(dataDir, RESTORE_JOURNAL_FILENAME);
+  const tmpPath = path.join(
+    dataDir,
+    `${RESTORE_JOURNAL_FILENAME}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+  );
+  const payload = JSON.stringify(journal, null, 2);
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, payload, 'utf-8');
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      // Some virtual/network filesystems do not support fsync
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmpPath, journalPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function verifySqliteQuickCheck(filePath: string): boolean {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (st.size < 100) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(16);
+    try {
+      fs.readSync(fd, header, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (header.toString('utf8') !== 'SQLite format 3\u0000') {
+      return false;
+    }
+    const probe = new Database(filePath, { readonly: true, fileMustExist: true });
+    try {
+      const quickRows = probe.pragma('quick_check') as Array<Record<string, unknown>>;
+      const firstQuick = quickRows[0]
+        ? String(Object.values(quickRows[0])[0] ?? '').toLowerCase()
+        : '';
+      return quickRows.length === 1 && firstQuick === 'ok';
+    } finally {
+      probe.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function removeLiveDbFiles(dataDir: string): void {
+  for (const stray of ['podologia.db', 'podologia.db-wal', 'podologia.db-shm']) {
+    const p = path.join(dataDir, stray);
+    if (fs.existsSync(p)) {
+      try {
+        fs.rmSync(p, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 /**
- * Checks whether an interrupted backup restore left `podologia.db` missing or 0 bytes
- * while a valid `podologia.db.restore-bak*` exists. If so, automatically recovers the
- * database (and matching `uploads.restore-bak*` when `uploads/` is missing/empty)
- * before SQLite opens a fresh empty file.
+ * Checks whether an interrupted backup restore left either:
+ *  (B01) an uncommitted `restore-journal.json` (even when `podologia.db` is non-empty, e.g. crash mid-uploads copy), OR
+ *  (B02) a missing/0-byte `podologia.db` with a valid `podologia.db.restore-bak*` candidate.
+ *
+ * Strictly pairs DB and `uploads/` backups by exact generation ID. Never silently combines
+ * mismatched DB and uploads generations — throws RestoreGenerationMismatchError leaving all
+ * candidates untouched on disk.
  */
 export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
   recoveredDbFrom: string | null;
   recoveredUploadsFrom: string | null;
+  viaJournal: boolean;
 } {
-  const result = { recoveredDbFrom: null as string | null, recoveredUploadsFrom: null as string | null };
+  const result = {
+    recoveredDbFrom: null as string | null,
+    recoveredUploadsFrom: null as string | null,
+    viaJournal: false,
+  };
   if (!fs.existsSync(dataDir)) {
     return result;
   }
 
   const liveDbPath = path.join(dataDir, 'podologia.db');
+  const liveUploads = path.join(dataDir, 'uploads');
+  const journalPath = path.join(dataDir, RESTORE_JOURNAL_FILENAME);
+
+  // =========================================================================
+  // B01: Durable Restore Journal recovery (runs EVEN IF podologia.db is non-empty)
+  // =========================================================================
+  if (fs.existsSync(journalPath)) {
+    let journal: RestoreJournalRecord | null = null;
+    try {
+      const raw = fs.readFileSync(journalPath, 'utf-8');
+      journal = JSON.parse(raw) as RestoreJournalRecord;
+    } catch (parseErr) {
+      throw new Error(
+        `El diario de restauración (${RESTORE_JOURNAL_FILENAME}) está dañado y requiere revisión manual antes de abrir la base de datos: ${
+          parseErr instanceof Error ? parseErr.message : String(parseErr)
+        }`
+      );
+    }
+
+    if (journal && journal.stage === 'committed') {
+      // Already committed cleanly before process exit — safe to remove journal
+      try {
+        fs.rmSync(journalPath, { force: true });
+      } catch {
+        // non-fatal
+      }
+      return result;
+    }
+
+    if (!journal || typeof journal.bakDbName !== 'string' || !journal.bakDbName.trim()) {
+      throw new Error(
+        `Se detectó una restauración interrumpida en ${RESTORE_JOURNAL_FILENAME}, pero falta la referencia del respaldo de base de datos.`
+      );
+    }
+
+    const safeBakDbName = path.basename(journal.bakDbName);
+    const bakDbPath = path.join(dataDir, safeBakDbName);
+    if (!verifySqliteQuickCheck(bakDbPath)) {
+      throw new Error(
+        `Se detectó una restauración interrumpida (${journal.restoreId}), pero el respaldo previo "${safeBakDbName}" no existe o está dañado. No se modificó ningún archivo.`
+      );
+    }
+
+    const safeBakUploadsName = journal.bakUploadsName ? path.basename(journal.bakUploadsName) : null;
+    const bakUploadsPath = safeBakUploadsName ? path.join(dataDir, safeBakUploadsName) : null;
+
+    if (journal.hasUploads && safeBakUploadsName && bakUploadsPath && !fs.existsSync(bakUploadsPath)) {
+      throw new Error(
+        `Se detectó una restauración interrumpida (${journal.restoreId}), pero falta la carpeta de respaldo previo "${safeBakUploadsName}". No se modificó ningún archivo.`
+      );
+    }
+
+    // Roll back partial live DB -> exact journaled bakDbName
+    removeLiveDbFiles(dataDir);
+    try {
+      fs.renameSync(bakDbPath, liveDbPath);
+    } catch {
+      fs.copyFileSync(bakDbPath, liveDbPath);
+    }
+
+    if (!verifySqliteQuickCheck(liveDbPath)) {
+      throw new Error(
+        `La verificación posterior a la recuperación de podologia.db desde "${safeBakDbName}" falló.`
+      );
+    }
+    result.recoveredDbFrom = safeBakDbName;
+
+    // Roll back partial live uploads -> exact journaled bakUploadsName (when applicable)
+    if (safeBakUploadsName && bakUploadsPath && fs.existsSync(bakUploadsPath)) {
+      if (fs.existsSync(liveUploads)) {
+        fs.rmSync(liveUploads, { recursive: true, force: true });
+      }
+      fs.renameSync(bakUploadsPath, liveUploads);
+      result.recoveredUploadsFrom = safeBakUploadsName;
+    }
+
+    result.viaJournal = true;
+
+    // Remove journal ONLY after rollback and verification succeeded
+    try {
+      fs.rmSync(journalPath, { force: true });
+    } catch (rmErr) {
+      console.warn('[db] Non-fatal warning removing restore-journal.json after rollback:', rmErr);
+    }
+
+    console.warn(
+      `[db] Journal recovery rolled back interrupted restore (${journal.restoreId}): db=${result.recoveredDbFrom}, uploads=${result.recoveredUploadsFrom ?? 'n/a'}`
+    );
+    return result;
+  }
+
+  // =========================================================================
+  // B02: No-journal startup recovery with STRICT generation pairing
+  // =========================================================================
   const liveDbMissingOrEmpty =
     !fs.existsSync(liveDbPath) ||
     (() => {
@@ -560,31 +764,9 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
 
   let chosenBackup: { name: string; fullPath: string } | null = null;
   for (const cand of dbBackupCandidates) {
-    // Verify SQLite magic header and quick_check read-only before promoting
-    try {
-      const fd = fs.openSync(cand.fullPath, 'r');
-      const header = Buffer.alloc(16);
-      try {
-        fs.readSync(fd, header, 0, 16, 0);
-      } finally {
-        fs.closeSync(fd);
-      }
-      if (header.toString('utf8') !== 'SQLite format 3\u0000') {
-        continue;
-      }
-      const probe = new Database(cand.fullPath, { readonly: true, fileMustExist: true });
-      try {
-        const quickRows = probe.pragma('quick_check') as Array<Record<string, unknown>>;
-        const firstQuick = quickRows[0] ? String(Object.values(quickRows[0])[0] ?? '').toLowerCase() : '';
-        if (quickRows.length === 1 && firstQuick === 'ok') {
-          chosenBackup = { name: cand.name, fullPath: cand.fullPath };
-          break;
-        }
-      } finally {
-        probe.close();
-      }
-    } catch {
-      continue;
+    if (verifySqliteQuickCheck(cand.fullPath)) {
+      chosenBackup = { name: cand.name, fullPath: cand.fullPath };
+      break;
     }
   }
 
@@ -592,16 +774,39 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
     return result;
   }
 
-  for (const stray of ['podologia.db', 'podologia.db-wal', 'podologia.db-shm']) {
-    const p = path.join(dataDir, stray);
-    if (fs.existsSync(p)) {
+  // Check uploads generation pairing BEFORE mutating anything on disk!
+  const uploadsMissingOrEmpty =
+    !fs.existsSync(liveUploads) ||
+    (() => {
       try {
-        fs.rmSync(p, { force: true });
+        return fs.readdirSync(liveUploads).length === 0;
       } catch {
-        // ignore
+        return true;
       }
-    }
+    })();
+
+  const suffix = chosenBackup.name.slice('podologia.db'.length); // e.g. ".restore-bak-12345-abc"
+  const expectedUploadsName = `uploads${suffix}`;
+  const uploadsCandidates = entries
+    .filter((e) => e.isDirectory() && /^uploads\.restore-bak/i.test(e.name))
+    .map((e) => ({
+      name: e.name,
+      fullPath: path.join(dataDir, e.name),
+      isExactMatch: e.name.toLowerCase() === expectedUploadsName.toLowerCase(),
+    }));
+
+  const exactUploadsMatch = uploadsCandidates.find((c) => c.isExactMatch) ?? null;
+
+  if (uploadsMissingOrEmpty && !exactUploadsMatch && uploadsCandidates.length > 0) {
+    // B02: Refuse to silently combine mismatched DB and uploads generations.
+    // Leave BOTH candidates untouched on disk!
+    throw new RestoreGenerationMismatchError(
+      chosenBackup.name,
+      uploadsCandidates.map((c) => c.name)
+    );
   }
+
+  removeLiveDbFiles(dataDir);
 
   try {
     fs.renameSync(chosenBackup.fullPath, liveDbPath);
@@ -613,49 +818,18 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
     `[db] Recovered podologia.db on startup from interrupted restore backup: ${chosenBackup.name}`
   );
 
-  // Also recover uploads/ if missing or empty and a matching uploads.restore-bak* directory exists
-  const liveUploads = path.join(dataDir, 'uploads');
-  const uploadsMissingOrEmpty =
-    !fs.existsSync(liveUploads) ||
-    (() => {
-      try {
-        return fs.readdirSync(liveUploads).length === 0;
-      } catch {
-        return true;
+  if (uploadsMissingOrEmpty && exactUploadsMatch) {
+    try {
+      if (fs.existsSync(liveUploads)) {
+        fs.rmSync(liveUploads, { recursive: true, force: true });
       }
-    })();
-
-  if (uploadsMissingOrEmpty) {
-    const suffix = chosenBackup.name.slice('podologia.db'.length); // e.g. ".restore-bak-12345"
-    const preferredUploadsName = `uploads${suffix}`;
-    const uploadsCandidates = entries
-      .filter((e) => e.isDirectory() && /^uploads\.restore-bak/i.test(e.name))
-      .map((e) => {
-        const fullPath = path.join(dataDir, e.name);
-        let mtimeMs = 0;
-        try {
-          mtimeMs = fs.statSync(fullPath).mtimeMs;
-        } catch {
-          // ignore
-        }
-        return { name: e.name, fullPath, mtimeMs, isMatch: e.name.toLowerCase() === preferredUploadsName.toLowerCase() };
-      })
-      .sort((a, b) => Number(b.isMatch) - Number(a.isMatch) || b.mtimeMs - a.mtimeMs);
-
-    const chosenUploads = uploadsCandidates[0];
-    if (chosenUploads) {
-      try {
-        if (fs.existsSync(liveUploads)) {
-          fs.rmSync(liveUploads, { recursive: true, force: true });
-        }
-        fs.renameSync(chosenUploads.fullPath, liveUploads);
-        result.recoveredUploadsFrom = chosenUploads.name;
-        console.warn(
-          `[db] Recovered uploads/ on startup from interrupted restore backup: ${chosenUploads.name}`
-        );
-      } catch (err) {
-        console.warn('[db] Could not recover uploads.restore-bak on startup:', err);
-      }
+      fs.renameSync(exactUploadsMatch.fullPath, liveUploads);
+      result.recoveredUploadsFrom = exactUploadsMatch.name;
+      console.warn(
+        `[db] Recovered uploads/ on startup from exact matching generation: ${exactUploadsMatch.name}`
+      );
+    } catch (err) {
+      console.warn('[db] Could not recover uploads.restore-bak on startup:', err);
     }
   }
 
@@ -667,13 +841,18 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
  * enables WAL mode and foreign keys, creates the full schema + FTS5 triggers,
  * and seeds default clinical accounts on first run.
  */
-export function initDb(dataDir: string): Database.Database {
+export function initDb(
+  dataDir: string,
+  options?: { skipStartupRecovery?: boolean }
+): Database.Database {
   if (dbInstance) {
     return dbInstance;
   }
 
   fs.mkdirSync(dataDir, { recursive: true });
-  const startupRecovery = recoverInterruptedRestoreIfNeeded(dataDir);
+  const startupRecovery = options?.skipStartupRecovery
+    ? { recoveredDbFrom: null, recoveredUploadsFrom: null, viaJournal: false }
+    : recoverInterruptedRestoreIfNeeded(dataDir);
   fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
 
   const dbPath = path.join(dataDir, 'podologia.db');
@@ -1152,6 +1331,12 @@ function seedDefaultSettings(db: Database.Database): void {
     ['auto_backup_retention', '7'],
     ['auto_backup_dir', ''],
     ['last_auto_backup_date', ''],
+    ['last_auto_backup_local_date', ''],
+    ['last_auto_full_backup_local_date', ''],
+    ['last_auto_backup_custom_date', ''],
+    ['last_auto_full_backup_custom_date', ''],
+    ['usb_backup_pending', '0'],
+    ['pending_custom_backup_mode', ''],
     ['professional_signature_data_url', ''],
     ['github_update_token', ''],
     ['confirmafy_dashboard_url', 'https://app.confirmafy.com'],

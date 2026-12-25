@@ -1010,14 +1010,17 @@ export const apiClient = {
   async restoreBackup(payload: {
     filename?: string;
     zipPath?: string;
-  }): Promise<{ ok: boolean; safetyBackupFilename: string } & SettingsResponse> {
-    return request<{ ok: boolean; safetyBackupFilename: string } & SettingsResponse>(
-      '/api/settings/restore',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
+    allowDbOnlyFallback?: boolean;
+    allowPartialMedia?: boolean;
+  }): Promise<
+    { ok: boolean; safetyBackupFilename: string; cleanupWarnings?: string[] } & SettingsResponse
+  > {
+    return request<
+      { ok: boolean; safetyBackupFilename: string; cleanupWarnings?: string[] } & SettingsResponse
+    >('/api/settings/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   // --- Confirmafy Agenda Sync & Export ---
