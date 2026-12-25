@@ -4,10 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { COMPLETED_VISIT_CONDITION, getDb, getUploadsDir } from '../db';
+import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, getUploadsDir } from '../db';
 import { assertVisitAcceptsPhotos, validateClinicalImageBuffer } from '../mediaValidation';
 import {
   generateVisitCompletePdfBuffer,
+  type VisitCompletePdfInput,
+  type VisitCompletePdfTicketInfo,
   type VisitCompleteRiskAssessmentRow,
 } from '../pdf/visitCompletePdf';
 import { generateVisitSummaryPdfBuffer } from '../pdf/visitSummaryPdf';
@@ -107,6 +109,41 @@ function toNullableText(value: unknown): string | null {
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * F11: Keeps patients.es_vip strictly synced with (vip_manual === 1 || isAutoVip === 1),
+ * where isAutoVip requires >= 3 completed (non-annulled, non-draft) visits in the current
+ * calendar year and at least 1 completed visit within the last 12 months.
+ * Voiding a 3rd completed visit immediately drops auto-VIP back to 0 when vip_manual === 0,
+ * while preserving manually granted VIP (vip_manual === 1).
+ */
+function syncPatientAutoVip(db: ReturnType<typeof getDb>, patientId: number): number {
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+  const oneYearAgoIso = `${oneYearAgo.getFullYear()}-${String(oneYearAgo.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(oneYearAgo.getDate()).padStart(2, '0')}`;
+
+  const row = db
+    .prepare(
+      `SELECT COALESCE(vip_manual, 0) AS vip_manual,
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')} AND v.fecha >= ? AND v.fecha <= ?) AS visits_current_year
+       FROM patients WHERE id = ?`
+    )
+    .get(`${currentYear}-01-01`, `${currentYear}-12-31`, patientId) as
+    | { vip_manual: number; last_visit_date: string | null; visits_current_year: number }
+    | undefined;
+  if (!row) return 0;
+
+  const isActiveWithinYear = Boolean(row.last_visit_date && row.last_visit_date >= oneYearAgoIso);
+  const isAutoVip = isActiveWithinYear && Number(row.visits_current_year ?? 0) >= 3 ? 1 : 0;
+  const nextEsVip = Number(row.vip_manual) === 1 || isAutoVip === 1 ? 1 : 0;
+  db.prepare('UPDATE patients SET es_vip = ? WHERE id = ?').run(nextEsVip, patientId);
+  return nextEsVip;
 }
 
 /**
@@ -777,19 +814,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
         'UPDATE patients SET consultas_completadas = COALESCE(consultas_completadas, 0) + 1 WHERE id = ?'
       ).run(patientId);
 
-      // Auto-VIP rule: active within 1 year and >= 3 completed consultations in the current calendar year
-      const currentYear = new Date().getFullYear();
-      const yearCountRow = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM visits
-           WHERE patient_id = ?
-             AND ${COMPLETED_VISIT_CONDITION}
-             AND fecha >= ? AND fecha <= ?`
-        )
-        .get(patientId, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
-      if (yearCountRow.cnt >= 3) {
-        db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(patientId);
-      }
+      // F11: Sync Auto-VIP cleanly (preserves vip_manual = 1, updates calculated auto-VIP)
+      syncPatientAutoVip(db, patientId);
 
       if (appointment_id !== null) {
         db.prepare(
@@ -1056,6 +1082,11 @@ router.put('/visits/:visitId', (req, res) => {
         ).run(existing.patient_id, nextAppointmentId, existing.patient_id);
         appointmentReconciledDetails.marked_asistio_id = nextAppointmentId;
       }
+    }
+
+    // F11: Recompute auto-VIP if consultation date changed on a completed visit
+    if (normalizeVisitClinicalState(existing.estado_clinico) !== 'borrador' && fecha !== existing.fecha) {
+      syncPatientAutoVip(db, existing.patient_id);
     }
   });
 
@@ -1374,18 +1405,7 @@ router.post('/visits/:visitId/sign', (req, res) => {
       existing.patient_id
     );
 
-    const currentYear = new Date().getFullYear();
-    const yearCountRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM visits
-         WHERE patient_id = ?
-           AND ${COMPLETED_VISIT_CONDITION}
-           AND fecha >= ? AND fecha <= ?`
-      )
-      .get(existing.patient_id, `${currentYear}-01-01`, `${currentYear}-12-31`) as { cnt: number };
-    if (yearCountRow.cnt >= 3) {
-      db.prepare('UPDATE patients SET es_vip = 1 WHERE id = ?').run(existing.patient_id);
-    }
+    syncPatientAutoVip(db, existing.patient_id);
 
     if (validApptId !== null) {
       db.prepare(
@@ -1483,6 +1503,8 @@ router.post('/visits/:visitId/void', (req, res) => {
       activeCnt.cnt,
       existing.patient_id
     );
+    // F11: Immediately recompute Auto-VIP on visit void (drops auto-VIP if < 3 completed visits & vip_manual = 0)
+    syncPatientAutoVip(db, existing.patient_id);
     return activeCnt.cnt;
   });
 
@@ -1572,6 +1594,7 @@ router.delete('/visits/:visitId', (req, res) => {
         activeCnt.cnt,
         existing.patient_id
       );
+      syncPatientAutoVip(db, existing.patient_id);
     });
     deleteTx();
 
@@ -2058,9 +2081,132 @@ router.get('/visits/:visitId/summary-pdf', async (req, res, next) => {
 });
 
 /**
+ * F08: Builds the full VisitCompletePdfInput payload including ALL active linked tickets
+ * and reconciled combined totals for a consultation. Exported for both the PDF route and tests.
+ */
+export function buildVisitCompletePdfInput(visitId: number): {
+  status: number;
+  error?: string;
+  input?: VisitCompletePdfInput;
+  visitFecha?: string;
+  patientId?: number;
+} {
+  const db = getDb();
+  const visitRow = db
+    .prepare(`${VISIT_SELECT_SQL} WHERE v.id = ?`)
+    .get(visitId) as JoinedVisitRow | undefined;
+
+  if (!visitRow) {
+    return { status: 404, error: 'No se encontró la consulta clínica.' };
+  }
+  if (visitRow.anulada === 1) {
+    return { status: 409, error: 'Esta consulta fue anulada y no puede emitirse en PDF.' };
+  }
+
+  const patient = db
+    .prepare('SELECT * FROM patients WHERE id = ?')
+    .get(visitRow.patient_id) as PatientRecord | undefined;
+  if (!patient) {
+    return { status: 404, error: 'No se encontró el expediente del paciente.' };
+  }
+
+  const hydrated = getVisitById(visitId);
+
+  const photos = (hydrated?.photos ?? [])
+    .map((record) => {
+      const absPath = resolveUploadPathSafe(record.file_path);
+      return absPath ? { record, absPath } : null;
+    })
+    .filter((x): x is { record: VisitPhotoRecord; absPath: string } => x !== null);
+
+  const comparisons = (hydrated?.comparisons ?? [])
+    .map((record) => {
+      const absPath = resolveUploadPathSafe(record.file_path);
+      return absPath ? { record, absPath } : null;
+    })
+    .filter((x): x is { record: PhotoComparisonRecord; absPath: string } => x !== null);
+
+  // C09: Match ONLY this visit's own risk assessment, or fall back ONLY to standalone
+  // (visit_id IS NULL) same-day assessments — NEVER pull another visit's or voided visit's assessment!
+  const riskAssessment =
+    (db
+      .prepare(
+        `SELECT * FROM risk_assessments
+         WHERE (visit_id = ? AND patient_id = ?)
+            OR (patient_id = ? AND fecha = ? AND visit_id IS NULL)
+         ORDER BY CASE WHEN visit_id = ? THEN 0 ELSE 1 END, id DESC
+         LIMIT 1`
+      )
+      .get(visitId, patient.id, patient.id, visitRow.fecha, visitId) as
+      | VisitCompleteRiskAssessmentRow
+      | undefined) ?? null;
+
+  // F08: Fetch ALL active linked tickets ordered chronologically (not just LIMIT 1)
+  const tkRows = db
+    .prepare(
+      `SELECT id, folio, fecha, total, monto_pagado, saldo_generado, metodo_pago, estado
+       FROM tickets
+       WHERE visit_id = ? AND patient_id = ? AND COALESCE(estado, 'activo') != 'cancelado'
+       ORDER BY id ASC`
+    )
+    .all(visitId, patient.id) as Array<{
+    id: number;
+    folio: string;
+    fecha: string;
+    total: number;
+    monto_pagado: number;
+    saldo_generado: number;
+    metodo_pago: string;
+    estado: string;
+  }>;
+
+  const itemStmt = db.prepare('SELECT * FROM ticket_items WHERE ticket_id = ? ORDER BY id ASC');
+  const linkedTickets: VisitCompletePdfTicketInfo[] = tkRows.map((tk) => ({
+    ...tk,
+    items: itemStmt.all(tk.id) as TicketItemRecord[],
+  }));
+
+  const toCents = (n: number) => Math.round((Number(n) || 0) * 100);
+  const linkedTicketsSummary = {
+    count: linkedTickets.length,
+    total: linkedTickets.reduce((s, t) => s + toCents(t.total), 0) / 100,
+    monto_pagado: linkedTickets.reduce((s, t) => s + toCents(t.monto_pagado), 0) / 100,
+    saldo_generado: linkedTickets.reduce((s, t) => s + toCents(t.saldo_generado), 0) / 100,
+  };
+
+  const signingPodologa =
+    visitRow.signed_by_name ||
+    (visitRow.created_by_role === 'podologa' ? visitRow.created_by_name : null) ||
+    'Dinorah Salas Blancarte';
+  const draftedBy =
+    visitRow.created_by_role === 'asistente' ? visitRow.created_by_name ?? 'Asistente de Clínica' : null;
+
+  return {
+    status: 200,
+    visitFecha: visitRow.fecha,
+    patientId: patient.id,
+    input: {
+      patient,
+      visit: visitRow,
+      procedimientos: hydrated?.procedimientos ?? [],
+      podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
+      photos,
+      comparisons,
+      riskAssessment,
+      linkedTicket: linkedTickets[0] ?? null,
+      linkedTickets,
+      linkedTicketsSummary,
+      profesionalNombre: signingPodologa,
+      draftedByName: draftedBy,
+      estadoClinico: normalizeVisitClinicalState(visitRow.estado_clinico),
+    },
+  };
+}
+
+/**
  * GET /api/visits/:visitId/complete-pdf
  * Generates the complete clinical consultation PDF including Podograma foot graphics,
- * embedded consultation photos, before/after comparisons, vitals, Factor de Riesgo, and billing.
+ * embedded consultation photos, before/after comparisons, vitals, Factor de Riesgo, and ALL active linked billing tickets.
  */
 router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
   try {
@@ -2070,113 +2216,18 @@ router.get('/visits/:visitId/complete-pdf', async (req, res, next) => {
       return;
     }
 
-    const db = getDb();
-    const visitRow = db
-      .prepare(`${VISIT_SELECT_SQL} WHERE v.id = ?`)
-      .get(visitId) as JoinedVisitRow | undefined;
-
-    if (!visitRow) {
-      res.status(404).json({ error: 'No se encontró la consulta clínica.' });
-      return;
-    }
-    if (visitRow.anulada === 1) {
-      res.status(409).json({ error: 'Esta consulta fue anulada y no puede emitirse en PDF.' });
+    const built = buildVisitCompletePdfInput(visitId);
+    if (built.status !== 200 || !built.input) {
+      res.status(built.status).json({ error: built.error ?? 'Error al preparar resumen PDF.' });
       return;
     }
 
-    const patient = db
-      .prepare('SELECT * FROM patients WHERE id = ?')
-      .get(visitRow.patient_id) as PatientRecord | undefined;
-    if (!patient) {
-      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
-      return;
-    }
-
-    const hydrated = getVisitById(visitId);
-
-    const photos = (hydrated?.photos ?? [])
-      .map((record) => {
-        const absPath = resolveUploadPathSafe(record.file_path);
-        return absPath ? { record, absPath } : null;
-      })
-      .filter((x): x is { record: VisitPhotoRecord; absPath: string } => x !== null);
-
-    const comparisons = (hydrated?.comparisons ?? [])
-      .map((record) => {
-        const absPath = resolveUploadPathSafe(record.file_path);
-        return absPath ? { record, absPath } : null;
-      })
-      .filter((x): x is { record: PhotoComparisonRecord; absPath: string } => x !== null);
-
-    // C09: Match ONLY this visit's own risk assessment, or fall back ONLY to standalone
-    // (visit_id IS NULL) same-day assessments — NEVER pull another visit's or voided visit's assessment!
-    const riskAssessment =
-      (db
-        .prepare(
-          `SELECT * FROM risk_assessments
-           WHERE (visit_id = ? AND patient_id = ?)
-              OR (patient_id = ? AND fecha = ? AND visit_id IS NULL)
-           ORDER BY CASE WHEN visit_id = ? THEN 0 ELSE 1 END, id DESC
-           LIMIT 1`
-        )
-        .get(visitId, patient.id, patient.id, visitRow.fecha, visitId) as
-        | VisitCompleteRiskAssessmentRow
-        | undefined) ?? null;
-
-    const tkRow = db
-      .prepare(
-        `SELECT id, folio, fecha, total, monto_pagado, saldo_generado, metodo_pago, estado
-         FROM tickets
-         WHERE visit_id = ? AND patient_id = ? AND estado != 'cancelado'
-         ORDER BY id DESC LIMIT 1`
-      )
-      .get(visitId, patient.id) as
-      | {
-          id: number;
-          folio: string;
-          fecha: string;
-          total: number;
-          monto_pagado: number;
-          saldo_generado: number;
-          metodo_pago: string;
-          estado: string;
-        }
-      | undefined;
-
-    const linkedTicket = tkRow
-      ? {
-          ...tkRow,
-          items: db
-            .prepare('SELECT * FROM ticket_items WHERE ticket_id = ? ORDER BY id ASC')
-            .all(tkRow.id) as TicketItemRecord[],
-        }
-      : null;
-
-    const signingPodologa =
-      visitRow.signed_by_name ||
-      (visitRow.created_by_role === 'podologa' ? visitRow.created_by_name : null) ||
-      'Dinorah Salas Blancarte';
-    const draftedBy =
-      visitRow.created_by_role === 'asistente' ? visitRow.created_by_name ?? 'Asistente de Clínica' : null;
-
-    const pdfBuf = await generateVisitCompletePdfBuffer({
-      patient,
-      visit: visitRow,
-      procedimientos: hydrated?.procedimientos ?? [],
-      podograma: hydrated?.podograma ?? { markers: [], observaciones: '' },
-      photos,
-      comparisons,
-      riskAssessment,
-      linkedTicket,
-      profesionalNombre: signingPodologa,
-      draftedByName: draftedBy,
-      estadoClinico: normalizeVisitClinicalState(visitRow.estado_clinico),
-    });
+    const pdfBuf = await generateVisitCompletePdfBuffer(built.input);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="Resumen-Consulta-${visitRow.fecha}-Exp${patient.id}.pdf"`
+      `inline; filename="Resumen-Consulta-${built.visitFecha}-Exp${built.patientId}.pdf"`
     );
     res.send(pdfBuf);
   } catch (err) {

@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS patients (
   contador_lealtad INTEGER DEFAULT 0,
   recompensa_disponible INTEGER DEFAULT 0,
   saldo_pendiente REAL DEFAULT 0,
+  saldo_a_favor REAL NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 
@@ -281,7 +282,27 @@ CREATE TABLE IF NOT EXISTS debt_payments (
   fecha TEXT NOT NULL,
   monto REAL NOT NULL,
   metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia')) NOT NULL,
-  nota TEXT
+  nota TEXT,
+  idempotency_key TEXT,
+  idempotency_fingerprint TEXT,
+  estado TEXT NOT NULL DEFAULT 'activo',
+  revertido_at TEXT,
+  revertido_motivo TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cash_adjustments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  tipo TEXT CHECK(tipo IN ('devolucion_ticket', 'devolucion_abono', 'devolucion_saldo')) NOT NULL,
+  ticket_id INTEGER REFERENCES tickets(id),
+  debt_payment_id INTEGER REFERENCES debt_payments(id),
+  patient_id INTEGER REFERENCES patients(id),
+  metodo_pago TEXT CHECK(metodo_pago IN ('efectivo', 'tarjeta', 'transferencia', 'mixto')) NOT NULL,
+  desglose_pago_json TEXT,
+  monto REAL NOT NULL,
+  motivo TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS expenses (
@@ -490,6 +511,12 @@ CREATE INDEX IF NOT EXISTS idx_debt_payments_patient_fecha
   ON debt_payments (patient_id, fecha DESC);
 CREATE INDEX IF NOT EXISTS idx_debt_payments_ticket_id
   ON debt_payments (ticket_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_debt_payments_idempotency_key
+  ON debt_payments (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cash_adjustments_fecha
+  ON cash_adjustments (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_cash_adjustments_ticket_id
+  ON cash_adjustments (ticket_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_fecha
   ON expenses (fecha DESC);
 CREATE INDEX IF NOT EXISTS idx_podograma_reports_patient_fecha
@@ -970,6 +997,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!colNames.has('profile_version')) {
     db.exec('ALTER TABLE patients ADD COLUMN profile_version INTEGER NOT NULL DEFAULT 1');
   }
+  if (!colNames.has('saldo_a_favor')) {
+    db.exec('ALTER TABLE patients ADD COLUMN saldo_a_favor REAL NOT NULL DEFAULT 0');
+  }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
   const userColNames = new Set(userCols.map((c) => c.name));
@@ -1005,6 +1035,42 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!ticketColNames.has('idempotency_fingerprint')) {
     db.exec('ALTER TABLE tickets ADD COLUMN idempotency_fingerprint TEXT');
+  }
+  if (!ticketColNames.has('pdf_stale')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN pdf_stale INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!ticketColNames.has('pdf_rendered_estado')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN pdf_rendered_estado TEXT');
+    db.exec(
+      "UPDATE tickets SET pdf_rendered_estado = COALESCE(estado, 'activo') WHERE pdf_path IS NOT NULL AND pdf_rendered_estado IS NULL"
+    );
+  }
+  if (!ticketColNames.has('loyalty_delta')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loyalty_delta INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!ticketColNames.has('loyalty_prev_counter')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_counter INTEGER');
+  }
+  if (!ticketColNames.has('loyalty_prev_reward')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_reward INTEGER');
+  }
+
+  const debtCols = db.prepare('PRAGMA table_info(debt_payments)').all() as { name: string }[];
+  const debtColNames = new Set(debtCols.map((c) => c.name));
+  if (!debtColNames.has('idempotency_key')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN idempotency_key TEXT');
+  }
+  if (!debtColNames.has('idempotency_fingerprint')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN idempotency_fingerprint TEXT');
+  }
+  if (!debtColNames.has('estado')) {
+    db.exec("ALTER TABLE debt_payments ADD COLUMN estado TEXT NOT NULL DEFAULT 'activo'");
+  }
+  if (!debtColNames.has('revertido_at')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN revertido_at TEXT');
+  }
+  if (!debtColNames.has('revertido_motivo')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN revertido_motivo TEXT');
   }
 
   const apptCols = db.prepare('PRAGMA table_info(appointments)').all() as { name: string }[];
@@ -1487,6 +1553,43 @@ function ensureSchemaMigrations(db: Database.Database): void {
     });
 
     reconcileTx();
+  }
+
+  // F11 (v1.6.6): One-time migration preserving legacy manually-granted VIPs on upgraded DBs:
+  // Any patient with es_vip = 1 and vip_manual = 0 who does NOT qualify via current-year Auto-VIP
+  // is promoted to vip_manual = 1 so separating manual VIP from dynamic Auto-VIP never drops real manual VIPs.
+  const vipBackfillFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v166_vip_manual_backfill_done'")
+    .get() as { value: string } | undefined;
+
+  if (!vipBackfillFlag || vipBackfillFlag.value !== '1') {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const yearStartIso = `${currentYear}-01-01`;
+    const yearEndIso = `${currentYear}-12-31`;
+    const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+    const oneYearAgoIso = `${oneYearAgo.getFullYear()}-${String(oneYearAgo.getMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(oneYearAgo.getDate()).padStart(2, '0')}`;
+
+    const backfillVipTx = db.transaction(() => {
+      db.prepare(
+        `UPDATE patients
+         SET vip_manual = 1
+         WHERE es_vip = 1
+           AND COALESCE(vip_manual, 0) = 0
+           AND NOT (
+             (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')}) >= @oneYearAgoIso
+             AND (SELECT COUNT(*) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) >= 3
+           )`
+      ).run({ oneYearAgoIso, yearStartIso, yearEndIso });
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v166_vip_manual_backfill_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    backfillVipTx();
   }
 }
 

@@ -42,6 +42,7 @@ export interface CashRegisterPdfInput {
     ingresos_tickets: PaymentBreakdown & { total: number; saldo_generado: number };
     ingresos_abonos: PaymentBreakdown & { total: number };
     ingresos_totales: PaymentBreakdown & { total: number };
+    devoluciones?: PaymentBreakdown & { total: number };
     gastos: PaymentBreakdown & { total: number };
     balance_neto: PaymentBreakdown & { total: number };
     adeudos_pendientes_totales: number;
@@ -189,9 +190,16 @@ export function generateCashRegisterPdfBuffer(input: CashRegisterPdfInput): Prom
     });
 
     const summaryRows: [string, PaymentBreakdown & { total: number }, boolean][] = [
-      ['Ingresos por cobros (activos)', input.summary.ingresos_tickets, false],
+      ['Ingresos por cobros (caja)', input.summary.ingresos_tickets, false],
       ['Ingresos por abonos a saldo', input.summary.ingresos_abonos, false],
       ['Total ingresos', input.summary.ingresos_totales, true],
+      ...(input.summary.devoluciones && input.summary.devoluciones.total > 0
+        ? ([['Devoluciones / Cancelaciones', input.summary.devoluciones, false]] as [
+            string,
+            PaymentBreakdown & { total: number },
+            boolean,
+          ][])
+        : []),
       ['Gastos registrados', input.summary.gastos, false],
       ['Balance neto', input.summary.balance_neto, true],
     ];

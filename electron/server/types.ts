@@ -64,6 +64,7 @@ export interface PatientRecord {
   contador_lealtad: number;
   recompensa_disponible: number;
   saldo_pendiente: number;
+  saldo_a_favor?: number;
   archivado?: number;
   whatsapp_opt_out?: number;
   profile_version?: number;
@@ -363,6 +364,11 @@ export interface TicketRecord {
   cancelado_motivo?: string | null;
   cancelado_at?: string | null;
   cancelado_by?: number | null;
+  pdf_stale?: number;
+  pdf_rendered_estado?: string | null;
+  loyalty_delta?: number;
+  loyalty_prev_counter?: number | null;
+  loyalty_prev_reward?: number | null;
 }
 
 export interface TicketWithDetails extends TicketRecord {
@@ -382,8 +388,33 @@ export interface DebtPaymentRecord {
   monto: number;
   metodo_pago: SimplePaymentMethod;
   nota: string | null;
+  idempotency_key?: string | null;
+  estado?: 'activo' | 'revertido';
+  revertido_at?: string | null;
+  revertido_motivo?: string | null;
   patient_apellidos?: string;
   patient_nombres?: string;
+}
+
+export type CashAdjustmentType = 'devolucion_ticket' | 'devolucion_abono' | 'devolucion_saldo';
+
+export interface CashAdjustmentRecord {
+  id: number;
+  fecha: string;
+  tipo: CashAdjustmentType;
+  ticket_id: number | null;
+  debt_payment_id: number | null;
+  patient_id: number | null;
+  metodo_pago: PaymentMethod;
+  desglose_pago_json: string | null;
+  desglose_pago?: PaymentBreakdown;
+  monto: number;
+  motivo: string | null;
+  created_by: number | null;
+  created_at: string;
+  patient_apellidos?: string | null;
+  patient_nombres?: string | null;
+  ticket_folio?: string | null;
 }
 
 export interface ExpenseRecord {

@@ -263,7 +263,7 @@ async function runScale700AndV108Verification(): Promise<void> {
     assert.strictEqual(voidOkBody.ticket.estado, 'cancelado');
     assert.strictEqual(voidOkBody.patient.saldo_pendiente, 0);
     const remainingAbonos = db
-      .prepare('SELECT COUNT(*) AS c FROM debt_payments WHERE ticket_id = ?')
+      .prepare("SELECT COUNT(*) AS c FROM debt_payments WHERE ticket_id = ? AND COALESCE(estado, 'activo') = 'activo'")
       .get(createdTk.ticket.id) as { c: number };
     assert.strictEqual(remainingAbonos.c, 0, 'Linked abono should have been reversed');
 

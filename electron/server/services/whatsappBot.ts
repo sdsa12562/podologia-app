@@ -489,7 +489,7 @@ export function computeWhatsAppQueue(now = new Date()): {
     const patientRows = db
       .prepare(
         `SELECT p.id, p.apellidos, p.nombres, p.telefono, p.fecha_registro,
-                p.tiene_diabetes, p.es_recurrente, p.es_vip,
+                p.tiene_diabetes, p.es_recurrente, p.es_vip, COALESCE(p.vip_manual, 0) AS vip_manual,
                 p.contador_lealtad, p.recompensa_disponible,
                 (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS visits_count,
                 (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) AS last_visit_date,
@@ -510,6 +510,7 @@ export function computeWhatsAppQueue(now = new Date()): {
       tiene_diabetes: number;
       es_recurrente: number;
       es_vip: number;
+      vip_manual: number;
       contador_lealtad: number;
       recompensa_disponible: number;
       visits_count: number;
@@ -545,7 +546,7 @@ export function computeWhatsAppQueue(now = new Date()): {
         if (isCycleBlocked(p.id, 'diabetes', cycleKey)) continue;
         if (hasRecentRuleLog(p.id, 'diabetes', config.diabetes_days)) continue;
 
-        const isVip = p.es_vip === 1 || p.visits_current_year >= 3;
+        const isVip = p.vip_manual === 1 || p.visits_current_year >= 3;
         const firstName = p.nombres.split(/\s+/)[0] || p.nombres;
         chosenPatientIds.add(p.id);
         candidates.push({
@@ -587,7 +588,7 @@ export function computeWhatsAppQueue(now = new Date()): {
         if (isCycleBlocked(p.id, 'loyalty', cycleKey)) continue;
         if (hasRecentRuleLog(p.id, 'loyalty', 60)) continue;
 
-        const isVip = p.es_vip === 1 || p.visits_current_year >= 3;
+        const isVip = p.vip_manual === 1 || p.visits_current_year >= 3;
         const firstName = p.nombres.split(/\s+/)[0] || p.nombres;
         chosenPatientIds.add(p.id);
         candidates.push({
@@ -620,7 +621,7 @@ export function computeWhatsAppQueue(now = new Date()): {
         const phoneE164 = normalizeWhatsAppPhone(p.telefono);
         if (!phoneE164) continue;
 
-        const isVip = p.es_vip === 1 || p.visits_current_year >= 3;
+        const isVip = p.vip_manual === 1 || p.visits_current_year >= 3;
         const refDate = p.last_visit_date || p.fecha_registro;
         const daysSince = daysBetweenIso(refDate, todayIso);
 

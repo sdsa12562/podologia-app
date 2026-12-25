@@ -63,13 +63,42 @@ async function runWhatsAppBotVerification(): Promise<void> {
 
     // 3. Seed comprehensive test cohort to verify ALL rules + ALL safety exclusions
     const db = getDb();
-    const insertPat = db.prepare(`
+    const insertPatRaw = db.prepare(`
       INSERT INTO patients (
         apellidos, nombres, telefono, fecha_registro,
-        tiene_diabetes, es_recurrente, es_vip, recompensa_disponible,
+        tiene_diabetes, es_recurrente, es_vip, vip_manual, recompensa_disponible,
         fuera_de_competencia, archivado, whatsapp_opt_out
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const insertPat = {
+      run: (
+        apellidos: string,
+        nombres: string,
+        telefono: string,
+        fecha_registro: string,
+        tiene_diabetes: number,
+        es_recurrente: number,
+        es_vip: number,
+        recompensa_disponible: number,
+        fuera_de_competencia: number,
+        archivado: number,
+        whatsapp_opt_out: number
+      ) =>
+        insertPatRaw.run(
+          apellidos,
+          nombres,
+          telefono,
+          fecha_registro,
+          tiene_diabetes,
+          es_recurrente,
+          es_vip,
+          es_vip,
+          recompensa_disponible,
+          fuera_de_competencia,
+          archivado,
+          whatsapp_opt_out
+        ),
+    };
     const insertVisit = db.prepare(`
       INSERT INTO visits (patient_id, fecha, motivo_consulta, created_by)
       VALUES (?, ?, 'Control podológico', 1)

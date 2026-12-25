@@ -112,7 +112,7 @@ function buildReportsOverview(months: number | 'all') {
     const isActive = Boolean(p.last_visit_date && p.last_visit_date >= activeCutoffIso);
     const activeWithinYear = Boolean(p.last_visit_date && p.last_visit_date >= yearCutoffIso);
     const isAutoVip = activeWithinYear && (p.visits_current_year ?? 0) >= 3;
-    const isVip = p.es_vip === 1 || isAutoVip;
+    const isVip = Number(p.vip_manual ?? 0) === 1 || isAutoVip;
 
     if (isActive) activeCount++;
     else {

@@ -8,6 +8,7 @@ import { completedVisitSql, getDb, getSetting, getUploadsDir } from '../db';
 import { generateCashRegisterPdfBuffer } from '../pdf/cashRegisterPdf';
 import { generateTicketPdf } from '../pdf/ticketPdf';
 import type {
+  CashAdjustmentRecord,
   DebtPaymentRecord,
   ExpenseRecord,
   InventoryItemRecord,
@@ -24,6 +25,18 @@ import type {
 
 const router = Router();
 router.use(requireAuth);
+
+type TicketPdfGeneratorFn = typeof generateTicketPdf;
+let activeTicketPdfGenerator: TicketPdfGeneratorFn = generateTicketPdf;
+let todayIsoOverrideForTest: string | null = null;
+
+export function setTicketPdfGeneratorForTest(fn: TicketPdfGeneratorFn | null): void {
+  activeTicketPdfGenerator = fn ?? generateTicketPdf;
+}
+
+export function setBillingTodayOverrideForTest(iso: string | null): void {
+  todayIsoOverrideForTest = iso;
+}
 
 const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
   'efectivo',
@@ -42,7 +55,49 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * F13/F14: Strictly converts a client-provided monetary value to integer centavos.
+ * Returns null if not finite or if it contains more than 2 decimal places (e.g. 1.234).
+ */
+function toExactCents(value: unknown): number | null {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const scaled = n * 100;
+  const rounded = Math.round(scaled);
+  if (Math.abs(scaled - rounded) > 1e-6) {
+    return null;
+  }
+  return rounded;
+}
+
+function dbAmountToCents(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+function fromCents(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+function isValidCalendarIsoDate(iso: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
 function getLocalTodayIso(): string {
+  if (todayIsoOverrideForTest && isValidCalendarIsoDate(todayIsoOverrideForTest)) {
+    return todayIsoOverrideForTest;
+  }
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
     now.getDate()
@@ -77,6 +132,7 @@ function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientReco
   const isActive = Boolean(lastVisit && lastVisit >= threeMonthsAgoIso);
   const isActiveWithinYear = Boolean(lastVisit && lastVisit >= oneYearAgoIso);
   const isAutoVip = isActiveWithinYear && visitsThisYear >= 3 ? 1 : 0;
+  const isManualVip = Number(patient.vip_manual ?? 0) === 1 ? 1 : 0;
 
   return {
     ...patient,
@@ -84,7 +140,7 @@ function enrichBillingPatient(db: ReturnType<typeof getDb>, patient: PatientReco
     visits_current_year: visitsThisYear,
     estado_expediente: isActive ? 'activo' : 'inactivo',
     is_auto_vip: isAutoVip,
-    es_vip: patient.es_vip === 1 || isAutoVip === 1 ? 1 : 0,
+    es_vip: isManualVip === 1 || isAutoVip === 1 ? 1 : 0,
   };
 }
 
@@ -375,25 +431,25 @@ router.post('/tickets', async (req, res, next) => {
     const db = getDb();
     const body = (req.body ?? {}) as Record<string, unknown>;
 
-    const idempotencyKey =
-      typeof body.idempotency_key === 'string' && body.idempotency_key.trim().length > 0
-        ? body.idempotency_key.trim().slice(0, 128)
-        : null;
+    let idempotencyKey: string | null = null;
+    if (body.idempotency_key !== undefined && body.idempotency_key !== null && body.idempotency_key !== '') {
+      if (typeof body.idempotency_key !== 'string') {
+        res.status(400).json({ error: 'La clave de idempotencia no es válida.' });
+        return;
+      }
+      const trimmedKey = body.idempotency_key.trim();
+      if (trimmedKey.length > 128) {
+        res.status(400).json({ error: 'La clave de idempotencia excede el límite de 128 caracteres.' });
+        return;
+      }
+      idempotencyKey = trimmedKey.length > 0 ? trimmedKey : null;
+    }
 
     const patientId = Number(body.patient_id);
     if (!Number.isInteger(patientId) || patientId <= 0) {
       res.status(400).json({ error: 'Selecciona un paciente para emitir el cobro.' });
       return;
     }
-
-    const rawPatient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as
-      | PatientRecord
-      | undefined;
-    if (!rawPatient) {
-      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
-      return;
-    }
-    const patient = enrichBillingPatient(db, rawPatient);
 
     const rawItems = Array.isArray(body.items) ? body.items : [];
     if (rawItems.length === 0) {
@@ -406,18 +462,21 @@ router.post('/tickets', async (req, res, next) => {
       reference_id: number | null;
       descripcion: string;
       cantidad: number;
+      precio_unitario_cents: number;
+      subtotal_cents: number;
       precio_unitario: number;
       subtotal: number;
     }
 
-    const validatedItems: ValidatedItem[] = [];
+    const rawValidatedItems: ValidatedItem[] = [];
     for (const raw of rawItems) {
       if (!raw || typeof raw !== 'object') continue;
       const it = raw as Record<string, unknown>;
       const item_tipo = it.item_tipo as TicketItemType;
       const descripcion = typeof it.descripcion === 'string' ? it.descripcion.trim() : '';
       const cantidad = Number(it.cantidad);
-      const precio_unitario = Number(it.precio_unitario);
+      const rawUnitNum = Number(it.precio_unitario);
+      const precioUnitarioCents = toExactCents(it.precio_unitario);
       const reference_id =
         it.reference_id !== null && it.reference_id !== undefined && it.reference_id !== ''
           ? Number(it.reference_id)
@@ -428,8 +487,8 @@ router.post('/tickets', async (req, res, next) => {
         !descripcion ||
         !Number.isInteger(cantidad) ||
         cantidad <= 0 ||
-        !Number.isFinite(precio_unitario) ||
-        precio_unitario < 0
+        !Number.isFinite(rawUnitNum) ||
+        rawUnitNum < 0
       ) {
         res.status(400).json({
           error: 'Uno de los conceptos del cobro tiene cantidad o precio inválido.',
@@ -437,123 +496,54 @@ router.post('/tickets', async (req, res, next) => {
         return;
       }
 
-      validatedItems.push({
+      if (precioUnitarioCents === null) {
+        res.status(400).json({
+          error: 'Los precios y montos deben tener máximo 2 decimales (centavos).',
+        });
+        return;
+      }
+
+      const subtotalCents = cantidad * precioUnitarioCents;
+      rawValidatedItems.push({
         item_tipo,
-        reference_id: reference_id && Number.isInteger(reference_id) && reference_id > 0 ? reference_id : null,
+        reference_id:
+          reference_id && Number.isInteger(reference_id) && reference_id > 0 ? reference_id : null,
         descripcion,
         cantidad,
-        precio_unitario: round2(precio_unitario),
-        subtotal: round2(cantidad * precio_unitario),
+        precio_unitario_cents: precioUnitarioCents,
+        subtotal_cents: subtotalCents,
+        precio_unitario: fromCents(precioUnitarioCents),
+        subtotal: fromCents(subtotalCents),
       });
     }
 
-    if (validatedItems.length === 0) {
+    if (rawValidatedItems.length === 0) {
       res.status(400).json({ error: 'Agrega al menos un concepto válido al cobro.' });
       return;
     }
 
-    const loyaltyThreshold = Math.max(
-      2,
-      Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
-    );
     const usoRecompensa =
       body.uso_recompensa_lealtad === true ||
       body.uso_recompensa_lealtad === 1 ||
       body.uso_recompensa_lealtad === 'true';
 
-    const isAdmin = req.user?.role === 'podologa';
-    if (!isAdmin && usoRecompensa) {
-      res.status(403).json({
-        error: 'Solo la podóloga (administradora) puede aplicar la recompensa de lealtad en cobros.',
-      });
-      return;
-    }
-    if (!isAdmin) {
-      for (const item of validatedItems) {
-        if (item.item_tipo === 'servicio') {
-          if (item.reference_id === null) {
-            res.status(403).json({
-              error: 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.',
-            });
-            return;
-          }
-          const svc = db
-            .prepare('SELECT precio_base, precio_vip FROM services_catalog WHERE id = ? AND activo = 1')
-            .get(item.reference_id) as { precio_base: number; precio_vip: number | null } | undefined;
-          if (!svc) {
-            res.status(404).json({ error: 'El servicio seleccionado no está disponible en el catálogo.' });
-            return;
-          }
-          if (!usoRecompensa) {
-            const expectedPrice =
-              patient.es_vip === 1
-                ? svc.precio_vip !== null
-                  ? round2(svc.precio_vip)
-                  : patient.precio_congelado_vip !== null
-                    ? round2(patient.precio_congelado_vip)
-                    : round2(svc.precio_base)
-                : round2(svc.precio_base);
-            if (Math.abs(item.precio_unitario - expectedPrice) > 0.01) {
-              res.status(403).json({
-                error: 'Solo la podóloga (administradora) puede modificar el precio de un servicio.',
-              });
-              return;
-            }
-          }
-        } else if (item.item_tipo === 'producto') {
-          if (item.reference_id === null) {
-            res.status(403).json({
-              error: 'Solo la podóloga (administradora) puede cobrar productos con precio personalizado.',
-            });
-            return;
-          }
-          const inv = db
-            .prepare('SELECT precio_venta FROM inventory_items WHERE id = ? AND activo = 1')
-            .get(item.reference_id) as { precio_venta: number } | undefined;
-          if (!inv) {
-            res.status(404).json({ error: 'El producto seleccionado no está disponible en inventario.' });
-            return;
-          }
-          if (Math.abs(item.precio_unitario - round2(inv.precio_venta)) > 0.01) {
-            res.status(403).json({
-              error: 'Solo la podóloga (administradora) puede modificar el precio de un producto.',
-            });
-            return;
-          }
-        }
+    // F13: Validate descuento in exact centavos
+    let rawDiscountCents = 0;
+    if (body.descuento !== undefined && body.descuento !== null && body.descuento !== '') {
+      const rawDiscNum = Number(body.descuento);
+      if (!Number.isFinite(rawDiscNum) || rawDiscNum < 0) {
+        res.status(400).json({ error: 'El descuento no puede ser negativo.' });
+        return;
       }
-    }
-
-    // When Loyalty X+1 reward is redeemed, ALL clinical services are $0.00 (inventory products stay regular price)
-    if (usoRecompensa) {
-      for (const item of validatedItems) {
-        if (item.item_tipo === 'servicio') {
-          item.precio_unitario = 0;
-          item.subtotal = 0;
-          if (!/lealtad|gratis/i.test(item.descripcion)) {
-            item.descripcion = `${item.descripcion} (Lealtad ${loyaltyThreshold}+1 gratis)`;
-          }
-        }
+      const exactDisc = toExactCents(body.descuento);
+      if (exactDisc === null) {
+        res.status(400).json({
+          error: 'Los precios y montos deben tener máximo 2 decimales (centavos).',
+        });
+        return;
       }
+      rawDiscountCents = exactDisc;
     }
-
-    const subtotal = round2(validatedItems.reduce((sum, i) => sum + i.subtotal, 0));
-
-    const rawDiscount = Number(body.descuento ?? 0);
-    if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
-      res.status(400).json({ error: 'El descuento no puede ser negativo.' });
-      return;
-    }
-    const descuento = round2(Math.min(subtotal, rawDiscount));
-
-    if (!isAdmin && descuento > 0) {
-      res.status(403).json({
-        error: 'Solo la podóloga (administradora) puede aplicar descuentos manuales.',
-      });
-      return;
-    }
-
-    const total = round2(Math.max(0, subtotal - descuento));
 
     const metodoPago = body.metodo_pago as PaymentMethod;
     if (!VALID_PAYMENT_METHODS.has(metodoPago)) {
@@ -563,42 +553,68 @@ router.post('/tickets', async (req, res, next) => {
       return;
     }
 
-    const rawPaid = body.monto_pagado !== undefined ? Number(body.monto_pagado) : total;
-    if (!Number.isFinite(rawPaid) || rawPaid < 0) {
-      res.status(400).json({ error: 'El monto pagado debe ser mayor o igual a 0.' });
-      return;
-    }
-    const montoPagado = round2(Math.min(total, rawPaid));
-    const saldoGenerado = round2(Math.max(0, total - montoPagado));
-
-    let desglose: PaymentBreakdown;
-    if (metodoPago === 'mixto') {
-      const rawB = (body.desglose_pago ?? {}) as Record<string, unknown>;
-      const ef = round2(Math.max(0, Number(rawB.efectivo) || 0));
-      const tj = round2(Math.max(0, Number(rawB.tarjeta) || 0));
-      const tr = round2(Math.max(0, Number(rawB.transferencia) || 0));
-      const sumB = round2(ef + tj + tr);
-      if (Math.abs(sumB - montoPagado) > 0.05) {
+    // F13: Validate monto_pagado in exact centavos (nullable when omitted)
+    let rawPaidCents: number | null = null;
+    if (body.monto_pagado !== undefined && body.monto_pagado !== null && body.monto_pagado !== '') {
+      const rawPaidNum = Number(body.monto_pagado);
+      if (!Number.isFinite(rawPaidNum) || rawPaidNum < 0) {
+        res.status(400).json({ error: 'El monto pagado debe ser mayor o igual a 0.' });
+        return;
+      }
+      const exactPaid = toExactCents(body.monto_pagado);
+      if (exactPaid === null) {
         res.status(400).json({
-          error: `En pago mixto, la suma de efectivo + tarjeta + transferencia ($${sumB.toFixed(
-            2
-          )}) debe coincidir con el monto pagado ($${montoPagado.toFixed(2)}).`,
+          error: 'Los precios y montos deben tener máximo 2 decimales (centavos).',
         });
         return;
       }
-      desglose = { efectivo: ef, tarjeta: tj, transferencia: tr };
-    } else {
-      desglose = {
-        efectivo: metodoPago === 'efectivo' ? montoPagado : 0,
-        tarjeta: metodoPago === 'tarjeta' ? montoPagado : 0,
-        transferencia: metodoPago === 'transferencia' ? montoPagado : 0,
-      };
+      rawPaidCents = exactPaid;
     }
 
-    const fecha =
-      typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
-        ? body.fecha.trim()
-        : getLocalTodayIso();
+    // F14: Parse mixed payment breakdown in exact integer centavos
+    let rawDesgloseCents: { efectivo: number; tarjeta: number; transferencia: number } | null = null;
+    if (metodoPago === 'mixto') {
+      const rawB = (body.desglose_pago ?? {}) as Record<string, unknown>;
+      const parseMixPart = (val: unknown): { ok: true; cents: number } | { ok: false; msg: string } => {
+        if (val === undefined || val === null || val === '') return { ok: true, cents: 0 };
+        const n = Number(val);
+        if (!Number.isFinite(n) || n < 0) {
+          return { ok: false, msg: 'Los montos del desglose de pago mixto deben ser mayores o iguales a 0.' };
+        }
+        const c = toExactCents(val);
+        if (c === null) {
+          return { ok: false, msg: 'Los precios y montos deben tener máximo 2 decimales (centavos).' };
+        }
+        return { ok: true, cents: c };
+      };
+      const ef = parseMixPart(rawB.efectivo);
+      const tj = parseMixPart(rawB.tarjeta);
+      const tr = parseMixPart(rawB.transferencia);
+      if (!ef.ok) {
+        res.status(400).json({ error: ef.msg });
+        return;
+      }
+      if (!tj.ok) {
+        res.status(400).json({ error: tj.msg });
+        return;
+      }
+      if (!tr.ok) {
+        res.status(400).json({ error: tr.msg });
+        return;
+      }
+      rawDesgloseCents = { efectivo: ef.cents, tarjeta: tj.cents, transferencia: tr.cents };
+    }
+
+    // F12: Preserve rawFecha (null when omitted so midnight rollover never alters the fingerprint)
+    let rawFecha: string | null = null;
+    if (typeof body.fecha === 'string' && body.fecha.trim().length > 0) {
+      const trimmedFecha = body.fecha.trim();
+      if (!isValidCalendarIsoDate(trimmedFecha)) {
+        res.status(400).json({ error: 'La fecha del cobro debe tener formato válido AAAA-MM-DD.' });
+        return;
+      }
+      rawFecha = trimmedFecha;
+    }
 
     let visitId: number | null = null;
     if (body.visit_id !== null && body.visit_id !== undefined && body.visit_id !== '') {
@@ -607,24 +623,42 @@ router.post('/tickets', async (req, res, next) => {
         res.status(400).json({ error: 'El identificador de consulta no es válido.' });
         return;
       }
-      const vOwned = db
-        .prepare('SELECT id FROM visits WHERE id = ? AND patient_id = ?')
-        .get(parsedVisitId, patientId);
-      if (!vOwned) {
-        res.status(400).json({
-          error: 'La consulta seleccionada no pertenece a este paciente o no existe.',
-        });
-        return;
-      }
       visitId = parsedVisitId;
     }
 
     const notas = typeof body.notas === 'string' ? body.notas.trim() : '';
 
-    // Deterministic SHA-256 request fingerprint for checkout idempotency safety:
-    // replays with identical payload (including fecha & notas) return 200 BEFORE mutable state checks
-    // (loyalty eligibility, inventory stock); mismatched payloads on the same key return 409 Conflict
-    // without leaking another patient's ticket.
+    // F12 Step 1: Role-level RBAC checks (independent of live catalog prices & mutable state)
+    const isAdmin = req.user?.role === 'podologa';
+    if (!isAdmin && usoRecompensa) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede aplicar la recompensa de lealtad en cobros.',
+      });
+      return;
+    }
+    if (!isAdmin && rawDiscountCents > 0) {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede aplicar descuentos manuales.',
+      });
+      return;
+    }
+    if (!isAdmin) {
+      for (const item of rawValidatedItems) {
+        if (item.reference_id === null) {
+          res.status(403).json({
+            error:
+              item.item_tipo === 'servicio'
+                ? 'Solo la podóloga (administradora) puede cobrar servicios con precio personalizado.'
+                : 'Solo la podóloga (administradora) puede cobrar productos con precio personalizado.',
+          });
+          return;
+        }
+      }
+    }
+
+    // F12 Step 2: Deterministic SHA-256 fingerprint over RAW, unmutated client payload
+    // BEFORE appending "(Lealtad X+1 gratis)", BEFORE defaulting omitted fecha to today,
+    // and BEFORE live catalog price checks / loyalty eligibility / stock checks.
     const idempotencyFingerprint = idempotencyKey
       ? crypto
           .createHash('sha256')
@@ -632,25 +666,28 @@ router.post('/tickets', async (req, res, next) => {
             JSON.stringify({
               patient_id: patientId,
               visit_id: visitId,
-              fecha,
+              fecha: rawFecha,
               notas,
-              items: validatedItems.map((it) => ({
+              items: rawValidatedItems.map((it) => ({
                 item_tipo: it.item_tipo,
                 reference_id: it.reference_id,
                 descripcion: it.descripcion,
                 cantidad: it.cantidad,
-                precio_unitario: it.precio_unitario,
+                precio_unitario_cents: it.precio_unitario_cents,
               })),
-              descuento,
-              uso_recompensa_lealtad: usoRecompensa,
-              monto_pagado: montoPagado,
+              descuento_cents: rawDiscountCents,
+              uso_recompensa_lealtad: usoRecompensa ? 1 : 0,
+              monto_pagado_cents: rawPaidCents,
               metodo_pago: metodoPago,
-              desglose_pago: desglose,
+              desglose_pago_cents: rawDesgloseCents,
+              actor_role: req.user?.role ?? null,
             })
           )
           .digest('hex')
       : null;
 
+    // F12 Step 3: Idempotent replay lookup BEFORE live catalog price checks, loyalty checks,
+    // visit status checks, and stock checks.
     if (idempotencyKey) {
       const existingTicketRow = db
         .prepare(
@@ -693,16 +730,167 @@ router.post('/tickets', async (req, res, next) => {
       }
     }
 
-    // Mutable state checks run AFTER idempotent replay so retrying an already-committed
-    // loyalty redemption or last-stock sale cleanly replays 200 instead of failing with 400.
-    const isLoyaltyEligible =
-      patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
-    if (usoRecompensa && !isLoyaltyEligible) {
-      res.status(400).json({
-        error: `Este paciente aún no tiene disponible la recompensa de lealtad ${loyaltyThreshold}+1.`,
-      });
+    // F12 Step 4: Brand-new (non-replay) checkout validations & live DB lookups
+    const rawPatient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as
+      | PatientRecord
+      | undefined;
+    if (!rawPatient) {
+      res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
       return;
     }
+    const patient = enrichBillingPatient(db, rawPatient);
+
+    // F07: Verify visit ownership AND reject charges linked to voided consultations (409)
+    if (visitId !== null) {
+      const vOwned = db
+        .prepare('SELECT id, COALESCE(anulada, 0) AS anulada FROM visits WHERE id = ? AND patient_id = ?')
+        .get(visitId, patientId) as { id: number; anulada: number } | undefined;
+      if (!vOwned) {
+        res.status(400).json({
+          error: 'La consulta seleccionada no pertenece a este paciente o no existe.',
+        });
+        return;
+      }
+      if (vOwned.anulada === 1) {
+        res.status(409).json({
+          error: 'No se puede emitir un cobro vinculado a una consulta anulada.',
+        });
+        return;
+      }
+    }
+
+    const loyaltyThreshold = Math.max(
+      2,
+      Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+    );
+
+    // Live catalog price verification for non-admin (asistente)
+    if (!isAdmin) {
+      for (const item of rawValidatedItems) {
+        if (item.item_tipo === 'servicio') {
+          const svc = db
+            .prepare('SELECT precio_base, precio_vip FROM services_catalog WHERE id = ? AND activo = 1')
+            .get(item.reference_id) as { precio_base: number; precio_vip: number | null } | undefined;
+          if (!svc) {
+            res.status(404).json({ error: 'El servicio seleccionado no está disponible en el catálogo.' });
+            return;
+          }
+          const expectedPrice =
+            patient.es_vip === 1
+              ? svc.precio_vip !== null
+                ? dbAmountToCents(svc.precio_vip)
+                : patient.precio_congelado_vip !== null
+                  ? dbAmountToCents(patient.precio_congelado_vip)
+                  : dbAmountToCents(svc.precio_base)
+              : dbAmountToCents(svc.precio_base);
+          if (Math.abs(item.precio_unitario_cents - expectedPrice) > 1) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede modificar el precio de un servicio.',
+            });
+            return;
+          }
+        } else if (item.item_tipo === 'producto') {
+          const inv = db
+            .prepare('SELECT precio_venta FROM inventory_items WHERE id = ? AND activo = 1')
+            .get(item.reference_id) as { precio_venta: number } | undefined;
+          if (!inv) {
+            res.status(404).json({ error: 'El producto seleccionado no está disponible en inventario.' });
+            return;
+          }
+          if (Math.abs(item.precio_unitario_cents - dbAmountToCents(inv.precio_venta)) > 1) {
+            res.status(403).json({
+              error: 'Solo la podóloga (administradora) puede modificar el precio de un producto.',
+            });
+            return;
+          }
+        }
+      }
+    }
+
+    // F09: Require at least one eligible clinical service to redeem loyalty reward
+    if (usoRecompensa) {
+      const hasEligibleService = rawValidatedItems.some(
+        (item) =>
+          item.item_tipo === 'servicio' &&
+          (item.precio_unitario_cents > 0 || item.reference_id !== null)
+      );
+      if (!hasEligibleService) {
+        res.status(400).json({
+          error:
+            'La recompensa de lealtad solo se puede canjear en un cobro que incluya al menos un servicio clínico.',
+        });
+        return;
+      }
+
+      const isLoyaltyEligible =
+        patient.recompensa_disponible === 1 || patient.contador_lealtad >= loyaltyThreshold;
+      if (!isLoyaltyEligible) {
+        res.status(400).json({
+          error: `Este paciente aún no tiene disponible la recompensa de lealtad ${loyaltyThreshold}+1.`,
+        });
+        return;
+      }
+    }
+
+    // Clone items and apply Loyalty X+1 $0.00 service redemption (products stay regular price)
+    const validatedItems: ValidatedItem[] = rawValidatedItems.map((it) => ({ ...it }));
+    if (usoRecompensa) {
+      for (const item of validatedItems) {
+        if (item.item_tipo === 'servicio') {
+          item.precio_unitario_cents = 0;
+          item.subtotal_cents = 0;
+          item.precio_unitario = 0;
+          item.subtotal = 0;
+          if (!/lealtad|gratis/i.test(item.descripcion)) {
+            item.descripcion = `${item.descripcion} (Lealtad ${loyaltyThreshold}+1 gratis)`;
+          }
+        }
+      }
+    }
+
+    // F13: Exact integer-centavo totals
+    const subtotalCents = validatedItems.reduce((sum, i) => sum + i.subtotal_cents, 0);
+    const descuentoCents = Math.min(subtotalCents, rawDiscountCents);
+    const totalCents = Math.max(0, subtotalCents - descuentoCents);
+    const montoPagadoCents =
+      rawPaidCents !== null ? Math.min(totalCents, rawPaidCents) : totalCents;
+    const saldoGeneradoCents = Math.max(0, totalCents - montoPagadoCents);
+
+    const subtotal = fromCents(subtotalCents);
+    const descuento = fromCents(descuentoCents);
+    const total = fromCents(totalCents);
+    const montoPagado = fromCents(montoPagadoCents);
+    const saldoGenerado = fromCents(saldoGeneradoCents);
+
+    // F14: Exact centavo match for mixed payments (zero tolerance)
+    let desglose: PaymentBreakdown;
+    if (metodoPago === 'mixto') {
+      const mix = rawDesgloseCents!;
+      const sumCents = mix.efectivo + mix.tarjeta + mix.transferencia;
+      if (sumCents !== montoPagadoCents) {
+        res.status(400).json({
+          error: `En pago mixto, la suma de efectivo + tarjeta + transferencia ($${fromCents(
+            sumCents
+          ).toFixed(2)}) debe coincidir exactamente al centavo con el monto pagado ($${montoPagado.toFixed(
+            2
+          )}).`,
+        });
+        return;
+      }
+      desglose = {
+        efectivo: fromCents(mix.efectivo),
+        tarjeta: fromCents(mix.tarjeta),
+        transferencia: fromCents(mix.transferencia),
+      };
+    } else {
+      desglose = {
+        efectivo: metodoPago === 'efectivo' ? montoPagado : 0,
+        tarjeta: metodoPago === 'tarjeta' ? montoPagado : 0,
+        transferencia: metodoPago === 'transferencia' ? montoPagado : 0,
+      };
+    }
+
+    const fecha = rawFecha ?? getLocalTodayIso();
 
     // Verify product stock before opening the transaction
     const productRequirements = new Map<number, number>();
@@ -743,16 +931,52 @@ router.post('/tickets', async (req, res, next) => {
     const hasServiceItem = validatedItems.some((i) => i.item_tipo === 'servicio');
 
     const createTx = db.transaction(() => {
+      const freshPat = db
+        .prepare(
+          'SELECT contador_lealtad, recompensa_disponible, saldo_pendiente FROM patients WHERE id = ?'
+        )
+        .get(patientId) as {
+        contador_lealtad: number;
+        recompensa_disponible: number;
+        saldo_pendiente: number;
+      };
+
+      // F10: Compute exact per-ticket loyalty delta & previous snapshot
+      const loyaltyPrevCounter = Number(freshPat.contador_lealtad || 0);
+      const loyaltyPrevReward = Number(freshPat.recompensa_disponible || 0);
+      let nextLoyalty = loyaltyPrevCounter;
+      let nextReward = loyaltyPrevReward;
+      let loyaltyDelta = 0;
+
+      if (usoRecompensa) {
+        nextLoyalty = 0;
+        nextReward = 0;
+        loyaltyDelta = -loyaltyPrevCounter;
+      } else if (hasServiceItem && totalCents > 0) {
+        const rawNext = Math.min(loyaltyThreshold, loyaltyPrevCounter + 1);
+        loyaltyDelta = rawNext - loyaltyPrevCounter;
+        nextLoyalty = rawNext;
+        if (nextLoyalty >= loyaltyThreshold) {
+          nextReward = 1;
+        }
+      }
+
       const info = db
         .prepare(
           `INSERT INTO tickets (
             folio, patient_id, visit_id, fecha, subtotal, descuento,
             uso_recompensa_lealtad, total, monto_pagado, saldo_generado,
-            metodo_pago, desglose_pago_json, pdf_path, created_by, idempotency_key, idempotency_fingerprint
+            metodo_pago, desglose_pago_json, pdf_path, created_by,
+            idempotency_key, idempotency_fingerprint,
+            pdf_stale, pdf_rendered_estado,
+            loyalty_delta, loyalty_prev_counter, loyalty_prev_reward
           ) VALUES (
             @folio, @patient_id, @visit_id, @fecha, @subtotal, @descuento,
             @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado,
-            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by, @idempotency_key, @idempotency_fingerprint
+            @metodo_pago, @desglose_pago_json, @pdf_path, @created_by,
+            @idempotency_key, @idempotency_fingerprint,
+            1, NULL,
+            @loyalty_delta, @loyalty_prev_counter, @loyalty_prev_reward
           )`
         )
         .run({
@@ -772,6 +996,9 @@ router.post('/tickets', async (req, res, next) => {
           created_by: req.user?.id ?? null,
           idempotency_key: idempotencyKey,
           idempotency_fingerprint: idempotencyFingerprint,
+          loyalty_delta: loyaltyDelta,
+          loyalty_prev_counter: loyaltyPrevCounter,
+          loyalty_prev_reward: loyaltyPrevReward,
         });
 
       const ticketId = Number(info.lastInsertRowid);
@@ -784,7 +1011,15 @@ router.post('/tickets', async (req, res, next) => {
         )`
       );
       for (const item of validatedItems) {
-        insertItem.run({ ticket_id: ticketId, ...item });
+        insertItem.run({
+          ticket_id: ticketId,
+          item_tipo: item.item_tipo,
+          reference_id: item.reference_id,
+          descripcion: item.descripcion,
+          cantidad: item.cantidad,
+          precio_unitario: item.precio_unitario,
+          subtotal: item.subtotal,
+        });
       }
 
       // Deduct product stock and record inventory movements
@@ -800,20 +1035,7 @@ router.post('/tickets', async (req, res, next) => {
         ).run(invId, -qty, nextStock, `Venta en comprobante ${folio}`, req.user?.id ?? null);
       }
 
-      // Update patient debt + dynamic X+1 loyalty counter
-      let nextLoyalty = patient.contador_lealtad;
-      let nextReward = patient.recompensa_disponible;
-      if (usoRecompensa) {
-        nextLoyalty = 0;
-        nextReward = 0;
-      } else if (hasServiceItem && total > 0) {
-        nextLoyalty = Math.min(loyaltyThreshold, patient.contador_lealtad + 1);
-        if (nextLoyalty >= loyaltyThreshold) {
-          nextReward = 1;
-        }
-      }
-
-      const nextSaldo = round2((patient.saldo_pendiente || 0) + saldoGenerado);
+      const nextSaldo = fromCents(dbAmountToCents(freshPat.saldo_pendiente) + saldoGeneradoCents);
       db.prepare(
         `UPDATE patients
          SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?
@@ -888,7 +1110,7 @@ router.post('/tickets', async (req, res, next) => {
 
     let pdfWarning = false;
     try {
-      await generateTicketPdf({
+      await activeTicketPdfGenerator({
         outputPath: fullPdfPath,
         folio,
         fecha,
@@ -908,6 +1130,11 @@ router.post('/tickets', async (req, res, next) => {
         recompensaDisponibleActual: updatedPatient.recompensa_disponible,
         loyaltyThreshold,
       });
+      db.prepare("UPDATE tickets SET pdf_stale = 0, pdf_rendered_estado = 'activo' WHERE id = ?").run(
+        ticketId
+      );
+      hydrated.pdf_stale = 0;
+      hydrated.pdf_rendered_estado = 'activo';
     } catch (pdfErr) {
       pdfWarning = true;
       console.error(`[billing] Ticket ${folio} committed but PDF generation failed:`, pdfErr);
@@ -935,168 +1162,549 @@ router.post('/tickets', async (req, res, next) => {
 
 /**
  * Admin-only: void/cancel an emitted ticket with a mandatory reason logged to Bitácora.
- * Protects against orphaned abonos (debt_payments), restores deducted product stock,
- * reverses pending balance, adjusts loyalty, and stamps the ticket PDF with CANCELADO / ANULADO.
+ * F01/F02/F04/F05/F06/F10: Strict boolean confirmation, unallocated credit guard,
+ * soft-reversal of linked abonos + immutable cash_adjustments outflow dated on void date,
+ * accurate loyalty replay, and atomic pdf_stale invalidation.
  */
 router.post('/tickets/:ticketId/void', async (req, res, next) => {
   try {
-  if (req.user?.role !== 'podologa') {
-    res.status(403).json({
-      error: 'Solo la podóloga (administradora) puede cancelar o anular un cobro emitido.',
-    });
-    return;
-  }
-
-  const ticketId = Number(req.params.ticketId);
-  if (!Number.isInteger(ticketId) || ticketId <= 0) {
-    res.status(400).json({ error: 'Identificador de comprobante inválido.' });
-    return;
-  }
-
-  const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim() : '';
-  if (motivo.length < 3) {
-    res.status(400).json({
-      error: 'Escribe el motivo de cancelación (mínimo 3 caracteres) para registrarlo en la Bitácora.',
-    });
-    return;
-  }
-
-  const forceReverseAbonos = Boolean(req.body?.force_reverse_abonos);
-
-  const db = getDb();
-  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId) as
-    | TicketRecord
-    | undefined;
-  if (!ticket) {
-    res.status(404).json({ error: 'Comprobante no encontrado.' });
-    return;
-  }
-  if (ticket.estado === 'cancelado') {
-    res.status(400).json({ error: 'Este comprobante ya fue cancelado anteriormente.' });
-    return;
-  }
-
-  // Check for linked debt_payments (abonos) so Corte de Caja is never left out of sync
-  const linkedAbonos = db
-    .prepare('SELECT id, monto, fecha FROM debt_payments WHERE ticket_id = ?')
-    .all(ticketId) as { id: number; monto: number; fecha: string }[];
-  const linkedAbonosTotal = round2(linkedAbonos.reduce((sum, a) => sum + Number(a.monto || 0), 0));
-
-  if (linkedAbonos.length > 0 && !forceReverseAbonos) {
-    res.status(409).json({
-      error: `Este comprobante tiene ${linkedAbonos.length} abono(s) registrado(s) por $${linkedAbonosTotal.toFixed(
-        2
-      )} MXN. Para evitar descuadres en Corte de Caja, confirma si deseas cancelar también esos abonos vinculados.`,
-      hasLinkedAbonos: true,
-      linkedAbonosCount: linkedAbonos.length,
-      linkedAbonosTotal,
-    });
-    return;
-  }
-
-  const items = db
-    .prepare('SELECT * FROM ticket_items WHERE ticket_id = ?')
-    .all(ticketId) as TicketItemRecord[];
-  const hasServiceItem = items.some((i) => i.item_tipo === 'servicio');
-  const loyaltyThreshold = Math.max(
-    2,
-    Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
-  );
-
-  const voidTx = db.transaction(() => {
-    db.prepare(
-      `UPDATE tickets
-       SET estado = 'cancelado',
-           cancelado_motivo = ?,
-           cancelado_at = datetime('now', 'localtime'),
-           cancelado_by = ?
-       WHERE id = ?`
-    ).run(motivo, req.user?.id ?? null, ticketId);
-
-    if (linkedAbonos.length > 0) {
-      db.prepare('DELETE FROM debt_payments WHERE ticket_id = ?').run(ticketId);
+    if (req.user?.role !== 'podologa') {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede cancelar o anular un cobro emitido.',
+      });
+      return;
     }
 
-    // Restore product stock that was deducted when this ticket was emitted
-    for (const item of items) {
-      if (item.item_tipo === 'producto' && item.reference_id !== null) {
-        const inv = db
-          .prepare('SELECT id, stock_actual FROM inventory_items WHERE id = ?')
-          .get(item.reference_id) as { id: number; stock_actual: number } | undefined;
-        if (inv) {
-          const nextStock = inv.stock_actual + item.cantidad;
-          db.prepare('UPDATE inventory_items SET stock_actual = ? WHERE id = ?').run(
-            nextStock,
-            inv.id
-          );
-          db.prepare(
-            `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by)
-             VALUES (?, 'entrada', ?, ?, ?, ?)`
-          ).run(
-            inv.id,
-            item.cantidad,
-            nextStock,
-            `Devolución por cancelación de comprobante ${ticket.folio}: ${motivo}`,
+    const ticketId = Number(req.params.ticketId);
+    if (!Number.isInteger(ticketId) || ticketId <= 0) {
+      res.status(400).json({ error: 'Identificador de comprobante inválido.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const motivo = typeof body.motivo === 'string' ? body.motivo.trim() : '';
+    if (motivo.length < 3) {
+      res.status(400).json({
+        error: 'Escribe el motivo de cancelación (mínimo 3 caracteres) para registrarlo en la Bitácora.',
+      });
+      return;
+    }
+
+    // F04: Strict boolean validation on force_reverse_abonos
+    if (body.force_reverse_abonos !== undefined && typeof body.force_reverse_abonos !== 'boolean') {
+      res.status(400).json({
+        error: 'El parámetro force_reverse_abonos debe ser booleano (true o false).',
+      });
+      return;
+    }
+    const forceReverseAbonos = body.force_reverse_abonos === true;
+
+    // F04: Optional reconfirmation snapshot validation
+    let expectedAbonoIds: number[] | null = null;
+    if (body.expected_abono_ids !== undefined) {
+      if (
+        !Array.isArray(body.expected_abono_ids) ||
+        !body.expected_abono_ids.every((x) => Number.isInteger(Number(x)) && Number(x) > 0)
+      ) {
+        res.status(400).json({ error: 'El parámetro expected_abono_ids debe ser una lista de IDs numéricos.' });
+        return;
+      }
+      expectedAbonoIds = Array.from(new Set(body.expected_abono_ids.map((x) => Number(x)))).sort(
+        (a, b) => a - b
+      );
+    }
+
+    let expectedAbonosTotalCents: number | null = null;
+    if (body.expected_abonos_total !== undefined && body.expected_abonos_total !== null) {
+      const c = toExactCents(body.expected_abonos_total);
+      if (c === null || c < 0) {
+        res.status(400).json({ error: 'El parámetro expected_abonos_total debe ser un monto válido.' });
+        return;
+      }
+      expectedAbonosTotalCents = c;
+    }
+
+    // F02: Validate optional unallocated_resolution ('credit' | 'refund')
+    let unallocatedResolution: 'credit' | 'refund' | null = null;
+    if (
+      body.unallocated_resolution !== undefined &&
+      body.unallocated_resolution !== null &&
+      body.unallocated_resolution !== ''
+    ) {
+      if (body.unallocated_resolution !== 'credit' && body.unallocated_resolution !== 'refund') {
+        res.status(400).json({
+          error: "El parámetro unallocated_resolution debe ser 'credit' o 'refund'.",
+        });
+        return;
+      }
+      unallocatedResolution = body.unallocated_resolution;
+    }
+
+    let unallocatedRefundMethodOverride: SimplePaymentMethod | null = null;
+    if (
+      body.unallocated_refund_method !== undefined &&
+      body.unallocated_refund_method !== null &&
+      body.unallocated_refund_method !== ''
+    ) {
+      if (!VALID_SIMPLE_METHODS.has(body.unallocated_refund_method as SimplePaymentMethod)) {
+        res.status(400).json({
+          error: 'El método de devolución debe ser efectivo, tarjeta o transferencia.',
+        });
+        return;
+      }
+      unallocatedRefundMethodOverride = body.unallocated_refund_method as SimplePaymentMethod;
+    }
+
+    // F05: Cancellation date defaults to today (optional valid YYYY-MM-DD fecha_cancelacion)
+    let voidDate = getLocalTodayIso();
+    if (typeof body.fecha_cancelacion === 'string' && body.fecha_cancelacion.trim().length > 0) {
+      const trimmedDate = body.fecha_cancelacion.trim();
+      if (!isValidCalendarIsoDate(trimmedDate)) {
+        res.status(400).json({
+          error: 'La fecha de cancelación debe tener formato válido AAAA-MM-DD.',
+        });
+        return;
+      }
+      voidDate = trimmedDate;
+    }
+
+    const db = getDb();
+    const loyaltyThreshold = Math.max(
+      2,
+      Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+    );
+
+    interface VoidHttpError extends Error {
+      statusCode: number;
+      payload: Record<string, unknown>;
+    }
+    const makeHttpErr = (statusCode: number, payload: Record<string, unknown>): VoidHttpError => {
+      const err = new Error(String(payload.error || 'Error al cancelar comprobante')) as VoidHttpError;
+      err.statusCode = statusCode;
+      err.payload = payload;
+      return err;
+    };
+
+    const voidTx = db.transaction(() => {
+      const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId) as
+        | TicketRecord
+        | undefined;
+      if (!ticket) {
+        throw makeHttpErr(404, { error: 'Comprobante no encontrado.' });
+      }
+      if (ticket.estado === 'cancelado') {
+        throw makeHttpErr(400, { error: 'Este comprobante ya fue cancelado anteriormente.' });
+      }
+
+      // Query active linked abonos inside transaction
+      const linkedAbonos = db
+        .prepare(
+          `SELECT id, monto, fecha, metodo_pago
+           FROM debt_payments
+           WHERE ticket_id = ? AND COALESCE(estado, 'activo') = 'activo'
+           ORDER BY id ASC`
+        )
+        .all(ticketId) as {
+        id: number;
+        monto: number;
+        fecha: string;
+        metodo_pago: SimplePaymentMethod;
+      }[];
+      const linkedAbonosCents = linkedAbonos.reduce(
+        (sum, a) => sum + dbAmountToCents(a.monto),
+        0
+      );
+      const linkedAbonosTotal = fromCents(linkedAbonosCents);
+      const linkedAbonoIds = linkedAbonos.map((a) => a.id);
+
+      if (linkedAbonos.length > 0 && !forceReverseAbonos) {
+        throw makeHttpErr(409, {
+          error: `Este comprobante tiene ${linkedAbonos.length} abono(s) registrado(s) por $${linkedAbonosTotal.toFixed(
+            2
+          )} MXN. Para evitar descuadres en Corte de Caja, confirma si deseas cancelar también esos abonos vinculados.`,
+          hasLinkedAbonos: true,
+          linkedAbonosCount: linkedAbonos.length,
+          linkedAbonosTotal,
+          linkedAbonoIds,
+        });
+      }
+
+      // F04: Reconfirmation guard when operator passed expected_abono_ids or expected_abonos_total
+      if (forceReverseAbonos) {
+        const idsMismatch =
+          expectedAbonoIds !== null &&
+          (expectedAbonoIds.length !== linkedAbonoIds.length ||
+            expectedAbonoIds.some((idVal, idx) => idVal !== linkedAbonoIds[idx]));
+        const totalMismatch =
+          expectedAbonosTotalCents !== null && expectedAbonosTotalCents !== linkedAbonosCents;
+        if (idsMismatch || totalMismatch) {
+          throw makeHttpErr(409, {
+            error:
+              'Los abonos vinculados a este comprobante cambiaron desde tu última revisión. Reconfirma la lista actualizada antes de cancelar.',
+            abonosChanged: true,
+            hasLinkedAbonos: linkedAbonos.length > 0,
+            linkedAbonosCount: linkedAbonos.length,
+            linkedAbonosTotal,
+            linkedAbonoIds,
+          });
+        }
+      }
+
+      const pat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as
+        | PatientRecord
+        | undefined;
+
+      // F02: Check if unallocated general abonos (ticket_id IS NULL) would exceed remaining active ticket debt
+      let excessCents = 0;
+      let netActiveUnallocatedCents = 0;
+      let otherActiveTicketsUnpaidCents = 0;
+      let latestUnallocatedMethod: SimplePaymentMethod = 'efectivo';
+
+      if (pat) {
+        const otherTickets = db
+          .prepare(
+            `SELECT t.id, t.saldo_generado,
+                    COALESCE((SELECT SUM(dp.monto) FROM debt_payments dp WHERE dp.ticket_id = t.id AND COALESCE(dp.estado, 'activo') = 'activo'), 0) AS linked_paid
+             FROM tickets t
+             WHERE t.patient_id = ? AND t.id != ? AND COALESCE(t.estado, 'activo') != 'cancelado'`
+          )
+          .all(pat.id, ticketId) as { id: number; saldo_generado: number; linked_paid: number }[];
+
+        for (const ot of otherTickets) {
+          const rem = Math.max(0, dbAmountToCents(ot.saldo_generado) - dbAmountToCents(ot.linked_paid));
+          otherActiveTicketsUnpaidCents += rem;
+        }
+
+        const unallocRows = db
+          .prepare(
+            `SELECT monto, metodo_pago FROM debt_payments
+             WHERE patient_id = ? AND ticket_id IS NULL AND COALESCE(estado, 'activo') = 'activo'
+             ORDER BY id DESC`
+          )
+          .all(pat.id) as { monto: number; metodo_pago: SimplePaymentMethod }[];
+        const totalUnallocCents = unallocRows.reduce((s, r) => s + dbAmountToCents(r.monto), 0);
+        if (unallocRows.length > 0 && VALID_SIMPLE_METHODS.has(unallocRows[0].metodo_pago)) {
+          latestUnallocatedMethod = unallocRows[0].metodo_pago;
+        }
+
+        const priorRefundRow = db
+          .prepare(
+            `SELECT COALESCE(SUM(monto), 0) AS refunded
+             FROM cash_adjustments
+             WHERE patient_id = ? AND tipo = 'devolucion_saldo'`
+          )
+          .get(pat.id) as { refunded: number };
+        const alreadyResolvedCents =
+          dbAmountToCents(pat.saldo_a_favor) + dbAmountToCents(priorRefundRow.refunded);
+        netActiveUnallocatedCents = Math.max(0, totalUnallocCents - alreadyResolvedCents);
+        excessCents = Math.max(0, netActiveUnallocatedCents - otherActiveTicketsUnpaidCents);
+
+        if (excessCents > 0 && !unallocatedResolution) {
+          throw makeHttpErr(409, {
+            error: `Al cancelar este comprobante quedarían $${fromCents(excessCents).toFixed(
+              2
+            )} MXN de abonos generales sin adeudo activo que cubrir. Indica cómo resolver ese saldo ('credit' para saldo a favor o 'refund' para devolución en caja).`,
+            hasUnallocatedCreditOverflow: true,
+            excessAmount: fromCents(excessCents),
+            unallocatedAbonosTotal: fromCents(netActiveUnallocatedCents),
+            remainingActiveTicketDebt: fromCents(otherActiveTicketsUnpaidCents),
+          });
+        }
+      }
+
+      const items = db
+        .prepare('SELECT * FROM ticket_items WHERE ticket_id = ?')
+        .all(ticketId) as TicketItemRecord[];
+
+      // F06: Atomically mark ticket cancelled AND pdf_stale = 1
+      db.prepare(
+        `UPDATE tickets
+         SET estado = 'cancelado',
+             cancelado_motivo = ?,
+             cancelado_at = datetime('now', 'localtime'),
+             cancelado_by = ?,
+             pdf_stale = 1
+         WHERE id = ?`
+      ).run(motivo, req.user?.id ?? null, ticketId);
+
+      // F05: Soft-mark linked active abonos as 'revertido' (NEVER DELETE historical cash receipts)
+      if (linkedAbonos.length > 0) {
+        const revertStmt = db.prepare(
+          `UPDATE debt_payments
+           SET estado = 'revertido',
+               revertido_at = datetime('now', 'localtime'),
+               revertido_motivo = ?
+           WHERE id = ?`
+        );
+        for (const ab of linkedAbonos) {
+          revertStmt.run(`Cancelación de comprobante ${ticket.folio}: ${motivo}`, ab.id);
+        }
+      }
+
+      // F05: Record immutable reversing cash outflow(s) on voidDate in cash_adjustments
+      const insertAdj = db.prepare(
+        `INSERT INTO cash_adjustments (
+          fecha, tipo, ticket_id, debt_payment_id, patient_id,
+          metodo_pago, desglose_pago_json, monto, motivo, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      const ticketPaidCents = dbAmountToCents(ticket.monto_pagado);
+      if (ticketPaidCents > 0) {
+        const tkBreakdown = parseBreakdown(
+          ticket.desglose_pago_json,
+          ticket.metodo_pago,
+          fromCents(ticketPaidCents)
+        );
+        insertAdj.run(
+          voidDate,
+          'devolucion_ticket',
+          ticketId,
+          null,
+          ticket.patient_id,
+          ticket.metodo_pago,
+          JSON.stringify(tkBreakdown),
+          fromCents(ticketPaidCents),
+          `Devolución por cancelación de ${ticket.folio}: ${motivo}`,
+          req.user?.id ?? null
+        );
+      }
+
+      for (const ab of linkedAbonos) {
+        const abCents = dbAmountToCents(ab.monto);
+        if (abCents > 0) {
+          const abBreakdown = parseBreakdown(null, ab.metodo_pago, fromCents(abCents));
+          insertAdj.run(
+            voidDate,
+            'devolucion_abono',
+            ticketId,
+            ab.id,
+            ticket.patient_id,
+            ab.metodo_pago,
+            JSON.stringify(abBreakdown),
+            fromCents(abCents),
+            `Reversión de abono #${ab.id} por cancelación de ${ticket.folio}: ${motivo}`,
             req.user?.id ?? null
           );
         }
       }
-    }
 
-    // Reverse only the still-unpaid portion of saldo_generado (if abonos already paid part of it)
-    const pat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as
-      | PatientRecord
-      | undefined;
-    if (pat) {
-      const remainingDebtFromTicket = round2(Math.max(0, (ticket.saldo_generado || 0) - linkedAbonosTotal));
-      const nextSaldo = round2(Math.max(0, (pat.saldo_pendiente || 0) - remainingDebtFromTicket));
-      let nextLoyalty = pat.contador_lealtad;
-      let nextReward = pat.recompensa_disponible;
-      if (ticket.uso_recompensa_lealtad === 1) {
-        nextLoyalty = loyaltyThreshold;
-        nextReward = 1;
-      } else if (hasServiceItem && ticket.total > 0) {
-        nextLoyalty = Math.max(0, pat.contador_lealtad - 1);
-        if (nextLoyalty < loyaltyThreshold) {
-          nextReward = 0;
+      let nextSaldoAFavorCents = pat ? dbAmountToCents(pat.saldo_a_favor) : 0;
+      if (excessCents > 0 && pat) {
+        if (unallocatedResolution === 'credit') {
+          nextSaldoAFavorCents += excessCents;
+        } else if (unallocatedResolution === 'refund') {
+          const refundMethod = unallocatedRefundMethodOverride ?? latestUnallocatedMethod;
+          const refBreakdown = parseBreakdown(null, refundMethod, fromCents(excessCents));
+          insertAdj.run(
+            voidDate,
+            'devolucion_saldo',
+            ticketId,
+            null,
+            ticket.patient_id,
+            refundMethod,
+            JSON.stringify(refBreakdown),
+            fromCents(excessCents),
+            `Devolución de abono general excedente por cancelación de ${ticket.folio}: ${motivo}`,
+            req.user?.id ?? null
+          );
         }
       }
-      db.prepare(
-        `UPDATE patients
-         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?
-         WHERE id = ?`
-      ).run(nextSaldo, nextLoyalty, nextReward, pat.id);
+
+      // Restore product stock that was deducted when this ticket was emitted
+      for (const item of items) {
+        if (item.item_tipo === 'producto' && item.reference_id !== null) {
+          const inv = db
+            .prepare('SELECT id, stock_actual FROM inventory_items WHERE id = ?')
+            .get(item.reference_id) as { id: number; stock_actual: number } | undefined;
+          if (inv) {
+            const nextStock = inv.stock_actual + item.cantidad;
+            db.prepare('UPDATE inventory_items SET stock_actual = ? WHERE id = ?').run(
+              nextStock,
+              inv.id
+            );
+            db.prepare(
+              `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by)
+               VALUES (?, 'entrada', ?, ?, ?, ?)`
+            ).run(
+              inv.id,
+              item.cantidad,
+              nextStock,
+              `Devolución por cancelación de comprobante ${ticket.folio}: ${motivo}`,
+              req.user?.id ?? null
+            );
+          }
+        }
+      }
+
+      // F01 + F02 + F10: Update patient balance, credit, and exact recalculated loyalty state
+      if (pat) {
+        const ticketUnpaidCents = Math.max(
+          0,
+          dbAmountToCents(ticket.saldo_generado) - linkedAbonosCents
+        );
+        const nextSaldoCents = Math.max(0, dbAmountToCents(pat.saldo_pendiente) - ticketUnpaidCents);
+
+        // F10: Recompute active loyalty cleanly from active non-cancelled tickets
+        let nextLoyalty = pat.contador_lealtad;
+        let nextReward = pat.recompensa_disponible;
+
+        const newerActiveRedemption = db
+          .prepare(
+            `SELECT id FROM tickets
+             WHERE patient_id = ? AND id > ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'
+             LIMIT 1`
+          )
+          .get(pat.id, ticketId) as { id: number } | undefined;
+
+        if (!newerActiveRedemption) {
+          const lastActiveRedemption = db
+            .prepare(
+              `SELECT COALESCE(MAX(id), 0) AS max_id
+               FROM tickets
+               WHERE patient_id = ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'`
+            )
+            .get(pat.id) as { max_id: number };
+          const afterId = Number(lastActiveRedemption.max_id || 0);
+
+          const activePaidSinceRedemptionRow = db
+            .prepare(
+              `SELECT COUNT(*) AS cnt
+               FROM tickets t
+               WHERE t.patient_id = ?
+                 AND t.id > ?
+                 AND COALESCE(t.estado, 'activo') != 'cancelado'
+                 AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                 AND t.total > 0
+                 AND EXISTS (
+                   SELECT 1 FROM ticket_items ti
+                   WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                 )`
+            )
+            .get(pat.id, afterId) as { cnt: number };
+          const activePaidSinceRedemption = Number(activePaidSinceRedemptionRow.cnt || 0);
+
+          if (ticket.uso_recompensa_lealtad === 1) {
+            const restoredBase =
+              ticket.loyalty_prev_counter !== null && ticket.loyalty_prev_counter !== undefined
+                ? Number(ticket.loyalty_prev_counter)
+                : loyaltyThreshold;
+            const restoredReward =
+              ticket.loyalty_prev_reward !== null && ticket.loyalty_prev_reward !== undefined
+                ? Number(ticket.loyalty_prev_reward)
+                : 1;
+            const activeAfterVoidedRedemptionRow = db
+              .prepare(
+                `SELECT COUNT(*) AS cnt
+                 FROM tickets t
+                 WHERE t.patient_id = ?
+                   AND t.id > ?
+                   AND COALESCE(t.estado, 'activo') != 'cancelado'
+                   AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                   AND t.total > 0
+                   AND EXISTS (
+                     SELECT 1 FROM ticket_items ti
+                     WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                   )`
+              )
+              .get(pat.id, ticketId) as { cnt: number };
+            nextLoyalty = Math.min(
+              loyaltyThreshold,
+              restoredBase + Number(activeAfterVoidedRedemptionRow.cnt || 0)
+            );
+            nextReward = nextLoyalty >= loyaltyThreshold || restoredReward >= 1 ? 1 : 0;
+          } else {
+            let baseLegacyStamps = 0;
+            if (afterId === 0) {
+              const firstTracked = db
+                .prepare(
+                  `SELECT loyalty_prev_counter
+                   FROM tickets
+                   WHERE patient_id = ? AND loyalty_prev_counter IS NOT NULL
+                   ORDER BY id ASC LIMIT 1`
+                )
+                .get(pat.id) as { loyalty_prev_counter: number } | undefined;
+              baseLegacyStamps = firstTracked ? Number(firstTracked.loyalty_prev_counter || 0) : 0;
+            }
+            nextLoyalty = Math.min(loyaltyThreshold, baseLegacyStamps + activePaidSinceRedemption);
+            nextReward = nextLoyalty >= loyaltyThreshold ? 1 : 0;
+          }
+        }
+
+        db.prepare(
+          `UPDATE patients
+           SET saldo_pendiente = ?, saldo_a_favor = ?, contador_lealtad = ?, recompensa_disponible = ?
+           WHERE id = ?`
+        ).run(
+          fromCents(nextSaldoCents),
+          fromCents(nextSaldoAFavorCents),
+          nextLoyalty,
+          nextReward,
+          pat.id
+        );
+      }
+
+      return {
+        ticket,
+        items,
+        linkedAbonos,
+        linkedAbonosTotal,
+        excessAmount: fromCents(excessCents),
+        saldoAFavor: fromCents(nextSaldoAFavorCents),
+      };
+    });
+
+    let txResult: ReturnType<typeof voidTx>;
+    try {
+      txResult = voidTx();
+    } catch (err) {
+      const httpErr = err as Partial<VoidHttpError>;
+      if (httpErr && typeof httpErr.statusCode === 'number' && httpErr.payload) {
+        res.status(httpErr.statusCode).json(httpErr.payload);
+        return;
+      }
+      throw err;
     }
-  });
 
-  voidTx();
+    const { ticket, items, linkedAbonos, linkedAbonosTotal, excessAmount, saldoAFavor } = txResult;
 
-  const updatedRow = db
-    .prepare(
-      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
-              u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
-       FROM tickets t
-       INNER JOIN patients p ON p.id = t.patient_id
-       LEFT JOIN users u ON u.id = t.created_by
-       LEFT JOIN users cu ON cu.id = t.cancelado_by
-       WHERE t.id = ?`
-    )
-    .get(ticketId) as TicketRecord & {
-    patient_apellidos: string;
-    patient_nombres: string;
-    created_by_name?: string | null;
-    cancelado_by_name?: string | null;
-  };
-  const hydrated = hydrateTicket(updatedRow);
-  const rawPat = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticket.patient_id) as PatientRecord;
-  const updatedPatient = enrichBillingPatient(db, rawPat);
+    const updatedRow = db
+      .prepare(
+        `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+                u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
+         FROM tickets t
+         INNER JOIN patients p ON p.id = t.patient_id
+         LEFT JOIN users u ON u.id = t.created_by
+         LEFT JOIN users cu ON cu.id = t.cancelado_by
+         WHERE t.id = ?`
+      )
+      .get(ticketId) as TicketRecord & {
+      patient_apellidos: string;
+      patient_nombres: string;
+      created_by_name?: string | null;
+      cancelado_by_name?: string | null;
+    };
+    const hydrated = hydrateTicket(updatedRow);
+    const rawPat = db
+      .prepare('SELECT * FROM patients WHERE id = ?')
+      .get(ticket.patient_id) as PatientRecord;
+    const updatedPatient = enrichBillingPatient(db, rawPat);
 
-  // Re-stamp the existing ticket PDF on disk with the crimson CANCELADO / ANULADO watermark
-  if (ticket.pdf_path) {
-    const fullPdfPath = resolveUploadPathSafe(ticket.pdf_path);
+    // F06: Attempt to remove cached PDF and re-stamp with CANCELADO / ANULADO watermark.
+    // ONLY clear pdf_stale = 0 and set pdf_rendered_estado = 'cancelado' AFTER writing succeeds.
+    let pdfWarning = false;
+    const relativePdfPath = ticket.pdf_path || path.posix.join('tickets', `${updatedRow.folio}.pdf`);
+    const fullPdfPath = resolveUploadPathSafe(relativePdfPath);
     if (fullPdfPath) {
       try {
-        await generateTicketPdf({
+        if (fs.existsSync(fullPdfPath)) {
+          try {
+            fs.unlinkSync(fullPdfPath);
+          } catch {
+            // Will overwrite or fail in generator below; pdf_stale remains 1 until generator succeeds
+          }
+        }
+        await activeTicketPdfGenerator({
           outputPath: fullPdfPath,
           folio: updatedRow.folio,
           fecha: updatedRow.fecha,
@@ -1119,32 +1727,55 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
           canceladoMotivo: motivo,
           canceladoAt: updatedRow.cancelado_at ?? null,
         });
+        db.prepare(
+          "UPDATE tickets SET pdf_path = ?, pdf_stale = 0, pdf_rendered_estado = 'cancelado' WHERE id = ?"
+        ).run(relativePdfPath, ticketId);
+        hydrated.pdf_stale = 0;
+        hydrated.pdf_rendered_estado = 'cancelado';
       } catch (pdfErr) {
-        console.warn('[billing] Could not restamp voided ticket PDF:', pdfErr);
+        pdfWarning = true;
+        hydrated.pdf_stale = 1;
+        console.warn('[billing] Could not restamp voided ticket PDF (marked pdf_stale=1):', pdfErr);
       }
     }
-  }
 
-  logActivity({
-    user: req.user,
-    module: 'billing',
-    action: 'ticket_void',
-    entityType: 'ticket',
-    entityId: ticketId,
-    summary: `Anuló comprobante ${ticket.folio} (${updatedRow.patient_apellidos}, ${updatedRow.patient_nombres}, $${ticket.total.toFixed(2)}) — Motivo: ${motivo}${
-      linkedAbonos.length > 0 ? ` (+${linkedAbonos.length} abono(s) revertido(s) por $${linkedAbonosTotal.toFixed(2)})` : ''
-    }`,
-    details: {
-      folio: ticket.folio,
-      total: ticket.total,
-      monto_pagado: ticket.monto_pagado,
-      motivo,
-      reversed_abonos_count: linkedAbonos.length,
-      reversed_abonos_total: linkedAbonosTotal,
-    },
-  });
+    logActivity({
+      user: req.user,
+      module: 'billing',
+      action: 'ticket_void',
+      entityType: 'ticket',
+      entityId: ticketId,
+      summary: `Anuló comprobante ${ticket.folio} (${updatedRow.patient_apellidos}, ${updatedRow.patient_nombres}, $${ticket.total.toFixed(2)}) — Motivo: ${motivo}${
+        linkedAbonos.length > 0
+          ? ` (+${linkedAbonos.length} abono(s) revertido(s) por $${linkedAbonosTotal.toFixed(2)})`
+          : ''
+      }`,
+      details: {
+        folio: ticket.folio,
+        total: ticket.total,
+        monto_pagado: ticket.monto_pagado,
+        motivo,
+        void_date: voidDate,
+        reversed_abonos_count: linkedAbonos.length,
+        reversed_abonos_total: linkedAbonosTotal,
+        unallocated_resolution: unallocatedResolution,
+        excess_amount: excessAmount,
+        pdf_warning: pdfWarning,
+      },
+    });
 
-  res.json({ ticket: hydrated, patient: updatedPatient });
+    res.json({
+      ticket: hydrated,
+      patient: updatedPatient,
+      ...(pdfWarning ? { pdf_warning: true } : {}),
+      ...(excessAmount > 0
+        ? {
+            unallocated_resolution: unallocatedResolution,
+            excess_amount: excessAmount,
+            saldo_a_favor: saldoAFavor,
+          }
+        : {}),
+    });
   } catch (err) {
     next(err);
   }
@@ -1187,7 +1818,13 @@ router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
       return;
     }
 
-    if (!fs.existsSync(fullPath)) {
+    const currentEstado = ticketRow.estado === 'cancelado' ? 'cancelado' : 'activo';
+    const needsRegen =
+      !fs.existsSync(fullPath) ||
+      Number(ticketRow.pdf_stale ?? 0) === 1 ||
+      ticketRow.pdf_rendered_estado !== currentEstado;
+
+    if (needsRegen) {
       const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(ticketRow.patient_id) as
         | PatientRecord
         | undefined;
@@ -1200,31 +1837,43 @@ router.get('/tickets/:ticketId/pdf', async (req, res, next) => {
         2,
         Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
       );
-      await generateTicketPdf({
-        outputPath: fullPath,
-        folio: ticketRow.folio,
-        fecha: ticketRow.fecha,
-        patient,
-        items: hydrated.items,
-        subtotal: ticketRow.subtotal,
-        descuento: ticketRow.descuento,
-        usoRecompensaLealtad: ticketRow.uso_recompensa_lealtad === 1,
-        total: ticketRow.total,
-        montoPagado: ticketRow.monto_pagado,
-        saldoGenerado: ticketRow.saldo_generado,
-        saldoPendienteActual: patient.saldo_pendiente,
-        metodoPago: ticketRow.metodo_pago,
-        desglosePago: hydrated.desglose_pago,
-        atendidoPor: ticketRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
-        contadorLealtadActual: patient.contador_lealtad,
-        recompensaDisponibleActual: patient.recompensa_disponible,
-        loyaltyThreshold,
-        cancelado: ticketRow.estado === 'cancelado',
-        canceladoMotivo: ticketRow.cancelado_motivo ?? null,
-        canceladoAt: ticketRow.cancelado_at ?? null,
-      });
-      if (!ticketRow.pdf_path) {
-        db.prepare('UPDATE tickets SET pdf_path = ? WHERE id = ?').run(relativePdfPath, ticketId);
+      try {
+        await activeTicketPdfGenerator({
+          outputPath: fullPath,
+          folio: ticketRow.folio,
+          fecha: ticketRow.fecha,
+          patient,
+          items: hydrated.items,
+          subtotal: ticketRow.subtotal,
+          descuento: ticketRow.descuento,
+          usoRecompensaLealtad: ticketRow.uso_recompensa_lealtad === 1,
+          total: ticketRow.total,
+          montoPagado: ticketRow.monto_pagado,
+          saldoGenerado: ticketRow.saldo_generado,
+          saldoPendienteActual: patient.saldo_pendiente,
+          metodoPago: ticketRow.metodo_pago,
+          desglosePago: hydrated.desglose_pago,
+          atendidoPor: ticketRow.created_by_name ?? req.user?.nombre_completo ?? 'Dinorah Salas Blancarte',
+          contadorLealtadActual: patient.contador_lealtad,
+          recompensaDisponibleActual: patient.recompensa_disponible,
+          loyaltyThreshold,
+          cancelado: currentEstado === 'cancelado',
+          canceladoMotivo: ticketRow.cancelado_motivo ?? null,
+          canceladoAt: ticketRow.cancelado_at ?? null,
+        });
+        db.prepare(
+          'UPDATE tickets SET pdf_path = ?, pdf_stale = 0, pdf_rendered_estado = ? WHERE id = ?'
+        ).run(relativePdfPath, currentEstado, ticketId);
+      } catch (regenErr) {
+        console.error(`[billing] Failed to regenerate stale ticket PDF (${ticketRow.folio}):`, regenErr);
+        // F06: NEVER serve stale un-watermarked PDF bytes!
+        res.status(503).json({
+          error:
+            currentEstado === 'cancelado'
+              ? 'No se pudo regenerar el comprobante cancelado con sello ANULADO. Verifica que el archivo no esté bloqueado e intenta nuevamente.'
+              : 'No se pudo regenerar el PDF del comprobante en este momento. Intenta nuevamente.',
+        });
+        return;
       }
     }
 
@@ -1280,31 +1929,37 @@ router.post('/debt-payments', (req, res) => {
   const db = getDb();
   const body = (req.body ?? {}) as Record<string, unknown>;
 
+  let idempotencyKey: string | null = null;
+  if (body.idempotency_key !== undefined && body.idempotency_key !== null && body.idempotency_key !== '') {
+    if (typeof body.idempotency_key !== 'string') {
+      res.status(400).json({ error: 'La clave de idempotencia no es válida.' });
+      return;
+    }
+    const trimmedKey = body.idempotency_key.trim();
+    if (trimmedKey.length > 128) {
+      res.status(400).json({ error: 'La clave de idempotencia excede el límite de 128 caracteres.' });
+      return;
+    }
+    idempotencyKey = trimmedKey.length > 0 ? trimmedKey : null;
+  }
+
   const patientId = Number(body.patient_id);
   if (!Number.isInteger(patientId) || patientId <= 0) {
     res.status(400).json({ error: 'Paciente inválido.' });
     return;
   }
 
-  const patient = db
-    .prepare('SELECT id, saldo_pendiente FROM patients WHERE id = ?')
-    .get(patientId) as { id: number; saldo_pendiente: number } | undefined;
-  if (!patient) {
-    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
-    return;
-  }
-
-  const monto = round2(Number(body.monto));
-  if (!Number.isFinite(monto) || monto <= 0) {
+  const rawMontoNum = Number(body.monto);
+  if (!Number.isFinite(rawMontoNum) || rawMontoNum <= 0) {
     res.status(400).json({ error: 'El monto del abono debe ser mayor a 0.' });
     return;
   }
-  if (monto > round2(patient.saldo_pendiente) + 0.01) {
-    res.status(400).json({
-      error: `El abono ($${monto.toFixed(2)}) excede el saldo pendiente actual ($${patient.saldo_pendiente.toFixed(2)}).`,
-    });
+  const montoCents = toExactCents(body.monto);
+  if (montoCents === null) {
+    res.status(400).json({ error: 'Los precios y montos deben tener máximo 2 decimales (centavos).' });
     return;
   }
+  const monto = fromCents(montoCents);
 
   const metodo_pago = body.metodo_pago as SimplePaymentMethod;
   if (!VALID_SIMPLE_METHODS.has(metodo_pago)) {
@@ -1312,11 +1967,17 @@ router.post('/debt-payments', (req, res) => {
     return;
   }
 
-  const fecha =
-    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
-      ? body.fecha.trim()
-      : getLocalTodayIso();
+  let explicitFecha: string | null = null;
+  if (typeof body.fecha === 'string' && body.fecha.trim().length > 0) {
+    const trimmedFecha = body.fecha.trim();
+    if (!isValidCalendarIsoDate(trimmedFecha)) {
+      res.status(400).json({ error: 'La fecha del abono debe tener formato válido AAAA-MM-DD.' });
+      return;
+    }
+    explicitFecha = trimmedFecha;
+  }
   const nota = toNullableText(body.nota);
+
   let ticketId: number | null = null;
   if (body.ticket_id !== null && body.ticket_id !== undefined && body.ticket_id !== '') {
     const parsedTicketId = Number(body.ticket_id);
@@ -1324,33 +1985,206 @@ router.post('/debt-payments', (req, res) => {
       res.status(400).json({ error: 'El comprobante seleccionado no es válido.' });
       return;
     }
-    const tkOwned = db
-      .prepare('SELECT id FROM tickets WHERE id = ? AND patient_id = ?')
-      .get(parsedTicketId, patientId);
-    if (!tkOwned) {
-      res.status(400).json({
-        error: 'El comprobante seleccionado no pertenece a este paciente o no existe.',
-      });
-      return;
-    }
     ticketId = parsedTicketId;
   }
 
+  // F03: Deterministic SHA-256 fingerprint for idempotent debt payments
+  const idempotencyFingerprint = idempotencyKey
+    ? crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            patient_id: patientId,
+            ticket_id: ticketId,
+            monto_cents: montoCents,
+            metodo_pago,
+            fecha: explicitFecha,
+            nota,
+          })
+        )
+        .digest('hex')
+    : null;
+
+  const lookupExistingIdempotentPayment = () => {
+    if (!idempotencyKey) return null;
+    return db
+      .prepare(
+        `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, p.saldo_pendiente AS current_saldo
+         FROM debt_payments d
+         INNER JOIN patients p ON p.id = d.patient_id
+         WHERE d.idempotency_key = ?
+         LIMIT 1`
+      )
+      .get(idempotencyKey) as
+      | (DebtPaymentRecord & {
+          idempotency_fingerprint?: string | null;
+          current_saldo: number;
+        })
+      | undefined;
+  };
+
+  if (idempotencyKey) {
+    const existingPayment = lookupExistingIdempotentPayment();
+    if (existingPayment) {
+      const mismatch =
+        existingPayment.patient_id !== patientId ||
+        (existingPayment.idempotency_fingerprint &&
+          existingPayment.idempotency_fingerprint !== idempotencyFingerprint);
+      if (mismatch) {
+        res.status(409).json({
+          error:
+            'La clave de idempotencia de este abono ya fue utilizada para otro paciente o monto diferente.',
+        });
+        return;
+      }
+      const { current_saldo, idempotency_fingerprint: _fp, ...cleanPayment } = existingPayment;
+      res.status(200).json({
+        payment: cleanPayment,
+        saldo_pendiente: round2(current_saldo),
+        idempotent_replay: true,
+      });
+      return;
+    }
+  }
+
+  const fecha = explicitFecha ?? getLocalTodayIso();
+
+  interface DebtHttpError extends Error {
+    statusCode: number;
+    payload: Record<string, unknown>;
+  }
+  const makeDebtErr = (statusCode: number, error: string): DebtHttpError => {
+    const err = new Error(error) as DebtHttpError;
+    err.statusCode = statusCode;
+    err.payload = { error };
+    return err;
+  };
+
+  // F01: Enforce fresh patient balance, ticket active status, and exact remaining ticket balance INSIDE payTx
   const payTx = db.transaction(() => {
+    const patient = db
+      .prepare('SELECT id, saldo_pendiente FROM patients WHERE id = ?')
+      .get(patientId) as { id: number; saldo_pendiente: number } | undefined;
+    if (!patient) {
+      throw makeDebtErr(404, 'No se encontró el expediente del paciente.');
+    }
+
+    const saldoPendienteCents = dbAmountToCents(patient.saldo_pendiente);
+    if (saldoPendienteCents <= 0) {
+      throw makeDebtErr(400, 'Este paciente no tiene saldo pendiente por liquidar.');
+    }
+    if (montoCents > saldoPendienteCents) {
+      throw makeDebtErr(
+        400,
+        `El abono ($${monto.toFixed(2)}) excede el saldo pendiente actual ($${fromCents(
+          saldoPendienteCents
+        ).toFixed(2)}).`
+      );
+    }
+
+    if (ticketId !== null) {
+      const tkOwned = db
+        .prepare('SELECT id, patient_id, estado, saldo_generado FROM tickets WHERE id = ? AND patient_id = ?')
+        .get(ticketId, patientId) as
+        | { id: number; patient_id: number; estado: string; saldo_generado: number }
+        | undefined;
+      if (!tkOwned) {
+        throw makeDebtErr(400, 'El comprobante seleccionado no pertenece a este paciente o no existe.');
+      }
+      if (tkOwned.estado === 'cancelado') {
+        throw makeDebtErr(409, 'No se puede registrar un abono sobre un comprobante cancelado.');
+      }
+
+      const paidRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(monto), 0) AS paid
+           FROM debt_payments
+           WHERE ticket_id = ? AND COALESCE(estado, 'activo') = 'activo'`
+        )
+        .get(ticketId) as { paid: number };
+      const ticketRemainingCents =
+        dbAmountToCents(tkOwned.saldo_generado) - dbAmountToCents(paidRow.paid);
+      if (ticketRemainingCents <= 0) {
+        throw makeDebtErr(
+          400,
+          'Este comprobante ya no tiene saldo pendiente por liquidar ($0.00 restante).'
+        );
+      }
+      if (montoCents > ticketRemainingCents) {
+        throw makeDebtErr(
+          400,
+          `El monto del abono ($${monto.toFixed(
+            2
+          )}) excede el saldo restante de este comprobante ($${fromCents(
+            ticketRemainingCents
+          ).toFixed(2)}).`
+        );
+      }
+    }
+
     const info = db
       .prepare(
-        `INSERT INTO debt_payments (patient_id, ticket_id, fecha, monto, metodo_pago, nota)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO debt_payments (
+          patient_id, ticket_id, fecha, monto, metodo_pago, nota,
+          idempotency_key, idempotency_fingerprint, estado
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'activo')`
       )
-      .run(patientId, ticketId, fecha, monto, metodo_pago, nota);
+      .run(
+        patientId,
+        ticketId,
+        fecha,
+        monto,
+        metodo_pago,
+        nota,
+        idempotencyKey,
+        idempotencyFingerprint
+      );
 
-    const nextSaldo = round2(Math.max(0, patient.saldo_pendiente - monto));
+    const nextSaldoCents = Math.max(0, saldoPendienteCents - montoCents);
+    const nextSaldo = fromCents(nextSaldoCents);
     db.prepare('UPDATE patients SET saldo_pendiente = ? WHERE id = ?').run(nextSaldo, patientId);
 
     return { paymentId: Number(info.lastInsertRowid), nextSaldo };
   });
 
-  const { paymentId, nextSaldo } = payTx();
+  let paymentId: number;
+  let nextSaldo: number;
+  try {
+    const out = payTx();
+    paymentId = out.paymentId;
+    nextSaldo = out.nextSaldo;
+  } catch (txErr) {
+    const httpErr = txErr as Partial<DebtHttpError>;
+    if (httpErr && typeof httpErr.statusCode === 'number' && httpErr.payload) {
+      res.status(httpErr.statusCode).json(httpErr.payload);
+      return;
+    }
+    if (idempotencyKey) {
+      const racePayment = lookupExistingIdempotentPayment();
+      if (racePayment) {
+        const mismatch =
+          racePayment.patient_id !== patientId ||
+          (racePayment.idempotency_fingerprint &&
+            racePayment.idempotency_fingerprint !== idempotencyFingerprint);
+        if (mismatch) {
+          res.status(409).json({
+            error:
+              'La clave de idempotencia de este abono ya fue utilizada para otro paciente o monto diferente.',
+          });
+          return;
+        }
+        const { current_saldo, idempotency_fingerprint: _fp, ...cleanPayment } = racePayment;
+        res.status(200).json({
+          payment: cleanPayment,
+          saldo_pendiente: round2(current_saldo),
+          idempotent_replay: true,
+        });
+        return;
+      }
+    }
+    throw txErr;
+  }
+
   const payment = db
     .prepare(
       `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
@@ -1513,16 +2347,45 @@ function computeCashRegisterData(from: string, to: string) {
   const activeTicketRows = allTicketRows.filter((t) => t.estado !== 'cancelado');
   const voidedCount = allTicketRows.length - activeTicketRows.length;
 
-  const ticketTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0, saldo_generado: 0 };
-  for (const t of activeTicketRows) {
+  // F05: Preserve original physical drawer inflows on the day cash was actually collected
+  // (so voiding on Day 3 does NOT rewrite Day 1's cash register!), while exposing active sales separately.
+  let tkEfCents = 0;
+  let tkTjCents = 0;
+  let tkTrCents = 0;
+  let tkTotalCents = 0;
+  let tkActiveSaldoCents = 0;
+  let ventasActivasTotalCents = 0;
+  let ventasActivasPagadoCents = 0;
+
+  for (const t of allTicketRows) {
     const b = parseBreakdown(t.desglose_pago_json, t.metodo_pago, t.monto_pagado);
-    ticketTotals.efectivo = round2(ticketTotals.efectivo + b.efectivo);
-    ticketTotals.tarjeta = round2(ticketTotals.tarjeta + b.tarjeta);
-    ticketTotals.transferencia = round2(ticketTotals.transferencia + b.transferencia);
-    ticketTotals.total = round2(ticketTotals.total + t.monto_pagado);
-    ticketTotals.saldo_generado = round2(ticketTotals.saldo_generado + t.saldo_generado);
+    tkEfCents += dbAmountToCents(b.efectivo);
+    tkTjCents += dbAmountToCents(b.tarjeta);
+    tkTrCents += dbAmountToCents(b.transferencia);
+    tkTotalCents += dbAmountToCents(t.monto_pagado);
+    if (t.estado !== 'cancelado') {
+      tkActiveSaldoCents += dbAmountToCents(t.saldo_generado);
+      ventasActivasTotalCents += dbAmountToCents(t.total);
+      ventasActivasPagadoCents += dbAmountToCents(t.monto_pagado);
+    }
   }
 
+  const ticketTotals = {
+    efectivo: fromCents(tkEfCents),
+    tarjeta: fromCents(tkTjCents),
+    transferencia: fromCents(tkTrCents),
+    total: fromCents(tkTotalCents),
+    saldo_generado: fromCents(tkActiveSaldoCents),
+  };
+
+  const ventasActivas = {
+    count: activeTicketRows.length,
+    total: fromCents(ventasActivasTotalCents),
+    monto_pagado: fromCents(ventasActivasPagadoCents),
+    saldo_generado: fromCents(tkActiveSaldoCents),
+  };
+
+  // F05: Keep all debt_payments collected on their original payment day (even if later 'revertido' on a later day)
   const debtRows = db
     .prepare(
       `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
@@ -1533,36 +2396,96 @@ function computeCashRegisterData(from: string, to: string) {
     )
     .all(from, to) as DebtPaymentRecord[];
 
-  const debtTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
+  let dpEfCents = 0;
+  let dpTjCents = 0;
+  let dpTrCents = 0;
+  let dpTotalCents = 0;
   for (const d of debtRows) {
-    debtTotals[d.metodo_pago] = round2(debtTotals[d.metodo_pago] + d.monto);
-    debtTotals.total = round2(debtTotals.total + d.monto);
+    const c = dbAmountToCents(d.monto);
+    if (d.metodo_pago === 'efectivo') dpEfCents += c;
+    else if (d.metodo_pago === 'tarjeta') dpTjCents += c;
+    else if (d.metodo_pago === 'transferencia') dpTrCents += c;
+    dpTotalCents += c;
   }
+  const debtTotals = {
+    efectivo: fromCents(dpEfCents),
+    tarjeta: fromCents(dpTjCents),
+    transferencia: fromCents(dpTrCents),
+    total: fromCents(dpTotalCents),
+  };
+
+  // F05: Immutable refund outflows dated on the cancellation day
+  const refundRowsRaw = db
+    .prepare(
+      `SELECT ca.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres, t.folio AS ticket_folio
+       FROM cash_adjustments ca
+       LEFT JOIN patients p ON p.id = ca.patient_id
+       LEFT JOIN tickets t ON t.id = ca.ticket_id
+       WHERE ca.fecha >= ? AND ca.fecha <= ?
+       ORDER BY ca.fecha DESC, ca.id DESC`
+    )
+    .all(from, to) as CashAdjustmentRecord[];
+
+  let refEfCents = 0;
+  let refTjCents = 0;
+  let refTrCents = 0;
+  let refTotalCents = 0;
+  const refunds: CashAdjustmentRecord[] = refundRowsRaw.map((r) => {
+    const b = parseBreakdown(r.desglose_pago_json, r.metodo_pago, r.monto);
+    refEfCents += dbAmountToCents(b.efectivo);
+    refTjCents += dbAmountToCents(b.tarjeta);
+    refTrCents += dbAmountToCents(b.transferencia);
+    refTotalCents += dbAmountToCents(r.monto);
+    return { ...r, desglose_pago: b };
+  });
+  const refundTotals = {
+    efectivo: fromCents(refEfCents),
+    tarjeta: fromCents(refTjCents),
+    transferencia: fromCents(refTrCents),
+    total: fromCents(refTotalCents),
+  };
 
   const expenseRows = db
     .prepare('SELECT * FROM expenses WHERE fecha >= ? AND fecha <= ? ORDER BY fecha DESC, id DESC')
     .all(from, to) as ExpenseRecord[];
 
-  const expenseTotals = { efectivo: 0, tarjeta: 0, transferencia: 0, total: 0 };
-  const expByCat = new Map<string, number>();
+  let expEfCents = 0;
+  let expTjCents = 0;
+  let expTrCents = 0;
+  let expTotalCents = 0;
+  const expByCatCents = new Map<string, number>();
   for (const e of expenseRows) {
-    expenseTotals[e.metodo_pago] = round2(expenseTotals[e.metodo_pago] + e.monto);
-    expenseTotals.total = round2(expenseTotals.total + e.monto);
-    expByCat.set(e.categoria, round2((expByCat.get(e.categoria) ?? 0) + e.monto));
+    const c = dbAmountToCents(e.monto);
+    if (e.metodo_pago === 'efectivo') expEfCents += c;
+    else if (e.metodo_pago === 'tarjeta') expTjCents += c;
+    else if (e.metodo_pago === 'transferencia') expTrCents += c;
+    expTotalCents += c;
+    expByCatCents.set(e.categoria, (expByCatCents.get(e.categoria) ?? 0) + c);
   }
+  const expenseTotals = {
+    efectivo: fromCents(expEfCents),
+    tarjeta: fromCents(expTjCents),
+    transferencia: fromCents(expTrCents),
+    total: fromCents(expTotalCents),
+  };
+
+  const ingEfCents = tkEfCents + dpEfCents;
+  const ingTjCents = tkTjCents + dpTjCents;
+  const ingTrCents = tkTrCents + dpTrCents;
+  const ingTotalCents = tkTotalCents + dpTotalCents;
 
   const ingresosTotales = {
-    efectivo: round2(ticketTotals.efectivo + debtTotals.efectivo),
-    tarjeta: round2(ticketTotals.tarjeta + debtTotals.tarjeta),
-    transferencia: round2(ticketTotals.transferencia + debtTotals.transferencia),
-    total: round2(ticketTotals.total + debtTotals.total),
+    efectivo: fromCents(ingEfCents),
+    tarjeta: fromCents(ingTjCents),
+    transferencia: fromCents(ingTrCents),
+    total: fromCents(ingTotalCents),
   };
 
   const balanceNeto = {
-    efectivo: round2(ingresosTotales.efectivo - expenseTotals.efectivo),
-    tarjeta: round2(ingresosTotales.tarjeta - expenseTotals.tarjeta),
-    transferencia: round2(ingresosTotales.transferencia - expenseTotals.transferencia),
-    total: round2(ingresosTotales.total - expenseTotals.total),
+    efectivo: fromCents(ingEfCents - refEfCents - expEfCents),
+    tarjeta: fromCents(ingTjCents - refTjCents - expTjCents),
+    transferencia: fromCents(ingTrCents - refTrCents - expTrCents),
+    total: fromCents(ingTotalCents - refTotalCents - expTotalCents),
   };
 
   const pendingRow = db
@@ -1577,15 +2500,22 @@ function computeCashRegisterData(from: string, to: string) {
     tickets_count: activeTicketRows.length,
     voided_tickets_count: voidedCount,
     debt_payments_count: debtRows.length,
+    refunds_count: refunds.length,
     expenses_count: expenseRows.length,
     ingresos_tickets: ticketTotals,
     ingresos_abonos: debtTotals,
     ingresos_totales: ingresosTotales,
+    devoluciones: refundTotals,
+    refundTotals,
+    refunds,
+    ventas_netas_activas: ventasActivas,
+    ventasActivas,
     gastos: expenseTotals,
     balance_neto: balanceNeto,
+    caja_neta: balanceNeto,
     adeudos_pendientes_totales: round2(pendingRow.total_debt ?? 0),
-    gastos_por_categoria: Array.from(expByCat.entries())
-      .map(([categoria, total]) => ({ categoria, total }))
+    gastos_por_categoria: Array.from(expByCatCents.entries())
+      .map(([categoria, cents]) => ({ categoria, total: fromCents(cents) }))
       .sort((a, b) => b.total - a.total),
   };
 
@@ -1593,6 +2523,7 @@ function computeCashRegisterData(from: string, to: string) {
     summary,
     tickets: allTicketRows.map(hydrateTicket),
     debtPayments: debtRows,
+    refunds,
     expenses: expenseRows,
   };
 }
@@ -1664,7 +2595,7 @@ router.get('/cash-register/csv', (req, res) => {
   lines.push(['RESUMEN', 'Efectivo', 'Tarjeta', 'Transferencia', 'Total'].map(csvCell).join(','));
   lines.push(
     [
-      'Ingresos por cobros (activos)',
+      'Ingresos por cobros (caja)',
       summary.ingresos_tickets.efectivo.toFixed(2),
       summary.ingresos_tickets.tarjeta.toFixed(2),
       summary.ingresos_tickets.transferencia.toFixed(2),
@@ -1689,6 +2620,17 @@ router.get('/cash-register/csv', (req, res) => {
       summary.ingresos_totales.total.toFixed(2),
     ].join(',')
   );
+  if (summary.devoluciones.total > 0) {
+    lines.push(
+      [
+        'Devoluciones y cancelaciones',
+        (-summary.devoluciones.efectivo).toFixed(2),
+        (-summary.devoluciones.tarjeta).toFixed(2),
+        (-summary.devoluciones.transferencia).toFixed(2),
+        (-summary.devoluciones.total).toFixed(2),
+      ].join(',')
+    );
+  }
   lines.push(
     [
       'Gastos del periodo',

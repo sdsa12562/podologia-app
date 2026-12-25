@@ -92,6 +92,13 @@ export interface VisitCompletePdfTicketInfo {
   items: TicketItemRecord[];
 }
 
+export interface VisitCompletePdfTicketsSummary {
+  count: number;
+  total: number;
+  monto_pagado: number;
+  saldo_generado: number;
+}
+
 export interface VisitCompletePdfInput {
   patient: PatientRecord;
   visit: VisitRecord;
@@ -101,6 +108,8 @@ export interface VisitCompletePdfInput {
   comparisons: VisitCompletePdfComparisonItem[];
   riskAssessment: VisitCompleteRiskAssessmentRow | null;
   linkedTicket: VisitCompletePdfTicketInfo | null;
+  linkedTickets?: VisitCompletePdfTicketInfo[];
+  linkedTicketsSummary?: VisitCompletePdfTicketsSummary;
   profesionalNombre: string;
   draftedByName?: string | null;
   estadoClinico?: 'firmada' | 'borrador' | 'historica';
@@ -653,29 +662,77 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       }
     }
 
-    // 10. Linked Billing Ticket Summary (if billed)
-    if (input.linkedTicket) {
-      const tk = input.linkedTicket;
-      drawSectionHeading(`Cobro Asociado (${tk.folio})`);
-      ensureSpace(46);
-      const itemSummary = tk.items.map((it) => `${it.cantidad}× ${it.descripcion}`).join(' • ');
-      const tkText = sanitizePdfText(
-        `Folio: ${tk.folio}  |  Método: ${tk.metodo_pago.toUpperCase()}  |  Total: ${formatMxn(
-          tk.total
-        )}  |  Pagado: ${formatMxn(tk.monto_pagado)}${
-          tk.saldo_generado > 0 ? `  |  Saldo: ${formatMxn(tk.saldo_generado)}` : ''
-        }\nConceptos: ${itemSummary}`
+    // 10. Linked Billing Ticket(s) Summary (F08: render ALL active linked tickets + combined total)
+    const allLinkedTickets: VisitCompletePdfTicketInfo[] =
+      input.linkedTickets && input.linkedTickets.length > 0
+        ? input.linkedTickets
+        : input.linkedTicket
+          ? [input.linkedTicket]
+          : [];
+
+    if (allLinkedTickets.length > 0) {
+      const combined = input.linkedTicketsSummary ?? {
+        count: allLinkedTickets.length,
+        total:
+          allLinkedTickets.reduce((s, t) => s + Math.round((Number(t.total) || 0) * 100), 0) / 100,
+        monto_pagado:
+          allLinkedTickets.reduce((s, t) => s + Math.round((Number(t.monto_pagado) || 0) * 100), 0) /
+          100,
+        saldo_generado:
+          allLinkedTickets.reduce(
+            (s, t) => s + Math.round((Number(t.saldo_generado) || 0) * 100),
+            0
+          ) / 100,
+      };
+
+      drawSectionHeading(
+        allLinkedTickets.length === 1
+          ? `Cobro Asociado (${allLinkedTickets[0].folio})`
+          : `Cobros Asociados (${allLinkedTickets.length} comprobantes · Total: ${formatMxn(
+              combined.total
+            )})`
       );
-      doc.font('Helvetica').fontSize(8.5);
-      const tkH = Math.max(32, doc.heightOfString(tkText, { width: pageWidth - 20 }) + 14);
-      const ty = doc.y;
-      doc.roundedRect(leftX, ty, pageWidth, tkH, 5).fillAndStroke('#ecfdf5', '#6ee7b7');
-      doc
-        .fillColor('#065f46')
-        .font('Helvetica')
-        .fontSize(8.5)
-        .text(tkText, leftX + 10, ty + 7, { width: pageWidth - 20 });
-      doc.y = ty + tkH + 8;
+
+      for (const tk of allLinkedTickets) {
+        ensureSpace(46);
+        const itemSummary = tk.items.map((it) => `${it.cantidad}× ${it.descripcion}`).join(' • ');
+        const tkText = sanitizePdfText(
+          `Folio: ${tk.folio} (${tk.fecha})  |  Método: ${tk.metodo_pago.toUpperCase()}  |  Total: ${formatMxn(
+            tk.total
+          )}  |  Pagado: ${formatMxn(tk.monto_pagado)}${
+            tk.saldo_generado > 0 ? `  |  Saldo: ${formatMxn(tk.saldo_generado)}` : ''
+          }\nConceptos: ${itemSummary}`
+        );
+        doc.font('Helvetica').fontSize(8.5);
+        const tkH = Math.max(32, doc.heightOfString(tkText, { width: pageWidth - 20 }) + 14);
+        const ty = doc.y;
+        doc.roundedRect(leftX, ty, pageWidth, tkH, 5).fillAndStroke('#ecfdf5', '#6ee7b7');
+        doc
+          .fillColor('#065f46')
+          .font('Helvetica')
+          .fontSize(8.5)
+          .text(tkText, leftX + 10, ty + 7, { width: pageWidth - 20 });
+        doc.y = ty + tkH + 6;
+      }
+
+      if (allLinkedTickets.length > 1) {
+        ensureSpace(26);
+        const sumY = doc.y;
+        const sumText = sanitizePdfText(
+          `Resumen combinado (${combined.count} comprobantes activos):  Total: ${formatMxn(
+            combined.total
+          )}  |  Pagado: ${formatMxn(combined.monto_pagado)}${
+            combined.saldo_generado > 0 ? `  |  Saldo generado: ${formatMxn(combined.saldo_generado)}` : ''
+          }`
+        );
+        doc.roundedRect(leftX, sumY, pageWidth, 22, 4).fillAndStroke('#d1fae5', '#34d399');
+        doc
+          .fillColor('#064e3b')
+          .font('Helvetica-Bold')
+          .fontSize(8.5)
+          .text(sumText, leftX + 10, sumY + 6, { width: pageWidth - 20 });
+        doc.y = sumY + 28;
+      }
     }
 
     // 11. Unified Signature Block + Footer

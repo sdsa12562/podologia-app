@@ -110,6 +110,7 @@ function enrichPatientStatus(
   const isActive = Boolean(lastVisit && lastVisit >= cutoffs.threeMonthsAgoIso);
   const isActiveWithinYear = Boolean(lastVisit && lastVisit >= cutoffs.oneYearAgoIso);
   const isAutoVip = isActiveWithinYear && visitsThisYear >= 3 ? 1 : 0;
+  const isManualVip = Number(patient.vip_manual ?? 0) === 1 ? 1 : 0;
   const computedAge = computeAgeFromDob(patient.fecha_nacimiento);
 
   return {
@@ -119,7 +120,7 @@ function enrichPatientStatus(
     visits_current_year: visitsThisYear,
     estado_expediente: isActive ? 'activo' : 'inactivo',
     is_auto_vip: isAutoVip,
-    es_vip: patient.es_vip === 1 || isAutoVip === 1 ? 1 : 0,
+    es_vip: isManualVip === 1 || isAutoVip === 1 ? 1 : 0,
   };
 }
 
@@ -834,11 +835,32 @@ router.put('/:id', (req, res) => {
   data.whatsapp_opt_out = existing.whatsapp_opt_out;
 
   let nextVipManual = existing.vip_manual;
-  if (data.es_vip === 1 && existing.es_vip !== 1) {
+  if (rawBody.vip_manual !== undefined) {
+    nextVipManual = toBooleanInt(rawBody.vip_manual);
+  } else if (data.es_vip === 1 && existing.es_vip !== 1) {
     nextVipManual = 1;
   } else if (data.es_vip === 0) {
     nextVipManual = 0;
   }
+
+  const cutoffsForSave = getDateCutoffs();
+  const visitVipStats = db
+    .prepare(
+      `SELECT
+        (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = @id AND ${completedVisitSql('v')}) AS last_visit_date,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id = @id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) AS visits_current_year`
+    )
+    .get({
+      id,
+      yearStartIso: cutoffsForSave.yearStartIso,
+      yearEndIso: cutoffsForSave.yearEndIso,
+    }) as { last_visit_date: string | null; visits_current_year: number };
+  const isAutoVipNow =
+    Boolean(visitVipStats.last_visit_date && visitVipStats.last_visit_date >= cutoffsForSave.oneYearAgoIso) &&
+    Number(visitVipStats.visits_current_year ?? 0) >= 3
+      ? 1
+      : 0;
+  data.es_vip = nextVipManual === 1 || isAutoVipNow === 1 ? 1 : 0;
 
   db.prepare(
     `UPDATE patients SET
