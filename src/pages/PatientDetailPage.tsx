@@ -403,11 +403,7 @@ export function PatientDetailPage({
       setEvolution(evolutionData);
       if (initialTabPatientRef.current !== patientId) {
         initialTabPatientRef.current = patientId;
-        if (evolutionData && evolutionData.summary.completed_visits_count >= 1) {
-          setActiveTab('evolution');
-        } else {
-          setActiveTab('visits');
-        }
+        setActiveTab('visits');
       }
       setExpandedRiskIds(
         riskData.assessments.length > 0 ? new Set([riskData.assessments[0].id]) : new Set()
@@ -885,7 +881,7 @@ export function PatientDetailPage({
             }}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-800"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Stethoscope className="h-3.5 w-3.5" />
             <span>Nueva consulta</span>
           </button>
         </div>
@@ -974,7 +970,7 @@ export function PatientDetailPage({
             }}
             className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-3.5 py-2 text-center text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98]"
           >
-            <Plus className="h-4 w-4 shrink-0" />
+            <Stethoscope className="h-4 w-4 shrink-0" />
             <span className="truncate">Nueva consulta</span>
           </button>
 
@@ -1255,21 +1251,21 @@ export function PatientDetailPage({
         className="relative flex items-center gap-1 overflow-x-auto border-b border-slate-200"
       >
         {(() => {
-          const completedCount = evolution?.summary.completed_visits_count ?? 0;
-          const evolutionTab = {
-            id: 'evolution' as const,
-            label: 'Evolución',
-            count: evolution ? evolution.foot_map.counts.total : null,
-            icon: TrendingUp,
-          };
           const visitsTab = {
             id: 'visits' as const,
             label: 'Consultas clínicas',
             count: visits.length,
             icon: ClipboardList,
           };
+          const evolutionTab = {
+            id: 'evolution' as const,
+            label: 'Evolución',
+            count: evolution ? evolution.foot_map.counts.total : null,
+            icon: TrendingUp,
+          };
           const tabsList = [
-            ...(completedCount >= 1 ? [evolutionTab, visitsTab] : [visitsTab, evolutionTab]),
+            visitsTab,
+            evolutionTab,
             {
               id: 'risk' as const,
               label: 'Factor de Riesgo',

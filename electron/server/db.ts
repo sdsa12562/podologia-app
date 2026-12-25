@@ -408,7 +408,7 @@ CREATE TABLE IF NOT EXISTS podograma_finding_resolutions (
   view TEXT CHECK(view IN ('dorsal', 'plantar')) NOT NULL,
   zone TEXT NOT NULL,
   finding_type TEXT NOT NULL,
-  status TEXT CHECK(status IN ('resuelto', 'reabierto')) NOT NULL DEFAULT 'resuelto',
+  status TEXT CHECK(status IN ('resuelto', 'reabierto', 'persistente', 'pendiente_reevaluacion')) NOT NULL DEFAULT 'resuelto',
   resolved_by INTEGER REFERENCES users(id),
   resolved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
@@ -871,6 +871,40 @@ function ensureSchemaMigrations(db: Database.Database): void {
   db.prepare(
     "UPDATE users SET nombre_completo = 'Dinorah Salas Blancarte' WHERE username = 'podologa' AND nombre_completo = 'Podóloga Titular'"
   ).run();
+
+  // Upgrade podograma_finding_resolutions CHECK constraint if created by v1.6.0 (adding 'persistente' & 'pendiente_reevaluacion')
+  const resTableDdl = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'podograma_finding_resolutions'"
+    )
+    .get() as { sql?: string } | undefined;
+  if (resTableDdl?.sql && !resTableDdl.sql.includes('persistente')) {
+    const migrateResTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE podograma_finding_resolutions_v161 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          foot TEXT CHECK(foot IN ('izquierdo', 'derecho')) NOT NULL,
+          view TEXT CHECK(view IN ('dorsal', 'plantar')) NOT NULL,
+          zone TEXT NOT NULL,
+          finding_type TEXT NOT NULL,
+          status TEXT CHECK(status IN ('resuelto', 'reabierto', 'persistente', 'pendiente_reevaluacion')) NOT NULL DEFAULT 'resuelto',
+          resolved_by INTEGER REFERENCES users(id),
+          resolved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+          source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
+          nota TEXT,
+          UNIQUE(patient_id, foot, view, zone, finding_type)
+        );
+        INSERT INTO podograma_finding_resolutions_v161
+          (id, patient_id, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota)
+        SELECT id, patient_id, foot, view, zone, finding_type, status, resolved_by, resolved_at, source_visit_id, nota
+        FROM podograma_finding_resolutions;
+        DROP TABLE podograma_finding_resolutions;
+        ALTER TABLE podograma_finding_resolutions_v161 RENAME TO podograma_finding_resolutions;
+      `);
+    });
+    migrateResTx();
+  }
 
   // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:
   // 1) Recalculate patients.consultas_completadas strictly from completed clinical visits.

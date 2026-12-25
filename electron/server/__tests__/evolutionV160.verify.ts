@@ -489,7 +489,46 @@ async function runEvolutionV160Verification(): Promise<void> {
       { method: 'DELETE', headers: podHeaders }
     );
     assert.strictEqual(delOwnRes.status, 200);
-    console.log('[evolution-v160] PASS #2: Resolution RBAC, cross-patient scoping & recurrence reactivation verified.');
+
+    // Manual Persistente and Pendiente de reevaluación toggles by podóloga (v1.6.1)
+    const markPersistRes = await fetch(`${baseUrl}/api/patients/${patA.id}/evolution/resolutions`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        foot: 'izquierdo',
+        view: 'plantar',
+        zone: 'Talón / Calcáneo',
+        finding_type: 'xerosis',
+        status: 'persistente',
+      }),
+    });
+    assert.strictEqual(markPersistRes.status, 200);
+    const markPersistJson = (await markPersistRes.json()) as { evolution: PatientEvolutionPayload };
+    assert.strictEqual(
+      markPersistJson.evolution.foot_map.findings.find((f) => f.finding_type === 'xerosis')?.status,
+      'persistente',
+      'Podóloga manual persistente status must apply immediately'
+    );
+
+    const markReevalRes = await fetch(`${baseUrl}/api/patients/${patA.id}/evolution/resolutions`, {
+      method: 'POST',
+      headers: podHeaders,
+      body: JSON.stringify({
+        foot: 'izquierdo',
+        view: 'plantar',
+        zone: 'Talón / Calcáneo',
+        finding_type: 'xerosis',
+        status: 'pendiente_reevaluacion',
+      }),
+    });
+    assert.strictEqual(markReevalRes.status, 200);
+    const markReevalJson = (await markReevalRes.json()) as { evolution: PatientEvolutionPayload };
+    assert.strictEqual(
+      markReevalJson.evolution.foot_map.findings.find((f) => f.finding_type === 'xerosis')?.status,
+      'pendiente_reevaluacion',
+      'Podóloga manual pendiente_reevaluacion status must apply immediately'
+    );
+    console.log('[evolution-v160] PASS #2: Resolution RBAC, manual Persistente/Reevaluar toggles, cross-patient scoping & recurrence reactivation verified.');
 
     // =========================================================================
     // 4. Patient-facing PDF endpoint POST /api/patients/:id/evolution-pdf

@@ -49,9 +49,15 @@ export interface EvolutionPhotoItem {
   created_at: string;
 }
 
+export type EvolutionResolutionStatus =
+  | 'resuelto'
+  | 'reabierto'
+  | 'persistente'
+  | 'pendiente_reevaluacion';
+
 export interface EvolutionResolutionInfo {
   id: number;
-  status: 'resuelto' | 'reabierto';
+  status: EvolutionResolutionStatus;
   resolved_by: number | null;
   resolved_by_name: string | null;
   resolved_at: string;
@@ -277,7 +283,7 @@ interface ResolutionDbRow {
   view: PodogramaView;
   zone: string;
   finding_type: string;
-  status: 'resuelto' | 'reabierto';
+  status: EvolutionResolutionStatus;
   resolved_by: number | null;
   resolved_by_name: string | null;
   resolved_at: string;
@@ -614,22 +620,22 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         }
       : null;
 
-    // A clinician resolution stands ONLY if status === 'resuelto' AND the finding has NOT recurred
-    // in a newer completed visit after the resolution was recorded.
-    let isConfirmedResolved = false;
-    if (resRow && resRow.status === 'resuelto') {
-      const resolvedDateIso = (resRow.resolved_at || '').slice(0, 10);
-      const recurredByDate = Boolean(resolvedDateIso && acc.last_date > resolvedDateIso);
-      const recurredByVisitId =
-        resRow.source_visit_id !== null && acc.last_visit_id > resRow.source_visit_id;
-      if (!recurredByDate && !recurredByVisitId) {
-        isConfirmedResolved = true;
-      }
-    }
+    // A clinician status override ('resuelto', 'persistente', 'pendiente_reevaluacion') stands
+    // unless a 'resuelto' or 'pendiente_reevaluacion' finding recurred in a newer completed visit.
+    const resolvedDateIso = (resRow?.resolved_at || '').slice(0, 10);
+    const recurredByDate = Boolean(resRow && resolvedDateIso && acc.last_date > resolvedDateIso);
+    const recurredByVisitId = Boolean(
+      resRow && resRow.source_visit_id !== null && acc.last_visit_id > resRow.source_visit_id
+    );
+    const hasRecurred = recurredByDate || recurredByVisitId;
 
     let status: EvolutionFindingStatus;
-    if (isConfirmedResolved) {
+    if (resRow?.status === 'resuelto' && !hasRecurred) {
       status = 'resuelto';
+    } else if (resRow?.status === 'persistente') {
+      status = 'persistente';
+    } else if (resRow?.status === 'pendiente_reevaluacion' && !hasRecurred) {
+      status = 'pendiente_reevaluacion';
     } else if (acc.in_latest_visit && acc.in_prior_visit) {
       status = 'persistente';
     } else if (acc.in_latest_visit) {

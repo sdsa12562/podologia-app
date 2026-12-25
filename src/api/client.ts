@@ -1342,7 +1342,7 @@ export const apiClient = {
       view: 'dorsal' | 'plantar';
       zone: string;
       finding_type: string;
-      status: 'resuelto' | 'reabierto';
+      status: 'resuelto' | 'reabierto' | 'persistente' | 'pendiente_reevaluacion';
       source_visit_id?: number | null;
       nota?: string;
     }

@@ -1123,9 +1123,15 @@ export interface EvolutionPhotoItem {
   created_at: string;
 }
 
+export type EvolutionResolutionStatus =
+  | 'resuelto'
+  | 'reabierto'
+  | 'persistente'
+  | 'pendiente_reevaluacion';
+
 export interface EvolutionResolutionInfo {
   id: number;
-  status: 'resuelto' | 'reabierto';
+  status: EvolutionResolutionStatus;
   resolved_by: number | null;
   resolved_by_name: string | null;
   resolved_at: string;

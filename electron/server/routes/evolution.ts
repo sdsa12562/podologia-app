@@ -96,7 +96,15 @@ router.post('/:id/evolution/resolutions', (req, res) => {
   const view = body.view as PodogramaView;
   const rawZone = typeof body.zone === 'string' ? body.zone.trim() : '';
   const findingType = typeof body.finding_type === 'string' ? body.finding_type.trim() : '';
-  const status = body.status === 'reabierto' ? 'reabierto' : 'resuelto';
+  const rawStatus = typeof body.status === 'string' ? body.status.trim() : 'resuelto';
+  const ALLOWED_STATUSES = new Set(['resuelto', 'reabierto', 'persistente', 'pendiente_reevaluacion']);
+  if (!ALLOWED_STATUSES.has(rawStatus)) {
+    res.status(400).json({
+      error: 'Estado clínico inválido. Usa: resuelto, persistente, pendiente_reevaluacion o reabierto.',
+    });
+    return;
+  }
+  const status = rawStatus as 'resuelto' | 'reabierto' | 'persistente' | 'pendiente_reevaluacion';
   const nota = typeof body.nota === 'string' && body.nota.trim() ? body.nota.trim().slice(0, 500) : null;
 
   if (!VALID_FEET.has(foot) || !VALID_VIEWS.has(view) || !rawZone || !findingType) {
@@ -175,16 +183,19 @@ router.post('/:id/evolution/resolutions', (req, res) => {
     )
     .get(patientId, foot, view, zone, findingType) as { id: number };
 
+  const statusSummaryVerb: Record<typeof status, string> = {
+    resuelto: 'Confirmó resuelto',
+    persistente: 'Marcó como persistente',
+    pendiente_reevaluacion: 'Marcó para reevaluación',
+    reabierto: 'Reabrió',
+  };
   logActivity({
     user: req.user,
     module: 'podograma',
-    action: status === 'resuelto' ? 'confirm_finding_resolved' : 'reopen_finding',
+    action: status === 'resuelto' ? 'confirm_finding_resolved' : `mark_finding_${status}`,
     entityType: 'podograma_finding_resolution',
     entityId: saved.id,
-    summary:
-      status === 'resuelto'
-        ? `Confirmó resuelto hallazgo "${findingType}" en ${zone} (${foot}/${view}) de ${patient.apellidos}, ${patient.nombres}`
-        : `Reabrió hallazgo "${findingType}" en ${zone} (${foot}/${view}) de ${patient.apellidos}, ${patient.nombres}`,
+    summary: `${statusSummaryVerb[status]} hallazgo "${findingType}" en ${zone} (${foot}/${view}) de ${patient.apellidos}, ${patient.nombres}`,
     details: { patient_id: patientId, foot, view, zone, finding_type: findingType, status, nota },
   });
 
