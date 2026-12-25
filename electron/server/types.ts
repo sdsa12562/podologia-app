@@ -265,6 +265,9 @@ export interface AppointmentRecord {
   motivo: string | null;
   notas: string | null;
   external_uid?: string | null;
+  external_notes?: string | null;
+  sync_conflict?: number;
+  sync_conflict_reason?: string | null;
   created_at: string;
 }
 

@@ -1045,6 +1045,8 @@ export const apiClient = {
     updated: number;
     matchedPatients: number;
     skippedDuplicates: number;
+    conflicts?: number;
+    warnings?: string[];
     totalParsed: number;
   }> {
     return request('/api/appointments/confirmafy/sync', {

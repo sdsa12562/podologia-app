@@ -1012,6 +1012,15 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!apptColNames.has('external_uid')) {
     db.exec('ALTER TABLE appointments ADD COLUMN external_uid TEXT');
   }
+  if (!apptColNames.has('sync_conflict')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN sync_conflict INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!apptColNames.has('sync_conflict_reason')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN sync_conflict_reason TEXT');
+  }
+  if (!apptColNames.has('external_notes')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN external_notes TEXT');
+  }
 
   const visitCols = db.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
   const visitColNames = new Set(visitCols.map((c) => c.name));

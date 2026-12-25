@@ -26,6 +26,7 @@ export interface ActiveMobileTarget {
   momento: PhotoMoment;
   patientName: string;
   updatedAt: string;
+  revision: number;
 }
 
 interface BridgeSession {
@@ -43,28 +44,57 @@ interface BridgeSession {
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for per-modal tracking handles
 const DEFAULT_BRIDGE_PORT = 3457;
-const MAX_OCR_INBOX = 25;
+const MAX_OCR_INBOX = 20;
+const MAX_OCR_BYTES = 25 * 1024 * 1024; // 25 MB cap per inbox/session
+const OCR_SCAN_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for unscoped/session OCR scans
 
 const sessions = new Map<string, BridgeSession>();
 let ocrInbox: MobileOcrFile[] = [];
 const visitInbox = new Map<number, VisitPhotoRecord[]>();
 
-let activeTarget: ActiveMobileTarget = {
+let activeTargetRevision = 1;
+let activeTarget: ActiveMobileTarget | null = {
   target: 'ocr',
   momento: 'antes',
   patientName: 'Escáner OCR',
   updatedAt: new Date().toISOString(),
+  revision: activeTargetRevision,
 };
 
 let lanServer: http.Server | null = null;
 let lanPort: number | null = null;
+
+function pruneAndCapOcrList(list: MobileOcrFile[], nowMs = Date.now()): MobileOcrFile[] {
+  const fresh = list.filter((item) => {
+    const ts = Date.parse(item.receivedAt);
+    return Number.isFinite(ts) && ts + OCR_SCAN_TTL_MS > nowMs;
+  });
+
+  // Enforce max item count (evict oldest first)
+  let trimmed = fresh.length > MAX_OCR_INBOX ? fresh.slice(-MAX_OCR_INBOX) : fresh;
+
+  // Enforce max total byte cap (evict oldest first)
+  let totalBytes = trimmed.reduce((sum, f) => sum + Buffer.byteLength(f.dataUrl, 'utf8'), 0);
+  while (totalBytes > MAX_OCR_BYTES && trimmed.length > 1) {
+    const removed = trimmed.shift();
+    if (removed) {
+      totalBytes -= Buffer.byteLength(removed.dataUrl, 'utf8');
+    }
+  }
+  return trimmed;
+}
 
 function pruneExpiredSessions(): void {
   const now = Date.now();
   for (const [id, session] of sessions.entries()) {
     if (session.expiresAt <= now) {
       sessions.delete(id);
+    } else if (session.ocrFiles.length > 0) {
+      session.ocrFiles = pruneAndCapOcrList(session.ocrFiles, now);
     }
+  }
+  if (ocrInbox.length > 0) {
+    ocrInbox = pruneAndCapOcrList(ocrInbox, now);
   }
 }
 
@@ -210,11 +240,16 @@ function saveVisitPhotoFromBridge(params: {
   return created;
 }
 
+/**
+ * M02: Enqueues an OCR scan without ever duplicating unscoped scans across multiple concurrent sessions,
+ * while enforcing per-list item count (MAX_OCR_INBOX), total byte cap (25 MB), and 30-min TTL.
+ */
 function enqueueOcrFileFromBridge(params: {
   name: string;
   parsed: { ext: string; mime: string; buffer: Buffer };
   session?: BridgeSession;
 }): MobileOcrFile {
+  pruneExpiredSessions();
   const ocrFile: MobileOcrFile = {
     id: crypto.randomUUID(),
     name: params.name,
@@ -225,18 +260,24 @@ function enqueueOcrFileFromBridge(params: {
 
   if (params.session) {
     params.session.ocrFiles.push(ocrFile);
-  } else {
-    for (const s of sessions.values()) {
-      if (s.target === 'ocr') {
-        s.ocrFiles.push(ocrFile);
-      }
-    }
+    params.session.ocrFiles = pruneAndCapOcrList(params.session.ocrFiles);
+    return ocrFile;
   }
 
-  ocrInbox.push(ocrFile);
-  if (ocrInbox.length > MAX_OCR_INBOX) {
-    ocrInbox = ocrInbox.slice(-MAX_OCR_INBOX);
+  const now = Date.now();
+  const activeOcrSessions = Array.from(sessions.values()).filter(
+    (s) => s.target === 'ocr' && s.expiresAt > now
+  );
+
+  if (activeOcrSessions.length === 1) {
+    activeOcrSessions[0].ocrFiles.push(ocrFile);
+    activeOcrSessions[0].ocrFiles = pruneAndCapOcrList(activeOcrSessions[0].ocrFiles, now);
+    return ocrFile;
   }
+
+  // 0 or >1 concurrent OCR sessions open: keep ONLY in unassigned ocrInbox (never duplicate across sessions!)
+  ocrInbox.push(ocrFile);
+  ocrInbox = pruneAndCapOcrList(ocrInbox, now);
   return ocrFile;
 }
 
@@ -388,6 +429,7 @@ function buildPersistentMobileHtml(): string {
         momento: at.momento || 'antes',
         patientName: at.patientName || 'Escáner OCR',
         targetUpdatedAt: at.updatedAt || '',
+        targetRevision: typeof at.revision === 'number' ? at.revision : null,
       };
     }
 
@@ -481,7 +523,14 @@ function buildPersistentMobileHtml(): string {
         const at = ctx.activeTarget;
         activeTargetDesc.textContent = '';
         const titleStrong = document.createElement('strong');
-        if (at && at.target === 'visit') {
+        if (!at) {
+          titleStrong.textContent = 'Sin destino activo en la PC';
+          activeTargetDesc.appendChild(titleStrong);
+          activeTargetDesc.appendChild(document.createElement('br'));
+          activeTargetDesc.appendChild(
+            document.createTextNode('Abre una consulta en la PC o cambia a la pestaña Consulta / Escáner OCR.')
+          );
+        } else if (at.target === 'visit') {
           titleStrong.textContent = 'Foto de consulta (' + String(at.momento || 'antes').toUpperCase() + ')';
           activeTargetDesc.appendChild(titleStrong);
           activeTargetDesc.appendChild(document.createElement('br'));
@@ -491,7 +540,7 @@ function buildPersistentMobileHtml(): string {
           activeTargetDesc.appendChild(titleStrong);
           activeTargetDesc.appendChild(document.createElement('br'));
           activeTargetDesc.appendChild(
-            document.createTextNode('Paciente: ' + String((at && at.patientName) || 'Escáner OCR'))
+            document.createTextNode('Paciente: ' + String(at.patientName || 'Escáner OCR'))
           );
         }
 
@@ -607,6 +656,9 @@ function buildPersistentMobileHtml(): string {
         payloadBase.pinnedPatientId = pinnedDestination.patientId;
         payloadBase.pinnedMomento = pinnedDestination.momento;
         payloadBase.pinnedTargetUpdatedAt = pinnedDestination.targetUpdatedAt;
+        payloadBase.targetVisitId = pinnedDestination.visitId;
+        payloadBase.targetPatientId = pinnedDestination.patientId;
+        payloadBase.targetRevision = pinnedDestination.targetRevision;
         if (forcePinned) {
           payloadBase.forcePinned = true;
         }
@@ -631,17 +683,22 @@ function buildPersistentMobileHtml(): string {
           });
           const data = await res.json();
           if (res.status === 409) {
+            await refreshContext();
             statusEl.className = 'err';
             statusEl.textContent =
               '⚠️ ' +
               (data.error || 'La PC cambió de paciente/consulta durante el envío.') +
               ' Revisa la pantalla de la PC antes de reintentar.';
-            const keepOriginal = window.confirm(
-              (data.error || 'La PC cambió de paciente/consulta.') +
-                '\\n\\nPulsa Aceptar para enviar las fotos restantes al destino original (' +
-                (pinnedDestination ? pinnedDestination.patientName : 'original') +
-                '), o Cancelar para actualizar al nuevo paciente activo.'
-            );
+            const keepOriginal =
+              pinnedDestination &&
+              pinnedDestination.visitId &&
+              data.code === 'TARGET_CHANGED' &&
+              window.confirm(
+                (data.error || 'La PC cambió de paciente/consulta.') +
+                  '\\n\\nPulsa Aceptar para enviar las fotos restantes al destino original (' +
+                  (pinnedDestination ? pinnedDestination.patientName : 'original') +
+                  '), o Cancelar para actualizar al nuevo paciente activo.'
+              );
             if (keepOriginal) {
               await dispatchPendingBatch(true);
               return;
@@ -750,7 +807,7 @@ export async function ensureLanBridgeServer(): Promise<number> {
     });
   });
 
-  bridgeApp.post('/mobile/api/upload', (req, res) => {
+  const handleMobileUpload: express.RequestHandler = (req, res) => {
     const token = extractPairTokenFromRequest(req);
     if (!isValidPairToken(token)) {
       res.status(401).json({ error: 'Celular no vinculado o código revocado. Escanea el QR en la PC.' });
@@ -772,6 +829,19 @@ export async function ensureLanBridgeServer(): Promise<number> {
         ? body.name.trim()
         : `celular_${Date.now()}.${parsed.ext}`;
 
+    const parseOptPositiveInt = (v: unknown): number | null => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isInteger(n) && n > 0 ? n : null;
+    };
+
+    const reqTargetRevision = parseOptPositiveInt(body.targetRevision);
+    const reqTargetPatientId =
+      parseOptPositiveInt(body.targetPatientId) ?? parseOptPositiveInt(body.pinnedPatientId);
+    const reqTargetVisitId =
+      parseOptPositiveInt(body.targetVisitId) ?? parseOptPositiveInt(body.pinnedVisitId);
+    const forcePinned = body.forcePinned === true;
+
     // Resolve final target (visit vs OCR)
     let resolvedTarget: 'visit' | 'ocr' = 'ocr';
     let visitId: number | undefined;
@@ -780,7 +850,23 @@ export async function ensureLanBridgeServer(): Promise<number> {
     let destinationLabel = 'Escáner OCR';
 
     if (mode === 'visit') {
-      const requestedVisitId = Number(body.visitId);
+      const requestedVisitId = parseOptPositiveInt(body.visitId) ?? reqTargetVisitId;
+      if (!requestedVisitId) {
+        res.status(400).json({ error: 'Selecciona una consulta válida antes de enviar.' });
+        return;
+      }
+      if (
+        reqTargetRevision !== null &&
+        (!activeTarget || activeTarget.revision !== reqTargetRevision)
+      ) {
+        res.status(409).json({
+          error: 'El destino activo de la computadora cambió antes de subir la fotografía. Actualiza la pantalla e intenta de nuevo.',
+          code: 'TARGET_CHANGED',
+          currentTarget: activeTarget,
+          currentRevision: activeTargetRevision,
+        });
+        return;
+      }
       const db = getDb();
       const row = db
         .prepare(
@@ -796,6 +882,13 @@ export async function ensureLanBridgeServer(): Promise<number> {
         res.status(404).json({ error: 'No se encontró la consulta seleccionada.' });
         return;
       }
+      if (reqTargetPatientId !== null && row.patient_id !== reqTargetPatientId) {
+        res.status(409).json({
+          error: 'La consulta seleccionada no corresponde al paciente fijado.',
+          code: 'PATIENT_MISMATCH',
+        });
+        return;
+      }
       resolvedTarget = 'visit';
       visitId = row.id;
       patientId = row.patient_id;
@@ -805,42 +898,59 @@ export async function ensureLanBridgeServer(): Promise<number> {
     } else if (mode === 'active') {
       const pinnedTarget =
         body.pinnedTarget === 'visit' || body.pinnedTarget === 'ocr' ? body.pinnedTarget : null;
-      const pinnedVisitIdRaw =
-        body.pinnedVisitId !== undefined && body.pinnedVisitId !== null && body.pinnedVisitId !== ''
-          ? Number(body.pinnedVisitId)
-          : null;
-      const pinnedVisitId =
-        pinnedVisitIdRaw && Number.isInteger(pinnedVisitIdRaw) && pinnedVisitIdRaw > 0
-          ? pinnedVisitIdRaw
-          : null;
       const pinnedMomento: PhotoMoment =
         body.pinnedMomento === 'despues' || body.pinnedMomento === 'seguimiento'
           ? body.pinnedMomento
           : body.pinnedMomento === 'antes'
             ? 'antes'
-            : activeTarget.momento;
+            : activeTarget?.momento ?? 'antes';
       const pinnedUpdatedAt =
         typeof body.pinnedTargetUpdatedAt === 'string' ? body.pinnedTargetUpdatedAt.trim() : '';
-      const forcePinned = body.forcePinned === true;
 
-      if (pinnedTarget) {
+      // M01: Enforce targetRevision whenever supplied
+      if (
+        reqTargetRevision !== null &&
+        (!activeTarget || activeTarget.revision !== reqTargetRevision) &&
+        !forcePinned
+      ) {
+        res.status(409).json({
+          error: activeTarget
+            ? `La computadora cambió el destino activo a "${activeTarget.patientName}". Actualiza antes de enviar para no mezclar fotos entre pacientes.`
+            : 'No hay ningún destino activo en la computadora (la consulta anterior se cerró o dejó de ser válida).',
+          code: 'TARGET_CHANGED',
+          currentTarget: activeTarget,
+          currentRevision: activeTargetRevision,
+        });
+        return;
+      }
+
+      if (pinnedTarget || reqTargetVisitId !== null) {
+        const effectivePinnedTarget: 'visit' | 'ocr' =
+          pinnedTarget ?? (reqTargetVisitId !== null ? 'visit' : 'ocr');
         const switchedTarget =
-          activeTarget.target !== pinnedTarget ||
-          (pinnedTarget === 'visit' && pinnedVisitId !== null && activeTarget.visitId !== pinnedVisitId) ||
+          !activeTarget ||
+          activeTarget.target !== effectivePinnedTarget ||
+          (effectivePinnedTarget === 'visit' &&
+            reqTargetVisitId !== null &&
+            activeTarget.visitId !== reqTargetVisitId) ||
           (pinnedUpdatedAt !== '' &&
             activeTarget.updatedAt !== pinnedUpdatedAt &&
-            (activeTarget.target !== pinnedTarget || activeTarget.visitId !== pinnedVisitId));
+            (activeTarget.target !== effectivePinnedTarget ||
+              activeTarget.visitId !== reqTargetVisitId));
 
         if (switchedTarget && !forcePinned) {
           res.status(409).json({
-            error: `La computadora cambió el destino activo a "${activeTarget.patientName}". Confirma el destino antes de continuar para no mezclar fotos entre pacientes.`,
+            error: activeTarget
+              ? `La computadora cambió el destino activo a "${activeTarget.patientName}". Confirma el destino antes de continuar para no mezclar fotos entre pacientes.`
+              : 'No hay ningún destino activo en la computadora. Confirma el destino antes de enviar.',
             code: 'TARGET_CHANGED',
             currentTarget: activeTarget,
+            currentRevision: activeTargetRevision,
           });
           return;
         }
 
-        if (pinnedTarget === 'visit' && pinnedVisitId) {
+        if (effectivePinnedTarget === 'visit' && reqTargetVisitId) {
           const db = getDb();
           const row = db
             .prepare(
@@ -849,11 +959,18 @@ export async function ensureLanBridgeServer(): Promise<number> {
                INNER JOIN patients p ON p.id = v.patient_id
                WHERE v.id = ?`
             )
-            .get(pinnedVisitId) as
+            .get(reqTargetVisitId) as
             | { id: number; patient_id: number; apellidos: string; nombres: string }
             | undefined;
           if (!row) {
             res.status(404).json({ error: 'La consulta fijada ya no existe en el sistema.' });
+            return;
+          }
+          if (reqTargetPatientId !== null && row.patient_id !== reqTargetPatientId) {
+            res.status(409).json({
+              error: 'La consulta fijada ya no pertenece al paciente indicado.',
+              code: 'PATIENT_MISMATCH',
+            });
             return;
           }
           resolvedTarget = 'visit';
@@ -865,6 +982,15 @@ export async function ensureLanBridgeServer(): Promise<number> {
           resolvedTarget = 'ocr';
           destinationLabel = 'Escáner OCR';
         }
+      } else if (!activeTarget) {
+        res.status(409).json({
+          error:
+            'No hay ningún paciente ni consulta activa en la computadora. Selecciona una consulta en la PC antes de subir la fotografía.',
+          code: 'NO_ACTIVE_TARGET',
+          currentTarget: null,
+          currentRevision: activeTargetRevision,
+        });
+        return;
       } else if (activeTarget.target === 'visit' && activeTarget.visitId && activeTarget.patientId) {
         resolvedTarget = 'visit';
         visitId = activeTarget.visitId;
@@ -879,7 +1005,7 @@ export async function ensureLanBridgeServer(): Promise<number> {
       }
     } else {
       resolvedTarget = 'ocr';
-      destinationLabel = activeTarget.patientName
+      destinationLabel = activeTarget?.patientName
         ? `Escáner OCR (${activeTarget.patientName})`
         : 'Escáner OCR';
     }
@@ -905,7 +1031,10 @@ export async function ensureLanBridgeServer(): Promise<number> {
 
     const ocrFile = enqueueOcrFileFromBridge({ name: rawName, parsed });
     res.status(201).json({ ok: true, fileId: ocrFile.id, destinationLabel });
-  });
+  };
+
+  bridgeApp.post('/mobile/api/upload', handleMobileUpload);
+  bridgeApp.post('/mobile/upload', handleMobileUpload);
 
   // Backwards-compatible per-session endpoint (automatically upgrades phones with saved token to /mobile)
   bridgeApp.get('/upload/:token', (req, res) => {
@@ -993,6 +1122,14 @@ export function closeMobileBridgeServer(): void {
   sessions.clear();
   ocrInbox = [];
   visitInbox.clear();
+  activeTargetRevision = 1;
+  activeTarget = {
+    target: 'ocr',
+    momento: 'antes',
+    patientName: 'Escáner OCR',
+    updatedAt: new Date().toISOString(),
+    revision: activeTargetRevision,
+  };
   if (lanServer) {
     try {
       lanServer.close();
@@ -1008,8 +1145,9 @@ const router = Router();
 router.use(requireAuth);
 
 /**
- * Updates the active destination on the PC so an already-linked phone knows
- * automatically where to send photos (even without reopening the QR modal).
+ * M01: Updates the active destination on the PC with monotonic revision tracking.
+ * When switching to an invalid, nonexistent, or voided visit, IMMEDIATELY clears
+ * `activeTarget = null` and bumps revision so the prior patient's chart is NEVER left active!
  */
 router.post('/active-target', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1019,39 +1157,73 @@ router.post('/active-target', (req, res) => {
 
   if (target === 'visit') {
     const parsedVisitId = Number(body.visitId);
-    if (Number.isInteger(parsedVisitId) && parsedVisitId > 0) {
-      const db = getDb();
-      const visitRow = db
-        .prepare(
-          `SELECT v.id, v.patient_id, p.apellidos, p.nombres
-           FROM visits v
-           INNER JOIN patients p ON p.id = v.patient_id
-           WHERE v.id = ?`
-        )
-        .get(parsedVisitId) as
-        | { id: number; patient_id: number; apellidos: string; nombres: string }
-        | undefined;
-      if (visitRow) {
-        activeTarget = {
-          target: 'visit',
-          visitId: visitRow.id,
-          patientId: visitRow.patient_id,
-          momento,
-          patientName: `${visitRow.apellidos}, ${visitRow.nombres}`,
-          updatedAt: new Date().toISOString(),
-        };
-      }
+    if (!Number.isInteger(parsedVisitId) || parsedVisitId <= 0) {
+      activeTargetRevision += 1;
+      activeTarget = null;
+      res.status(400).json({
+        error: 'El identificador de consulta no es válido. Se limpió el destino activo del celular.',
+        activeTarget: null,
+        revision: activeTargetRevision,
+      });
+      return;
     }
+
+    const db = getDb();
+    const visitRow = db
+      .prepare(
+        `SELECT v.id, v.patient_id, COALESCE(v.anulada, 0) AS anulada, p.apellidos, p.nombres
+         FROM visits v
+         INNER JOIN patients p ON p.id = v.patient_id
+         WHERE v.id = ?`
+      )
+      .get(parsedVisitId) as
+      | { id: number; patient_id: number; anulada: number; apellidos: string; nombres: string }
+      | undefined;
+
+    if (!visitRow) {
+      activeTargetRevision += 1;
+      activeTarget = null;
+      res.status(404).json({
+        error: 'La consulta seleccionada no existe. Se limpió el destino activo del celular por seguridad.',
+        activeTarget: null,
+        revision: activeTargetRevision,
+      });
+      return;
+    }
+
+    if (visitRow.anulada === 1) {
+      activeTargetRevision += 1;
+      activeTarget = null;
+      res.status(409).json({
+        error: 'La consulta seleccionada está anulada y no acepta fotografías. Se limpió el destino activo del celular.',
+        activeTarget: null,
+        revision: activeTargetRevision,
+      });
+      return;
+    }
+
+    activeTargetRevision += 1;
+    activeTarget = {
+      target: 'visit',
+      visitId: visitRow.id,
+      patientId: visitRow.patient_id,
+      momento,
+      patientName: `${visitRow.apellidos}, ${visitRow.nombres}`,
+      updatedAt: new Date().toISOString(),
+      revision: activeTargetRevision,
+    };
   } else {
     const patientName =
       typeof body.patientName === 'string' && body.patientName.trim()
         ? body.patientName.trim()
         : 'Escáner OCR';
+    activeTargetRevision += 1;
     activeTarget = {
       target: 'ocr',
       momento: 'antes',
       patientName,
       updatedAt: new Date().toISOString(),
+      revision: activeTargetRevision,
     };
   }
 
@@ -1063,6 +1235,7 @@ router.post('/active-target', (req, res) => {
  * even when the QR modal on the PC is closed.
  */
 router.get('/inbox', (req, res) => {
+  pruneExpiredSessions();
   const target = req.query.target === 'visit' ? 'visit' : 'ocr';
   if (target === 'visit') {
     const visitId = Number(req.query.visitId);
@@ -1077,7 +1250,14 @@ router.get('/inbox', (req, res) => {
 router.post('/inbox/ack', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   if (typeof body.ocrFileId === 'string' && body.ocrFileId) {
-    ocrInbox = ocrInbox.filter((f) => f.id !== body.ocrFileId);
+    const ackId = body.ocrFileId;
+    ocrInbox = ocrInbox.filter((f) => f.id !== ackId);
+    // M02: Also remove from EVERY active session so acknowledged scans never reappear
+    for (const s of sessions.values()) {
+      if (s.ocrFiles.length > 0) {
+        s.ocrFiles = s.ocrFiles.filter((f) => f.id !== ackId);
+      }
+    }
   }
   if (body.visitId && body.photoId) {
     const vid = Number(body.visitId);
@@ -1155,16 +1335,20 @@ router.post('/sessions', async (req, res, next) => {
       const db = getDb();
       const visitRow = db
         .prepare(
-          `SELECT v.id, v.patient_id, p.apellidos, p.nombres
+          `SELECT v.id, v.patient_id, COALESCE(v.anulada, 0) AS anulada, p.apellidos, p.nombres
            FROM visits v
            INNER JOIN patients p ON p.id = v.patient_id
            WHERE v.id = ?`
         )
         .get(parsedVisitId) as
-        | { id: number; patient_id: number; apellidos: string; nombres: string }
+        | { id: number; patient_id: number; anulada: number; apellidos: string; nombres: string }
         | undefined;
       if (!visitRow) {
         res.status(404).json({ error: 'No se encontró la consulta seleccionada.' });
+        return;
+      }
+      if (visitRow.anulada === 1) {
+        res.status(409).json({ error: 'La consulta seleccionada está anulada y no acepta fotografías.' });
         return;
       }
       visitId = visitRow.id;
@@ -1172,7 +1356,8 @@ router.post('/sessions', async (req, res, next) => {
       patientName = `${visitRow.apellidos}, ${visitRow.nombres}`;
     }
 
-    // Update the persistent active PC destination immediately
+    // Update the persistent active PC destination immediately with incremented revision
+    activeTargetRevision += 1;
     activeTarget = {
       target,
       visitId,
@@ -1180,6 +1365,7 @@ router.post('/sessions', async (req, res, next) => {
       momento,
       patientName: patientName || 'Escáner OCR',
       updatedAt: new Date().toISOString(),
+      revision: activeTargetRevision,
     };
 
     const port = await ensureLanBridgeServer();

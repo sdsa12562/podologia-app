@@ -369,6 +369,10 @@ export interface Appointment {
   estado: AppointmentStatus;
   motivo: string | null;
   notas: string | null;
+  external_uid?: string | null;
+  external_notes?: string | null;
+  sync_conflict?: number;
+  sync_conflict_reason?: string | null;
   created_at: string;
   patient_apellidos: string | null;
   patient_nombres: string | null;
@@ -442,6 +446,7 @@ export interface RecurrentDueItem {
   saldo_pendiente: number;
   last_visit_date: string | null;
   next_appointment_date: string | null;
+  past_today_unresolved_appointment?: string | null;
   reference_date: string;
   due_date: string;
   days_overdue: number;

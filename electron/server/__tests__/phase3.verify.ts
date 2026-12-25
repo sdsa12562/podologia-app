@@ -210,10 +210,13 @@ async function runPhase3Verification(): Promise<void> {
     assert.strictEqual(absData.repeatPatients[0].cancelo_count, 1);
     console.log('[verify-p3] PASS: Absences & repeat no-show report verified.');
 
-    // 8. Verify Recurrent Due status: p1 has an upcoming programada appt today -> 'agendado'
-    const recScheduledRes = await fetch(`${baseUrl}/api/appointments/recurrent-due`, {
-      headers: podHeaders,
-    });
+    // 8. Verify Recurrent Due status: p1 has an upcoming programada appt today (at 08:00 clock) -> 'agendado'
+    const recScheduledRes = await fetch(
+      `${baseUrl}/api/appointments/recurrent-due?now=${today}T08:00`,
+      {
+        headers: podHeaders,
+      }
+    );
     assert.strictEqual(recScheduledRes.status, 200);
     const recScheduled = (await recScheduledRes.json()) as {
       items: { patient_id: number; status: string }[];
