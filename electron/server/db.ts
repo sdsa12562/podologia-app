@@ -400,6 +400,21 @@ CREATE TABLE IF NOT EXISTS visit_amendments (
   motivo TEXT NOT NULL,
   previous_snapshot_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS podograma_finding_resolutions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  foot TEXT CHECK(foot IN ('izquierdo', 'derecho')) NOT NULL,
+  view TEXT CHECK(view IN ('dorsal', 'plantar')) NOT NULL,
+  zone TEXT NOT NULL,
+  finding_type TEXT NOT NULL,
+  status TEXT CHECK(status IN ('resuelto', 'reabierto')) NOT NULL DEFAULT 'resuelto',
+  resolved_by INTEGER REFERENCES users(id),
+  resolved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL,
+  nota TEXT,
+  UNIQUE(patient_id, foot, view, zone, finding_type)
+);
 `;
 
 const PERFORMANCE_INDEXES_SQL = `
@@ -450,6 +465,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_external_uid
   ON appointments (external_uid) WHERE external_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_visit_amendments_visit_id
   ON visit_amendments (visit_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_podograma_resolutions_patient
+  ON podograma_finding_resolutions (patient_id, foot, view);
 `;
 
 export function getDataDir(): string {

@@ -22,18 +22,22 @@ function isoDaysAgo(days: number): string {
 }
 
 function zipFolderForTest(sourceDir: string, zipPath: string): void {
-  const safeSrc = sourceDir.replace(/'/g, "''");
-  const safeDest = zipPath.replace(/'/g, "''");
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      `Compress-Archive -Path '${safeSrc}\\*' -DestinationPath '${safeDest}' -Force`,
-    ],
-    { timeout: 30000 }
-  );
+  if (process.platform === 'win32') {
+    const safeSrc = sourceDir.replace(/'/g, "''");
+    const safeDest = zipPath.replace(/'/g, "''");
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Compress-Archive -Path '${safeSrc}\\*' -DestinationPath '${safeDest}' -Force`,
+      ],
+      { timeout: 30000 }
+    );
+    return;
+  }
+  execFileSync('zip', ['-r', '-q', zipPath, '.'], { cwd: sourceDir, timeout: 30000 });
 }
 
 async function runAuditV153Verification(): Promise<void> {

@@ -33,6 +33,7 @@ import {
   Star,
   Stethoscope,
   Trash2,
+  TrendingUp,
   User,
   Users,
   X,
@@ -56,6 +57,7 @@ import {
 } from '../components/FactorDeRiesgoEditor';
 import { hasRealAlertText, MedicalAlertBanner } from '../components/MedicalAlertBanner';
 import { OrthoticsTabPanel } from '../components/OrthoticsTabPanel';
+import { PatientEvolutionTab } from '../components/PatientEvolutionTab';
 import { PatientForm } from '../components/PatientForm';
 import { PodogramaEditor } from '../components/PodogramaEditor';
 import { SkeletonPatientDetail } from '../components/Skeletons';
@@ -74,6 +76,7 @@ import type {
   OrthoticOrder,
   Patient,
   PatientDocument,
+  PatientEvolution,
   PatientPayload,
   PatientRiskAssessmentsResponse,
   PhotoComparison,
@@ -122,6 +125,7 @@ interface PatientDetailPageProps {
 }
 
 type DetailTab =
+  | 'evolution'
   | 'visits'
   | 'risk'
   | 'podograma'
@@ -213,6 +217,13 @@ export function PatientDetailPage({
   const [savingStandaloneRisk, setSavingStandaloneRisk] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [evolution, setEvolution] = useState<PatientEvolution | null>(null);
+  const [evolutionPdfPreview, setEvolutionPdfPreview] = useState<{
+    url: string;
+    title: string;
+    filename: string;
+  } | null>(null);
+  const initialTabPatientRef = useRef<number | null>(null);
 
   const [activeTab, setActiveTab] = useState<DetailTab>('visits');
   const { listRef: detailTabsRef, indicator: detailTabBar } = useSlidingTabIndicator(activeTab);
@@ -365,6 +376,7 @@ export function PatientDetailPage({
         debtData,
         riskData,
         orthoticsData,
+        evolutionData,
       ] = await Promise.all([
         apiClient.getPatient(patientId),
         apiClient.listVisits(patientId, true),
@@ -374,6 +386,7 @@ export function PatientDetailPage({
         apiClient.listDebtPayments({ patient_id: patientId }),
         apiClient.getPatientRiskAssessments(patientId),
         apiClient.listOrthoticOrders(patientId).catch(() => [] as OrthoticOrder[]),
+        apiClient.getPatientEvolution(patientId).catch(() => null as PatientEvolution | null),
       ]);
       setPatient(patientData);
       setVisits(visitsData);
@@ -387,6 +400,15 @@ export function PatientDetailPage({
       setDebtPayments(debtData);
       setRiskInfo(riskData);
       setOrthoticOrders(orthoticsData);
+      setEvolution(evolutionData);
+      if (initialTabPatientRef.current !== patientId) {
+        initialTabPatientRef.current = patientId;
+        if (evolutionData && evolutionData.summary.completed_visits_count >= 1) {
+          setActiveTab('evolution');
+        } else {
+          setActiveTab('visits');
+        }
+      }
       setExpandedRiskIds(
         riskData.assessments.length > 0 ? new Set([riskData.assessments[0].id]) : new Set()
       );
@@ -1232,27 +1254,41 @@ export function PatientDetailPage({
         aria-label="Secciones del expediente"
         className="relative flex items-center gap-1 overflow-x-auto border-b border-slate-200"
       >
-        {(
-          [
-            { id: 'visits', label: 'Consultas clínicas', count: visits.length, icon: ClipboardList },
+        {(() => {
+          const completedCount = evolution?.summary.completed_visits_count ?? 0;
+          const evolutionTab = {
+            id: 'evolution' as const,
+            label: 'Evolución',
+            count: evolution ? evolution.foot_map.counts.total : null,
+            icon: TrendingUp,
+          };
+          const visitsTab = {
+            id: 'visits' as const,
+            label: 'Consultas clínicas',
+            count: visits.length,
+            icon: ClipboardList,
+          };
+          const tabsList = [
+            ...(completedCount >= 1 ? [evolutionTab, visitsTab] : [visitsTab, evolutionTab]),
             {
-              id: 'risk',
+              id: 'risk' as const,
               label: 'Factor de Riesgo',
               count: riskInfo?.assessments.length ?? 0,
               icon: Activity,
             },
-            { id: 'podograma', label: 'Mapa Podal', count: podogramaReports.length, icon: Footprints },
+            { id: 'podograma' as const, label: 'Mapa Podal', count: podogramaReports.length, icon: Footprints },
             {
-              id: 'orthotics',
+              id: 'orthotics' as const,
               label: 'Plantillas / Órtesis',
               count: orthoticOrders.length,
               icon: FlaskConical,
             },
-            { id: 'billing', label: 'Cobros', count: tickets.length, icon: CreditCard },
-            { id: 'documents', label: 'Consentimientos y PDFs', count: documents.length, icon: FileCheck2 },
-            { id: 'profile', label: 'Datos y familiar', count: null, icon: User },
-          ] as const
-        ).map((tab) => {
+            { id: 'billing' as const, label: 'Cobros', count: tickets.length, icon: CreditCard },
+            { id: 'documents' as const, label: 'Consentimientos y PDFs', count: documents.length, icon: FileCheck2 },
+            { id: 'profile' as const, label: 'Datos y familiar', count: null, icon: User },
+          ];
+          return tabsList;
+        })().map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
@@ -1293,6 +1329,25 @@ export function PatientDetailPage({
           />
         )}
       </div>
+
+      {/* TAB 0: Historia Clínica Evolutiva */}
+      {activeTab === 'evolution' && (
+        <PatientEvolutionTab
+          patientId={patient.id}
+          patientName={`${patient.nombres} ${patient.apellidos}`}
+          currentUser={currentUser}
+          evolution={evolution}
+          loading={loading}
+          onEvolutionUpdated={(nextEv) => setEvolution(nextEv)}
+          onStartConsultation={() => {
+            setEditingVisit(null);
+            setLinkedAppointmentId(null);
+            setVisitModalOpen(true);
+          }}
+          onOpenComparePhotos={() => setComparePhotosModalOpen(true)}
+          onPreviewPdf={(url, title, filename) => setEvolutionPdfPreview({ url, title, filename })}
+        />
+      )}
 
       {/* TAB 1: Clinical Visits Vertical Medical Timeline */}
       {activeTab === 'visits' && (
@@ -3189,6 +3244,56 @@ export function PatientDetailPage({
             </div>
           </form>
         </div>,
+          document.body
+        )}
+
+      {/* Curated "Mi evolución podológica" PDF Preview Modal */}
+      {evolutionPdfPreview &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                URL.revokeObjectURL(evolutionPdfPreview.url);
+                setEvolutionPdfPreview(null);
+              }
+            }}
+          >
+            <div className="flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+              <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {evolutionPdfPreview.title}
+                </h3>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={evolutionPdfPreview.url}
+                    download={evolutionPdfPreview.filename}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800"
+                  >
+                    <Download className="h-4 w-4" />
+                    Descargar PDF
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      URL.revokeObjectURL(evolutionPdfPreview.url);
+                      setEvolutionPdfPreview(null);
+                    }}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
+              <iframe
+                src={evolutionPdfPreview.url}
+                title={evolutionPdfPreview.title}
+                className="flex-1 w-full bg-slate-100"
+              />
+            </div>
+          </div>,
           document.body
         )}
 

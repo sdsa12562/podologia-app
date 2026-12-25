@@ -17,6 +17,7 @@ import type {
   DocumentSearchResult,
   DocumentType,
   DuplicatePatientMatch,
+  EvolutionPdfPayload,
   Expense,
   InventoryItem,
   InventoryItemPayload,
@@ -31,6 +32,7 @@ import type {
   OrthoticStatus,
   Patient,
   PatientDocument,
+  PatientEvolution,
   PatientFilter,
   PatientPayload,
   PatientRiskAssessmentsResponse,
@@ -1323,5 +1325,86 @@ export const apiClient = {
       `/api/podograma/findings/${encodeURIComponent(type)}`,
       { method: 'DELETE' }
     );
+  },
+
+  // --- Historia Clínica Evolutiva (v1.6.0) ---
+  async getPatientEvolution(patientId: number): Promise<PatientEvolution> {
+    const data = await request<{ evolution: PatientEvolution }>(
+      `/api/patients/${patientId}/evolution`
+    );
+    return data.evolution;
+  },
+
+  async upsertEvolutionResolution(
+    patientId: number,
+    payload: {
+      foot: 'izquierdo' | 'derecho';
+      view: 'dorsal' | 'plantar';
+      zone: string;
+      finding_type: string;
+      status: 'resuelto' | 'reabierto';
+      source_visit_id?: number | null;
+      nota?: string;
+    }
+  ): Promise<PatientEvolution> {
+    const data = await request<{ evolution: PatientEvolution }>(
+      `/api/patients/${patientId}/evolution/resolutions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.evolution;
+  },
+
+  async deleteEvolutionResolution(
+    patientId: number,
+    resolutionId: number
+  ): Promise<PatientEvolution> {
+    const data = await request<{ evolution: PatientEvolution }>(
+      `/api/patients/${patientId}/evolution/resolutions/${resolutionId}`,
+      { method: 'DELETE' }
+    );
+    return data.evolution;
+  },
+
+  async fetchEvolutionPdfBlob(
+    patientId: number,
+    payload: EvolutionPdfPayload
+  ): Promise<Blob> {
+    const baseUrl = await getApiBaseUrl();
+    const token = getStoredToken();
+    const headers = new Headers();
+    headers.set('Content-Type', 'application/json');
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}/api/patients/${patientId}/evolution-pdf`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new ApiError('No se pudo conectar con el servidor interno para generar el PDF.', 0);
+    }
+
+    if (!response.ok) {
+      let msg = 'No se pudo generar el informe "Mi evolución podológica".';
+      try {
+        const errJson = (await response.json()) as { error?: string };
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // ignore
+      }
+      if (response.status === 401) {
+        setStoredToken(null);
+      }
+      throw new ApiError(msg, response.status);
+    }
+
+    return response.blob();
   },
 };

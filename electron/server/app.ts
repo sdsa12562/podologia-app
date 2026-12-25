@@ -7,6 +7,7 @@ import appointmentsRoutes from './routes/appointments';
 import authRoutes from './routes/auth';
 import billingRoutes from './routes/billing';
 import documentsRoutes from './routes/documents';
+import evolutionRoutes from './routes/evolution';
 import inventoryRoutes from './routes/inventory';
 import logsRoutes from './routes/logs';
 import mobileBridgeRoutes from './routes/mobileBridge';
@@ -69,6 +70,7 @@ export function createExpressApp(staticDir?: string): express.Express {
   });
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/patients', evolutionRoutes);
   app.use('/api/patients', patientsRoutes);
   app.use('/api/appointments', appointmentsRoutes);
   app.use('/api/inventory', inventoryRoutes);

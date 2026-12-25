@@ -1,6 +1,6 @@
 {
   "name": "podologia-app",
-  "version": "1.5.5",
+  "version": "1.6.0",
   "description": "Standalone clinical management application for Podology Clinic",
   "private": true,
   "main": "dist-electron/main.js",
@@ -25,7 +25,8 @@
     "test:audit": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/auditV153.verify.js",
     "test:audit154": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/auditV154.verify.js",
     "test:audit155": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/auditV155.verify.js",
-    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp && npm run test:risk && npm run test:audit && npm run test:audit154 && npm run test:audit155"
+    "test:evolution160": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/evolutionV160.verify.js",
+    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp && npm run test:risk && npm run test:audit && npm run test:audit154 && npm run test:audit155 && npm run test:evolution160"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

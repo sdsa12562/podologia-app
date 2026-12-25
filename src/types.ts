@@ -1084,6 +1084,171 @@ export interface PatientRiskAssessmentsResponse {
   dueReason: 'first_time' | 'semiannual_due' | 'up_to_date';
 }
 
+// --- Historia Clínica Evolutiva (v1.6.0) ---
+export type EvolutionFindingStatus =
+  | 'resuelto'
+  | 'persistente'
+  | 'nuevo'
+  | 'pendiente_reevaluacion';
+
+export interface EvolutionMetricPoint<T> {
+  value: T;
+  date: string;
+  visit_id: number | null;
+  source?: 'visit' | 'risk_assessment';
+}
+
+export interface EvolutionMetricTriple<T> {
+  first: EvolutionMetricPoint<T> | null;
+  previous: EvolutionMetricPoint<T> | null;
+  latest: EvolutionMetricPoint<T> | null;
+  count: number;
+}
+
+export interface EvolutionLesionValue {
+  largo_cm: number | null;
+  ancho_cm: number | null;
+  profundidad_cm: number | null;
+  formatted: string;
+}
+
+export interface EvolutionPhotoItem {
+  id: number;
+  visit_id: number;
+  fecha: string;
+  momento: PhotoMoment;
+  nota: string | null;
+  url: string;
+  file_path: string;
+  created_at: string;
+}
+
+export interface EvolutionResolutionInfo {
+  id: number;
+  status: 'resuelto' | 'reabierto';
+  resolved_by: number | null;
+  resolved_by_name: string | null;
+  resolved_at: string;
+  source_visit_id: number | null;
+  nota: string | null;
+}
+
+export interface EvolutionFootFinding {
+  key: string;
+  foot: PodogramaFoot;
+  view: PodogramaView;
+  zone: string;
+  finding_type: PodogramaFindingType;
+  status: EvolutionFindingStatus;
+  x: number;
+  y: number;
+  first_date: string;
+  last_date: string;
+  last_visit_id: number;
+  occurrences_count: number;
+  in_latest_visit: boolean;
+  notes: string[];
+  resolution: EvolutionResolutionInfo | null;
+}
+
+export interface EvolutionZoneHistoryEntry {
+  visit_id: number;
+  fecha: string;
+  finding_type: PodogramaFindingType;
+  note: string | null;
+  x: number;
+  y: number;
+  procedimientos: string[];
+  lesion: EvolutionLesionValue | null;
+  photos: Array<{
+    id: number;
+    momento: PhotoMoment;
+    url: string;
+    nota: string | null;
+  }>;
+}
+
+export interface EvolutionZoneSummary {
+  zone_key: string;
+  foot: PodogramaFoot;
+  view: PodogramaView;
+  zone: string;
+  x: number;
+  y: number;
+  primary_status: EvolutionFindingStatus;
+  findings: EvolutionFootFinding[];
+  history: EvolutionZoneHistoryEntry[];
+}
+
+export interface EvolutionPendingItem {
+  id: string;
+  category: 'ulcera' | 'reevaluacion' | 'plantillas' | 'referencia' | 'recomendaciones' | 'factor_riesgo';
+  severity: 'high' | 'medium' | 'info';
+  title: string;
+  detail: string;
+  date?: string | null;
+}
+
+export interface EvolutionTreatmentSummary {
+  name: string;
+  count: number;
+  last_date: string;
+}
+
+export interface PatientEvolution {
+  patient_id: number;
+  summary: {
+    completed_visits_count: number;
+    first_visit_date: string | null;
+    last_visit_date: string | null;
+    followup_span_days: number | null;
+    days_since_last_visit: number | null;
+    pending_drafts_count: number;
+  };
+  metrics: {
+    dolor_eva: EvolutionMetricTriple<number>;
+    lesion: EvolutionMetricTriple<EvolutionLesionValue>;
+    glucosa_capilar: EvolutionMetricTriple<number>;
+    presion_arterial: EvolutionMetricTriple<string>;
+    riesgo_nivel: EvolutionMetricTriple<'bajo' | 'moderado' | 'alto'>;
+  };
+  photos: {
+    items: EvolutionPhotoItem[];
+    highlights: {
+      first: EvolutionPhotoItem | null;
+      milestone: EvolutionPhotoItem | null;
+      latest: EvolutionPhotoItem | null;
+    };
+  };
+  foot_map: {
+    findings: EvolutionFootFinding[];
+    zones: EvolutionZoneSummary[];
+    counts: {
+      resuelto: number;
+      persistente: number;
+      nuevo: number;
+      pendiente_reevaluacion: number;
+      total: number;
+    };
+  };
+  pending_today: EvolutionPendingItem[];
+  treatments: EvolutionTreatmentSummary[];
+  latest_recommendations: {
+    text: string;
+    date: string;
+    visit_id: number;
+  } | null;
+}
+
+export interface EvolutionPdfPayload {
+  photo_ids?: number[];
+  include_metrics?: boolean;
+  include_foot_map?: boolean;
+  include_treatments?: boolean;
+  include_recommendations?: boolean;
+  custom_note?: string;
+}
+
 declare global {
   interface Window {
     podologiaAPI?: {
