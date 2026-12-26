@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import {
@@ -126,14 +126,18 @@ router.post('/queue/skip', (req, res) => {
 });
 
 /**
- * POST /api/whatsapp-bot/send-now
- * Manually dispatches today's eligible queue (strictly honoring daily/monthly caps and duplicate lock).
+ * POST /api/whatsapp-bot/send-now (and alias POST /api/whatsapp-bot/run-now)
+ * Manually dispatches today's eligible queue (strictly honoring global bot pause, daily/monthly caps, and duplicate lock).
  */
-router.post('/send-now', async (req, res, next) => {
+const handleRunQueueNow: RequestHandler = async (req, res, next) => {
   try {
     const result = await runWhatsAppQueueNow({ manual: true, user: req.user });
     const { config, stats, queue } = computeWhatsAppQueue();
     const logs = getRecentWhatsAppLogs(60);
+    if (result.paused) {
+      res.status(409).json({ ...result, config, stats, queue, logs });
+      return;
+    }
     if (result.error) {
       res.status(400).json({ ...result, config, stats, queue, logs });
       return;
@@ -142,6 +146,9 @@ router.post('/send-now', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
-});
+};
+
+router.post('/send-now', handleRunQueueNow);
+router.post('/run-now', handleRunQueueNow);
 
 export default router;

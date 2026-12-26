@@ -288,7 +288,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.6.6');
+  const [appVersion, setAppVersion] = useState<string>('1.6.7');
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(

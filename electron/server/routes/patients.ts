@@ -1017,14 +1017,14 @@ router.post('/:id/whatsapp-opt-out', (req, res) => {
     return;
   }
 
-  const nextOptOut =
-    req.body?.whatsapp_opt_out === undefined
-      ? target.whatsapp_opt_out === 1
-        ? 0
-        : 1
-      : req.body.whatsapp_opt_out === true || req.body.whatsapp_opt_out === 1
-        ? 1
-        : 0;
+  // W05: Require explicit typed boolean whatsapp_opt_out (never toggle on omission or coerce strings/numbers)
+  if (typeof req.body?.whatsapp_opt_out !== 'boolean') {
+    res.status(400).json({
+      error: 'Debes indicar whatsapp_opt_out como booleano explícito (true o false).',
+    });
+    return;
+  }
+  const nextOptOut = req.body.whatsapp_opt_out ? 1 : 0;
 
   db.prepare('UPDATE patients SET whatsapp_opt_out = ? WHERE id = ?').run(nextOptOut, id);
 

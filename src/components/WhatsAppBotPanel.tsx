@@ -238,11 +238,16 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
     try {
       const res = await apiClient.runWhatsAppBotNow();
       hydrateFromStatus(res, false);
-      if (res.sent > 0 && res.failed === 0) {
-        toast.success(`¡Listo! Se enviaron ${res.sent} recordatorio(s) por WhatsApp.`);
-      } else if (res.sent > 0 && res.failed > 0) {
+      const heldCount = res.held ?? 0;
+      if ((res.sent > 0 || heldCount > 0) && res.failed === 0) {
+        toast.success(
+          heldCount > 0
+            ? `¡Listo! ${res.sent} enviado(s) y ${heldCount} en revisión de calidad por Meta.`
+            : `¡Listo! Se enviaron ${res.sent} recordatorio(s) por WhatsApp.`
+        );
+      } else if ((res.sent > 0 || heldCount > 0) && res.failed > 0) {
         toast.info(
-          `Se enviaron ${res.sent} mensaje(s) y ${res.failed} tuvieron error. Revisa el historial abajo.`
+          `Se procesaron ${res.sent + heldCount} mensaje(s) y ${res.failed} tuvieron error. Revisa el historial abajo.`
         );
       } else if (res.failed > 0) {
         toast.error(
@@ -1076,18 +1081,26 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                        log.status === 'sent'
+                        log.status === 'sent' || log.status === 'delivered'
                           ? 'bg-emerald-100 text-emerald-800'
-                          : log.status === 'error'
-                            ? 'bg-red-100 text-red-800'
-                            : 'bg-slate-100 text-slate-600'
+                          : log.status === 'held' || log.status === 'pending'
+                            ? 'bg-amber-100 text-amber-800'
+                            : log.status === 'error'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-slate-100 text-slate-600'
                       }`}
                     >
-                      {log.status === 'sent'
-                        ? 'Enviado'
-                        : log.status === 'error'
-                          ? 'Error'
-                          : 'Omitido'}
+                      {log.status === 'delivered'
+                        ? 'Entregado'
+                        : log.status === 'sent'
+                          ? 'Enviado'
+                          : log.status === 'held'
+                            ? 'En revisión (Meta)'
+                            : log.status === 'pending'
+                              ? 'Pendiente'
+                              : log.status === 'error'
+                                ? 'Error'
+                                : 'Omitido'}
                     </span>
                     <span className="font-bold text-slate-900">{log.patient_name}</span>
                     <span className="font-mono text-[11px] text-slate-500">+{log.phone}</span>

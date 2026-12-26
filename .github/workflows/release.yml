@@ -78,7 +78,8 @@ jobs:
             'test:backup163',
             'test:clinical164',
             'test:agenda165',
-            'test:financial166'
+            'test:financial166',
+            'test:whatsapp167'
           )
           foreach ($s in $suites) {
             Write-Host "=== Running npm run $s ==="

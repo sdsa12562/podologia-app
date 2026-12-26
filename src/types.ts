@@ -957,7 +957,11 @@ export interface WhatsAppQueueCandidate {
   blocked_by_cap: boolean;
   es_vip: boolean;
   tiene_diabetes: boolean;
+  appointment_id?: number;
+  appointment_fecha_hora?: string;
 }
+
+export type WhatsAppLogStatus = 'pending' | 'held' | 'sent' | 'delivered' | 'error' | 'skipped';
 
 export interface WhatsAppLogEntry {
   id: number;
@@ -967,7 +971,8 @@ export interface WhatsAppLogEntry {
   rule_type: WhatsAppRuleType | 'test';
   cycle_key: string;
   template_name: string;
-  status: 'sent' | 'error' | 'skipped';
+  status: WhatsAppLogStatus;
+  provider_status?: string | null;
   meta_message_id: string | null;
   error_message: string | null;
   estimated_cost_mxn: number;

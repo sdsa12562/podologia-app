@@ -1082,7 +1082,7 @@ export const apiClient = {
   async setPatientWhatsAppOptOut(id: number, optOut: boolean): Promise<Patient> {
     const data = await request<{ patient: Patient }>(`/api/patients/${id}/whatsapp-opt-out`, {
       method: 'POST',
-      body: JSON.stringify({ whatsapp_opt_out: optOut }),
+      body: JSON.stringify({ whatsapp_opt_out: Boolean(optOut) }),
     });
     return data.patient;
   },
@@ -1134,7 +1134,7 @@ export const apiClient = {
   },
 
   async runWhatsAppBotNow(): Promise<
-    { sent: number; failed: number; skippedByLock: number; error?: string } & WhatsAppBotStatusResponse
+    { sent: number; held?: number; failed: number; skippedByLock: number; paused?: boolean; error?: string } & WhatsAppBotStatusResponse
   > {
     return request('/api/whatsapp-bot/send-now', {
       method: 'POST',

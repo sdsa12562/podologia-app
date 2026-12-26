@@ -45,7 +45,11 @@ export interface WhatsAppQueueCandidate {
   blocked_by_cap: boolean;
   es_vip: boolean;
   tiene_diabetes: boolean;
+  appointment_id?: number;
+  appointment_fecha_hora?: string;
 }
+
+export type WhatsAppLogStatus = 'pending' | 'held' | 'sent' | 'delivered' | 'error' | 'skipped';
 
 export interface WhatsAppLogRecord {
   id: number;
@@ -55,7 +59,8 @@ export interface WhatsAppLogRecord {
   rule_type: WhatsAppRuleType | 'test';
   cycle_key: string;
   template_name: string;
-  status: 'sent' | 'error' | 'skipped';
+  status: WhatsAppLogStatus;
+  provider_status: string | null;
   meta_message_id: string | null;
   error_message: string | null;
   estimated_cost_mxn: number;
@@ -94,6 +99,12 @@ function getLocalTodayIso(now = new Date()): string {
   ).padStart(2, '0')}`;
 }
 
+function getLocalTimestamp(now = new Date()): string {
+  return `${getLocalTodayIso(now)} ${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+}
+
 function getLocalMonthPrefix(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
@@ -105,7 +116,11 @@ function daysBetweenIso(fromIso: string, toIso: string): number {
   return Math.max(0, Math.floor((b - a) / (1000 * 60 * 60 * 24)));
 }
 
-function formatDateFriendlyEs(isoDateTime: string): { dateText: string; timeText: string } {
+function formatDateFriendlyEs(isoDateTime: string): {
+  dateText: string;
+  timeText: string;
+  weekdayEs: string;
+} {
   const datePart = isoDateTime.slice(0, 10);
   const timePart = isoDateTime.slice(11, 16) || '10:00';
   const [y, m, d] = datePart.split('-').map(Number);
@@ -123,11 +138,11 @@ function formatDateFriendlyEs(isoDateTime: string): { dateText: string; timeText
     'nov',
     'dic',
   ];
-  const dateText =
-    Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)
-      ? `${d} de ${months[(m - 1) % 12] ?? m}`
-      : datePart;
-  return { dateText, timeText: timePart };
+  const weekdays = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const validDate = Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d);
+  const dateText = validDate ? `${d} de ${months[(m - 1) % 12] ?? m}` : datePart;
+  const weekdayEs = validDate ? weekdays[new Date(y, m - 1, d).getDay()] ?? '' : '';
+  return { dateText, timeText: timePart, weekdayEs };
 }
 
 /**
@@ -271,7 +286,7 @@ export function getRecentWhatsAppLogs(limit = 60): WhatsAppLogRecord[] {
   return db
     .prepare(
       `SELECT id, patient_id, patient_name, phone, rule_type, cycle_key, template_name,
-              status, meta_message_id, error_message, estimated_cost_mxn, sent_at
+              status, provider_status, meta_message_id, error_message, estimated_cost_mxn, sent_at
        FROM whatsapp_logs
        ORDER BY id DESC
        LIMIT ?`
@@ -297,12 +312,14 @@ export function computeWhatsAppQueue(now = new Date()): {
   const yearStartIso = `${currentYear}-01-01`;
   const yearEndIso = `${currentYear}-12-31`;
 
-  // Count already sent messages today & this month (excluding skipped & error)
+  // Count already dispatched/in-flight messages today & this month (W06: includes held/pending/delivered)
   const sentTodayRow = db
     .prepare(
       `SELECT COUNT(*) AS cnt
        FROM whatsapp_logs
-       WHERE status = 'sent' AND rule_type != 'test' AND substr(sent_at, 1, 10) = ?`
+       WHERE status IN ('sent', 'held', 'pending', 'delivered')
+         AND rule_type != 'test'
+         AND substr(sent_at, 1, 10) = ?`
     )
     .get(todayIso) as { cnt: number };
 
@@ -310,7 +327,9 @@ export function computeWhatsAppQueue(now = new Date()): {
     .prepare(
       `SELECT COUNT(*) AS cnt, COALESCE(SUM(estimated_cost_mxn), 0) AS cost
        FROM whatsapp_logs
-       WHERE status = 'sent' AND rule_type != 'test' AND substr(sent_at, 1, 7) = ?`
+       WHERE status IN ('sent', 'held', 'pending', 'delivered')
+         AND rule_type != 'test'
+         AND substr(sent_at, 1, 7) = ?`
     )
     .get(monthPrefix) as { cnt: number; cost: number };
 
@@ -338,12 +357,12 @@ export function computeWhatsAppQueue(now = new Date()): {
     scheduleNote = 'Horario nocturno (no se envían mensajes después de las 21:00 h).';
   }
 
-  // Load all existing sent/skipped/error log records for fast in-memory duplicate lock & 24h error cooldown
+  // Load all existing sent/held/pending/delivered/skipped/error log records for fast in-memory duplicate lock & 24h error cooldown
   const historyRows = db
     .prepare(
       `SELECT patient_id, rule_type, cycle_key, status, sent_at, substr(sent_at, 1, 10) AS sent_date
        FROM whatsapp_logs
-       WHERE status IN ('sent', 'skipped', 'error') AND patient_id IS NOT NULL`
+       WHERE status IN ('sent', 'held', 'pending', 'delivered', 'skipped', 'error') AND patient_id IS NOT NULL`
     )
     .all() as {
     patient_id: number;
@@ -401,13 +420,12 @@ export function computeWhatsAppQueue(now = new Date()): {
   );
 
   const candidates: WhatsAppQueueCandidate[] = [];
-  // 1-message-per-patient-per-day lock: pre-seed with every patient who already received
-  // ANY automated message today so consecutive 15-minute scheduler runs never double-message.
+  // 1-message-per-patient-per-day lock (W06: includes sent, held, pending, delivered)
   const sentTodayPatientRows = db
     .prepare(
       `SELECT DISTINCT patient_id
        FROM whatsapp_logs
-       WHERE status = 'sent'
+       WHERE status IN ('sent', 'held', 'pending', 'delivered')
          AND rule_type != 'test'
          AND patient_id IS NOT NULL
          AND substr(sent_at, 1, 10) = ?`
@@ -417,12 +435,22 @@ export function computeWhatsAppQueue(now = new Date()): {
 
   // -------------------------------------------------------------------------
   // RULE 1 (Highest priority): 24h Appointment Reminder (if enabled)
+  // W02: cycle_key includes scheduled slot (`appt:<id>:<fecha_hora>`) so rescheduled appointments re-queue cleanly.
+  // W03: On Saturdays when allow_sundays=false, also look ahead to Monday so Monday appointments aren't skipped.
   // -------------------------------------------------------------------------
   if (config.rule_appointment) {
     const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
     const tomorrowIso = getLocalTodayIso(tomorrow);
 
+    const targetDates: string[] = [tomorrowIso];
+    if (!config.allow_sundays && now.getDay() === 6) {
+      const monday = new Date(now);
+      monday.setDate(monday.getDate() + 2);
+      targetDates.push(getLocalTodayIso(monday));
+    }
+
+    const placeholders = targetDates.map(() => '?').join(', ');
     const upcomingAppts = db
       .prepare(
         `SELECT a.id AS appt_id, a.fecha_hora, a.motivo,
@@ -433,13 +461,13 @@ export function computeWhatsAppQueue(now = new Date()): {
          WHERE a.estado = 'programada'
            AND a.patient_id IS NOT NULL
            AND COALESCE(a.sync_conflict, 0) = 0
-           AND substr(a.fecha_hora, 1, 10) = ?
+           AND substr(a.fecha_hora, 1, 10) IN (${placeholders})
            AND COALESCE(p.archivado, 0) = 0
            AND COALESCE(p.fuera_de_competencia, 0) = 0
            AND COALESCE(p.whatsapp_opt_out, 0) = 0
          ORDER BY a.fecha_hora ASC`
       )
-      .all(tomorrowIso) as {
+      .all(...targetDates) as {
       appt_id: number;
       fecha_hora: string;
       motivo: string | null;
@@ -455,28 +483,39 @@ export function computeWhatsAppQueue(now = new Date()): {
       if (chosenPatientIds.has(appt.patient_id)) continue;
       const phoneE164 = normalizeWhatsAppPhone(appt.telefono);
       if (!phoneE164) continue;
-      const cycleKey = `appt:${appt.appt_id}`;
+      // W02: Slot-aware cycle_key so rescheduling creates a fresh cycle while unchanged slots stay locked
+      const cycleKey = `appt:${appt.appt_id}:${appt.fecha_hora}`;
       if (isCycleBlocked(appt.patient_id, 'appointment_24h', cycleKey)) continue;
 
-      const { dateText, timeText } = formatDateFriendlyEs(appt.fecha_hora);
+      const apptDateIso = appt.fecha_hora.slice(0, 10);
+      const isTomorrow = apptDateIso === tomorrowIso;
+      const { dateText, timeText, weekdayEs } = formatDateFriendlyEs(appt.fecha_hora);
+      const firstName = appt.nombres.split(/\s+/)[0] || appt.nombres;
+      const dateParam = isTomorrow ? dateText : weekdayEs ? `${weekdayEs} ${dateText}` : dateText;
+      const reasonText = isTomorrow
+        ? `Cita mañana ${dateText} a las ${timeText}`
+        : `Cita el ${dateParam} a las ${timeText}`;
+
       chosenPatientIds.add(appt.patient_id);
       candidates.push({
         patient_id: appt.patient_id,
         patient_name: `${appt.apellidos}, ${appt.nombres}`,
-        patient_first_name: appt.nombres.split(/\s+/)[0] || appt.nombres,
+        patient_first_name: firstName,
         phone_raw: appt.telefono || '',
         phone_e164: phoneE164,
         rule_type: 'appointment_24h',
-        rule_label: 'Recordatorio de cita (24h)',
-        reason: `Cita mañana ${dateText} a las ${timeText}`,
+        rule_label: isTomorrow ? 'Recordatorio de cita (24h)' : 'Recordatorio de cita (próximo día hábil)',
+        reason: reasonText,
         cycle_key: cycleKey,
         template_name: config.tpl_appointment,
-        body_params: [appt.nombres.split(/\s+/)[0] || appt.nombres, dateText, timeText],
+        body_params: [firstName, dateParam, timeText],
         estimated_cost_mxn: COST_ESTIMATE_MXN.appointment_24h,
         will_send_today: false,
         blocked_by_cap: false,
         es_vip: appt.es_vip === 1,
         tiene_diabetes: appt.tiene_diabetes === 1,
+        appointment_id: appt.appt_id,
+        appointment_fecha_hora: appt.fecha_hora,
       });
     }
   }
@@ -782,7 +821,13 @@ export async function sendMetaTemplateMessage(
     bodyParams?: string[];
   },
   fetchImpl: typeof fetch = fetch
-): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  messageId?: string;
+  providerStatus?: string | null;
+  isHeld?: boolean;
+  error?: string;
+}> {
   const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${encodeURIComponent(
     params.phoneNumberId
   )}/messages`;
@@ -828,7 +873,7 @@ export async function sendMetaTemplateMessage(
     });
 
     const data = (await response.json().catch(() => ({}))) as {
-      messages?: { id?: string }[];
+      messages?: { id?: string; message_status?: string }[];
       error?: unknown;
     };
 
@@ -837,7 +882,12 @@ export async function sendMetaTemplateMessage(
     }
 
     const messageId = data.messages?.[0]?.id;
-    return { ok: true, messageId };
+    const providerStatus =
+      typeof data.messages?.[0]?.message_status === 'string'
+        ? data.messages[0].message_status
+        : null;
+    const isHeld = providerStatus === 'held_for_quality_assessment';
+    return { ok: true, messageId, providerStatus, isHeld };
   } catch (err) {
     return {
       ok: false,
@@ -853,7 +903,15 @@ export async function sendTestWhatsAppMessage(
   input: { toPhone: string; templateName?: string; sampleName?: string },
   user?: AuthenticatedRequestUser,
   fetchImpl: typeof fetch = fetch
-): Promise<{ ok: boolean; messageId?: string; phone?: string; templateName?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  messageId?: string;
+  providerStatus?: string | null;
+  isHeld?: boolean;
+  phone?: string;
+  templateName?: string;
+  error?: string;
+}> {
   const config = getWhatsAppBotConfig();
   const token = getSetting('whatsapp_api_token', '').trim();
   if (!config.phone_number_id || !token) {
@@ -895,16 +953,18 @@ export async function sendTestWhatsAppMessage(
   );
 
   const db = getDb();
+  const logStatus: WhatsAppLogStatus = result.ok ? (result.isHeld ? 'held' : 'sent') : 'error';
   db.prepare(
     `INSERT INTO whatsapp_logs (
        patient_id, patient_name, phone, rule_type, cycle_key, template_name,
-       status, meta_message_id, error_message, estimated_cost_mxn
-     ) VALUES (NULL, 'Mensaje de prueba', ?, 'test', ?, ?, ?, ?, ?, 0)`
+       status, provider_status, meta_message_id, error_message, estimated_cost_mxn
+     ) VALUES (NULL, 'Mensaje de prueba', ?, 'test', ?, ?, ?, ?, ?, ?, 0)`
   ).run(
     normalizedPhone,
     `test:${Date.now()}`,
     templateName,
-    result.ok ? 'sent' : 'error',
+    logStatus,
+    result.providerStatus ?? null,
     result.messageId ?? null,
     result.error ?? null
   );
@@ -914,13 +974,15 @@ export async function sendTestWhatsAppMessage(
     module: 'appointments',
     action: 'whatsapp_test',
     summary: result.ok
-      ? `Envió mensaje de prueba WhatsApp Bot (${templateName}) a ${normalizedPhone}`
+      ? `Envió mensaje de prueba WhatsApp Bot (${templateName}) a ${normalizedPhone}${result.isHeld ? ' (en revisión de Meta)' : ''}`
       : `Error en prueba WhatsApp Bot (${templateName}) a ${normalizedPhone}: ${result.error}`,
   });
 
   return {
     ok: result.ok,
     messageId: result.messageId,
+    providerStatus: result.providerStatus ?? null,
+    isHeld: Boolean(result.isHeld),
     phone: normalizedPhone,
     templateName,
     error: result.error,
@@ -936,19 +998,35 @@ export async function runWhatsAppQueueNow(
   }
 ): Promise<{
   sent: number;
+  held: number;
   failed: number;
   skippedByLock: number;
+  paused?: boolean;
   error?: string;
 }> {
   if (isSendingQueue) {
-    return { sent: 0, failed: 0, skippedByLock: 0, error: 'Ya hay un envío en curso.' };
+    return { sent: 0, held: 0, failed: 0, skippedByLock: 0, error: 'Ya hay un envío en curso.' };
   }
 
   const config = getWhatsAppBotConfig();
+
+  // W04: Enforce global bot pause on ALL bulk runs (both scheduled and manual)
+  if (!config.enabled) {
+    return {
+      sent: 0,
+      held: 0,
+      failed: 0,
+      skippedByLock: 0,
+      paused: true,
+      error: 'El Bot de WhatsApp está desactivado/pausado. Actívalo antes de ejecutar un envío.',
+    };
+  }
+
   const token = getSetting('whatsapp_api_token', '').trim();
   if (!config.phone_number_id || !token) {
     return {
       sent: 0,
+      held: 0,
       failed: 0,
       skippedByLock: 0,
       error: 'Configura y guarda el Phone Number ID y el Token de acceso de Meta antes de enviar.',
@@ -957,38 +1035,120 @@ export async function runWhatsAppQueueNow(
 
   isSendingQueue = true;
   let sent = 0;
+  let held = 0;
   let failed = 0;
   let skippedByLock = 0;
 
   try {
     const runNow = options?.now ?? new Date();
     const todayIso = getLocalTodayIso(runNow);
+    const nowIsoMinute = `${todayIso}T${String(runNow.getHours()).padStart(2, '0')}:${String(
+      runNow.getMinutes()
+    ).padStart(2, '0')}`;
     const { queue } = computeWhatsAppQueue(runNow);
     const toSend = queue.filter((c) => c.will_send_today);
     const db = getDb();
 
     for (const item of toSend) {
-      // 1. Pre-send safety recheck: patient must still be opted-in, active, and in-scope right before Meta API call
-      const stillEligible = db
+      // W01 #1: Live pre-send recheck of patient eligibility, consent & exact phone number
+      const freshPatient = db
         .prepare(
-          `SELECT id FROM patients
+          `SELECT id, apellidos, nombres, telefono,
+                  COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out,
+                  COALESCE(archivado, 0) AS archivado,
+                  COALESCE(fuera_de_competencia, 0) AS fuera_de_competencia
+           FROM patients
            WHERE id = ?
-             AND COALESCE(whatsapp_opt_out, 0) = 0
-             AND COALESCE(archivado, 0) = 0
-             AND COALESCE(fuera_de_competencia, 0) = 0
            LIMIT 1`
         )
-        .get(item.patient_id);
-      if (!stillEligible) {
+        .get(item.patient_id) as
+        | {
+            id: number;
+            apellidos: string;
+            nombres: string;
+            telefono: string | null;
+            whatsapp_opt_out: number;
+            archivado: number;
+            fuera_de_competencia: number;
+          }
+        | undefined;
+
+      if (
+        !freshPatient ||
+        freshPatient.archivado === 1 ||
+        freshPatient.fuera_de_competencia === 1 ||
+        freshPatient.whatsapp_opt_out === 1
+      ) {
         skippedByLock++;
         continue;
       }
 
-      // 2. Re-check 1-message-per-patient-per-day lock right before network call
+      const freshPhoneE164 = normalizeWhatsAppPhone(freshPatient.telefono);
+      if (!freshPhoneE164 || freshPhoneE164 !== item.phone_e164) {
+        skippedByLock++;
+        continue;
+      }
+
+      // W01 #2 & #3: Live pre-send appointment state recheck
+      if (item.rule_type === 'appointment_24h') {
+        const apptId = item.appointment_id;
+        if (!apptId) {
+          skippedByLock++;
+          continue;
+        }
+        const freshAppt = db
+          .prepare(
+            `SELECT id, patient_id, estado, fecha_hora, COALESCE(sync_conflict, 0) AS sync_conflict
+             FROM appointments
+             WHERE id = ?
+             LIMIT 1`
+          )
+          .get(apptId) as
+          | {
+              id: number;
+              patient_id: number | null;
+              estado: string;
+              fecha_hora: string;
+              sync_conflict: number;
+            }
+          | undefined;
+
+        if (
+          !freshAppt ||
+          freshAppt.estado !== 'programada' ||
+          freshAppt.patient_id !== item.patient_id ||
+          freshAppt.sync_conflict === 1 ||
+          (item.appointment_fecha_hora && freshAppt.fecha_hora !== item.appointment_fecha_hora)
+        ) {
+          skippedByLock++;
+          continue;
+        }
+      } else {
+        // Non-appointment rules: skip if the patient just booked a new upcoming 'programada' appointment
+        const newUpcomingAppt = db
+          .prepare(
+            `SELECT id FROM appointments
+             WHERE patient_id = ?
+               AND estado = 'programada'
+               AND COALESCE(sync_conflict, 0) = 0
+               AND substr(fecha_hora, 1, 16) >= ?
+             LIMIT 1`
+          )
+          .get(item.patient_id, nowIsoMinute);
+        if (newUpcomingAppt) {
+          skippedByLock++;
+          continue;
+        }
+      }
+
+      // Re-check 1-message-per-patient-per-day lock right before network call (W06: includes held/pending/delivered)
       const alreadySentToday = db
         .prepare(
           `SELECT id FROM whatsapp_logs
-           WHERE patient_id = ? AND status = 'sent' AND rule_type != 'test' AND substr(sent_at, 1, 10) = ?
+           WHERE patient_id = ?
+             AND status IN ('sent', 'held', 'pending', 'delivered')
+             AND rule_type != 'test'
+             AND substr(sent_at, 1, 10) = ?
            LIMIT 1`
         )
         .get(item.patient_id, todayIso);
@@ -997,11 +1157,14 @@ export async function runWhatsAppQueueNow(
         continue;
       }
 
-      // 3. Double-check cycle duplicate lock right before network call
+      // Double-check cycle duplicate lock right before network call (W06: includes held/pending/delivered)
       const alreadyExists = db
         .prepare(
           `SELECT id FROM whatsapp_logs
-           WHERE patient_id = ? AND rule_type = ? AND cycle_key = ? AND status IN ('sent', 'skipped')
+           WHERE patient_id = ?
+             AND rule_type = ?
+             AND cycle_key = ?
+             AND status IN ('sent', 'held', 'pending', 'delivered', 'skipped')
            LIMIT 1`
         )
         .get(item.patient_id, item.rule_type, item.cycle_key);
@@ -1022,11 +1185,18 @@ export async function runWhatsAppQueueNow(
         options?.fetchImpl ?? fetch
       );
 
+      // W06: Distinguish Meta held_for_quality_assessment ('held') from accepted ('sent')
+      const finalStatus: WhatsAppLogStatus = result.ok
+        ? result.isHeld
+          ? 'held'
+          : 'sent'
+        : 'error';
+
       db.prepare(
         `INSERT INTO whatsapp_logs (
            patient_id, patient_name, phone, rule_type, cycle_key, template_name,
-           status, meta_message_id, error_message, estimated_cost_mxn
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           status, provider_status, meta_message_id, error_message, estimated_cost_mxn, sent_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         item.patient_id,
         item.patient_name,
@@ -1034,29 +1204,37 @@ export async function runWhatsAppQueueNow(
         item.rule_type,
         item.cycle_key,
         item.template_name,
-        result.ok ? 'sent' : 'error',
+        finalStatus,
+        result.providerStatus ?? null,
         result.messageId ?? null,
         result.error ?? null,
-        result.ok ? item.estimated_cost_mxn : 0
+        result.ok ? item.estimated_cost_mxn : 0,
+        getLocalTimestamp(runNow)
       );
 
       if (result.ok) {
-        sent++;
+        if (result.isHeld) {
+          held++;
+        } else {
+          sent++;
+        }
       } else {
         failed++;
       }
     }
 
-    if (sent > 0 || failed > 0) {
+    if (sent > 0 || held > 0 || failed > 0) {
       logActivity({
         user: options?.user,
         module: 'appointments',
         action: options?.manual ? 'whatsapp_queue_manual' : 'whatsapp_queue_auto',
-        summary: `WhatsApp Bot (${options?.manual ? 'manual' : 'automático'}): ${sent} enviado(s), ${failed} con error`,
+        summary: `WhatsApp Bot (${options?.manual ? 'manual' : 'automático'}): ${sent} enviado(s)${
+          held > 0 ? `, ${held} en revisión (Meta)` : ''
+        }, ${failed} con error`,
       });
     }
 
-    return { sent, failed, skippedByLock };
+    return { sent, held, failed, skippedByLock };
   } finally {
     isSendingQueue = false;
   }

@@ -388,7 +388,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_logs (
   rule_type TEXT NOT NULL,
   cycle_key TEXT NOT NULL,
   template_name TEXT NOT NULL,
-  status TEXT CHECK(status IN ('sent', 'error', 'skipped')) NOT NULL,
+  status TEXT CHECK(status IN ('pending', 'held', 'sent', 'delivered', 'error', 'skipped')) NOT NULL,
+  provider_status TEXT,
   meta_message_id TEXT,
   error_message TEXT,
   estimated_cost_mxn REAL DEFAULT 0,
@@ -1071,6 +1072,51 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!debtColNames.has('revertido_motivo')) {
     db.exec('ALTER TABLE debt_payments ADD COLUMN revertido_motivo TEXT');
+  }
+
+  // W06 (v1.6.7): Upgrade whatsapp_logs to track provider_status & expanded status CHECK constraint
+  // ('pending', 'held', 'sent', 'delivered', 'error', 'skipped') while preserving all existing rows.
+  const waTableDdl = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'whatsapp_logs'")
+    .get() as { sql?: string } | undefined;
+  const waCols = db.prepare('PRAGMA table_info(whatsapp_logs)').all() as { name: string }[];
+  const waColNames = new Set(waCols.map((c) => c.name));
+  if (
+    waTableDdl?.sql &&
+    (!waColNames.has('provider_status') ||
+      !waTableDdl.sql.includes("'held'") ||
+      !waTableDdl.sql.includes("'pending'") ||
+      !waTableDdl.sql.includes("'delivered'"))
+  ) {
+    const migrateWaTx = db.transaction(() => {
+      const hasProviderCol = waColNames.has('provider_status');
+      db.exec(`
+        CREATE TABLE whatsapp_logs_v167 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL,
+          patient_name TEXT NOT NULL,
+          phone TEXT NOT NULL,
+          rule_type TEXT NOT NULL,
+          cycle_key TEXT NOT NULL,
+          template_name TEXT NOT NULL,
+          status TEXT CHECK(status IN ('pending', 'held', 'sent', 'delivered', 'error', 'skipped')) NOT NULL,
+          provider_status TEXT,
+          meta_message_id TEXT,
+          error_message TEXT,
+          estimated_cost_mxn REAL DEFAULT 0,
+          sent_at TEXT DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO whatsapp_logs_v167
+          (id, patient_id, patient_name, phone, rule_type, cycle_key, template_name, status, provider_status, meta_message_id, error_message, estimated_cost_mxn, sent_at)
+        SELECT id, patient_id, patient_name, phone, rule_type, cycle_key, template_name, status,
+          ${hasProviderCol ? 'provider_status' : 'NULL'},
+          meta_message_id, error_message, estimated_cost_mxn, sent_at
+        FROM whatsapp_logs;
+        DROP TABLE whatsapp_logs;
+        ALTER TABLE whatsapp_logs_v167 RENAME TO whatsapp_logs;
+      `);
+    });
+    migrateWaTx();
   }
 
   const apptCols = db.prepare('PRAGMA table_info(appointments)').all() as { name: string }[];

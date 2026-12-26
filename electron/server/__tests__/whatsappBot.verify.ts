@@ -274,6 +274,9 @@ async function runWhatsAppBotVerification(): Promise<void> {
     assert.strictEqual(testResult.phone, '526272797509');
     assert.ok(testResult.messageId?.startsWith('wamid.mock_'));
 
+    // Enable the bot before running bulk queue dispatch (W04 enforces pause guard)
+    setSetting('whatsapp_bot_enabled', '1');
+
     // Dispatch queue now -> daily_cap is 2, so exactly 2 should be sent!
     const run1 = await runWhatsAppQueueNow({ manual: true, fetchImpl: mockFetch });
     assert.strictEqual(run1.sent, 2, 'Exactly 2 messages should be sent under daily_cap=2');
@@ -353,7 +356,7 @@ async function runWhatsAppBotVerification(): Promise<void> {
 
     // 10. v1.5.2 Verification: Dynamic loyalty_threshold eligibility + 24h error retry cooldown & max-2-error cap
     setSetting('whatsapp_api_token', 'EAAG_RETRY_TEST_TOKEN');
-    setSetting('whatsapp_enabled', '1');
+    setSetting('whatsapp_bot_enabled', '1');
     setSetting('whatsapp_daily_cap', '20');
     setSetting('whatsapp_monthly_cap', '100');
     setSetting('loyalty_threshold', '3');
