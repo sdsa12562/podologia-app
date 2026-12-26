@@ -71,6 +71,10 @@ export interface StorageStats {
 export interface RestoreBackupOptions {
   allowDbOnlyFallback?: boolean;
   allowPartialMedia?: boolean;
+  _testBeforeDbMoveAfterIntent?: () => void;
+  _testAfterDbMoveBeforeJournal?: () => void;
+  _testBeforeUploadsMoveAfterIntent?: () => void;
+  _testAfterUploadsMoveBeforeJournal?: () => void;
   _testFailAfterSwap?: () => void;
   _testFailUploadsRollback?: () => void;
   _testFailDuringCleanup?: () => void;
@@ -1193,7 +1197,9 @@ export async function restoreFromBackupZip(
       hasUploads: shouldReplaceUploads,
       bakDbName,
       bakUploadsName,
+      dbMoveStarted: false,
       dbMovedToBak: false,
+      uploadsMoveStarted: false,
       uploadsMovedToBak: false,
       dbRestored: false,
       uploadsRestored: false,
@@ -1217,17 +1223,33 @@ export async function restoreFromBackupZip(
         }
       }
 
-      // 3. Move live files to exact paired .restore-bak-<restoreId> (atomic rename on same volume),
-      // persisting phase flags in restore-journal.json after each move for crash/lock-resilient recovery.
+      // 3. B01: Persist intent BEFORE each rename and completion AFTER each rename so any crash
+      // before OR after renameSync is reconciled against actual files on disk.
       if (fs.existsSync(liveDbPath)) {
+        journalRecord.dbMoveStarted = true;
+        writeRestoreJournalAtomic(dataDir, journalRecord);
+        if (options?._testBeforeDbMoveAfterIntent) {
+          options._testBeforeDbMoveAfterIntent();
+        }
         fs.renameSync(liveDbPath, bakDbPath);
         movedDb = true;
+        if (options?._testAfterDbMoveBeforeJournal) {
+          options._testAfterDbMoveBeforeJournal();
+        }
         journalRecord.dbMovedToBak = true;
         writeRestoreJournalAtomic(dataDir, journalRecord);
       }
       if (hasLiveUploadsToBackup && bakUploads) {
+        journalRecord.uploadsMoveStarted = true;
+        writeRestoreJournalAtomic(dataDir, journalRecord);
+        if (options?._testBeforeUploadsMoveAfterIntent) {
+          options._testBeforeUploadsMoveAfterIntent();
+        }
         fs.renameSync(liveUploads, bakUploads);
         movedUploads = true;
+        if (options?._testAfterUploadsMoveBeforeJournal) {
+          options._testAfterUploadsMoveBeforeJournal();
+        }
         journalRecord.uploadsMovedToBak = true;
         writeRestoreJournalAtomic(dataDir, journalRecord);
       }
@@ -1278,33 +1300,38 @@ export async function restoreFromBackupZip(
         }
       }
       journalRecord.stage = 'rolling_back';
+      journalRecord.dbMovedToBak = Boolean(journalRecord.dbMovedToBak) || movedDb || fs.existsSync(bakDbPath);
+      journalRecord.uploadsMovedToBak =
+        Boolean(journalRecord.uploadsMovedToBak) ||
+        movedUploads ||
+        Boolean(bakUploads && fs.existsSync(bakUploads));
       try {
         writeRestoreJournalAtomic(dataDir, journalRecord);
       } catch {
         // ignore
       }
       let rollbackOk = true;
-      if (movedDb) {
+      const shouldRollbackDb = journalRecord.dbMovedToBak;
+      if (shouldRollbackDb) {
         try {
           if (fs.existsSync(liveDbPath)) fs.rmSync(liveDbPath, { force: true });
           if (fs.existsSync(bakDbPath)) {
             fs.copyFileSync(bakDbPath, liveDbPath);
             journalRecord.dbRestored = true;
             writeRestoreJournalAtomic(dataDir, journalRecord);
-            try {
-              fs.rmSync(bakDbPath, { force: true });
-            } catch {
-              // non-fatal
-            }
+          } else {
+            rollbackOk = false;
           }
         } catch (rbErr) {
           rollbackOk = false;
           console.error('[backup] Failed rolling back podologia.db:', rbErr);
         }
       } else {
-        journalRecord.dbRestored = true;
+        journalRecord.dbRestored = fs.existsSync(liveDbPath) && fs.statSync(liveDbPath).size > 0;
+        if (!journalRecord.dbRestored) rollbackOk = false;
       }
-      if (movedUploads && bakUploads) {
+      const shouldRollbackUploads = Boolean(journalRecord.uploadsMovedToBak && bakUploads);
+      if (shouldRollbackUploads && bakUploads) {
         try {
           if (options?._testFailUploadsRollback) {
             options._testFailUploadsRollback();
@@ -1320,12 +1347,23 @@ export async function restoreFromBackupZip(
       } else {
         journalRecord.uploadsRestored = true;
       }
-      // Remove journal only if in-process rollback succeeded cleanly
-      if (rollbackOk && fs.existsSync(journalPath)) {
-        try {
-          fs.rmSync(journalPath, { force: true });
-        } catch {
-          // ignore
+      // Phase 3: Remove journal & bakDbPath ONLY after BOTH DB and uploads rollback succeeded!
+      if (rollbackOk) {
+        if (fs.existsSync(journalPath)) {
+          try {
+            fs.rmSync(journalPath, { force: true });
+          } catch {
+            // ignore
+          }
+        }
+        for (const cleanupPath of [bakDbPath, `${bakDbPath}-wal`, `${bakDbPath}-shm`]) {
+          if (fs.existsSync(cleanupPath)) {
+            try {
+              fs.rmSync(cleanupPath, { force: true });
+            } catch {
+              // non-fatal
+            }
+          }
         }
       }
       try {

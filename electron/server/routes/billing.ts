@@ -990,24 +990,30 @@ router.post('/tickets', async (req, res, next) => {
     const createTx = db.transaction(() => {
       const freshPat = db
         .prepare(
-          'SELECT contador_lealtad, recompensa_disponible, saldo_pendiente FROM patients WHERE id = ?'
+          'SELECT contador_lealtad, recompensa_disponible, loyalty_earned_threshold, saldo_pendiente FROM patients WHERE id = ?'
         )
         .get(patientId) as {
         contador_lealtad: number;
         recompensa_disponible: number;
+        loyalty_earned_threshold: number | null;
         saldo_pendiente: number;
       };
 
-      // F10: Compute exact per-ticket loyalty delta & previous snapshot
+      // F10: Compute exact per-ticket loyalty delta, previous snapshot & earned threshold
       const loyaltyPrevCounter = Number(freshPat.contador_lealtad || 0);
       const loyaltyPrevReward = Number(freshPat.recompensa_disponible || 0);
       let nextLoyalty = loyaltyPrevCounter;
       let nextReward = loyaltyPrevReward;
+      let nextEarnedThreshold: number | null =
+        freshPat.loyalty_earned_threshold !== null && freshPat.loyalty_earned_threshold !== undefined
+          ? Number(freshPat.loyalty_earned_threshold)
+          : null;
       let loyaltyDelta = 0;
 
       if (usoRecompensa) {
         nextLoyalty = 0;
         nextReward = 0;
+        nextEarnedThreshold = null;
         loyaltyDelta = -loyaltyPrevCounter;
       } else if (hasServiceItem && totalCents > 0) {
         const rawNext = Math.min(loyaltyThreshold, loyaltyPrevCounter + 1);
@@ -1015,6 +1021,9 @@ router.post('/tickets', async (req, res, next) => {
         nextLoyalty = rawNext;
         if (nextLoyalty >= loyaltyThreshold) {
           nextReward = 1;
+          if (loyaltyPrevReward === 0 || nextEarnedThreshold === null) {
+            nextEarnedThreshold = loyaltyThreshold;
+          }
         }
       }
 
@@ -1095,9 +1104,9 @@ router.post('/tickets', async (req, res, next) => {
       const nextSaldo = fromCents(dbAmountToCents(freshPat.saldo_pendiente) + saldoGeneradoCents);
       db.prepare(
         `UPDATE patients
-         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?
+         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?, loyalty_earned_threshold = ?
          WHERE id = ?`
-      ).run(nextSaldo, nextLoyalty, nextReward, patientId);
+      ).run(nextSaldo, nextLoyalty, nextReward, nextEarnedThreshold, patientId);
 
       return ticketId;
     });
@@ -1614,18 +1623,17 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
         const hasServiceItem = items.some((it) => it.item_tipo === 'servicio');
         let nextLoyalty = pat.contador_lealtad;
         let nextReward = pat.recompensa_disponible;
+        let nextEarnedThreshold: number | null =
+          pat.loyalty_earned_threshold !== null && pat.loyalty_earned_threshold !== undefined
+            ? Number(pat.loyalty_earned_threshold)
+            : null;
 
         // F10: Product-only tickets (no service item & no reward redemption) NEVER touch loyalty stamps!
-        // Also, tracked 0-delta service tickets (already capped at threshold when issued) NEVER wipe an earned reward!
+        // For ANY service ticket (including 0-delta capped tickets or pre-cutoff legacy tickets) or reward redemption,
+        // ALWAYS recompute active loyalty entitlement order-independently!
         const isProductOnlyVoid = ticket.uso_recompensa_lealtad !== 1 && !hasServiceItem;
-        const isZeroDeltaTrackedServiceVoid =
-          ticket.uso_recompensa_lealtad !== 1 &&
-          hasServiceItem &&
-          ticket.loyalty_prev_counter !== null &&
-          ticket.loyalty_prev_counter !== undefined &&
-          Number(ticket.loyalty_delta ?? 0) === 0;
 
-        if (!isProductOnlyVoid && !isZeroDeltaTrackedServiceVoid) {
+        if (!isProductOnlyVoid) {
           const newerActiveRedemption = db
             .prepare(
               `SELECT id FROM tickets
@@ -1673,24 +1681,30 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
                 restoredBase + Number(activeAfterVoidedRedemptionRow.cnt || 0)
               );
               nextReward = nextLoyalty >= loyaltyThreshold || restoredReward >= 1 ? 1 : 0;
-            } else if (
-              ticket.loyalty_prev_counter === null ||
-              ticket.loyalty_prev_counter === undefined
-            ) {
-              // Legacy pre-v1.6.6 service ticket (untracked): decrement safely by 1 without double-counting cutoff baseline
-              if (ticket.total > 0) {
-                nextLoyalty = Math.max(0, pat.contador_lealtad - 1);
-                if (nextLoyalty < loyaltyThreshold) {
-                  nextReward = 0;
-                }
-              }
+              nextEarnedThreshold =
+                nextReward === 1 ? (nextEarnedThreshold ?? loyaltyThreshold) : null;
             } else {
-              // Tracked service ticket with loyalty_delta > 0:
-              // Count ONLY active paid service tickets >= baselineStartId (firstTracked.id when no redemption)
-              // so pre-cutoff legacy tickets already folded into baseLegacyStamps are NEVER double-counted!
-              let baseLegacyStamps = 0;
-              let minCountedIdExclusive = afterId;
-              if (afterId === 0) {
+              // Recompute totalActiveEligible uniformly across pre-cutoff legacy + post-cutoff tracked service tickets
+              let totalActiveEligible = 0;
+
+              if (afterId > 0) {
+                const activeSinceRedemption = db
+                  .prepare(
+                    `SELECT COUNT(*) AS cnt
+                     FROM tickets t
+                     WHERE t.patient_id = ?
+                       AND t.id > ?
+                       AND COALESCE(t.estado, 'activo') != 'cancelado'
+                       AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                       AND t.total > 0
+                       AND EXISTS (
+                         SELECT 1 FROM ticket_items ti
+                         WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                       )`
+                  )
+                  .get(pat.id, afterId) as { cnt: number };
+                totalActiveEligible = Number(activeSinceRedemption.cnt || 0);
+              } else {
                 const firstTracked = db
                   .prepare(
                     `SELECT id, loyalty_prev_counter
@@ -1699,42 +1713,83 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
                      ORDER BY id ASC LIMIT 1`
                   )
                   .get(pat.id) as { id: number; loyalty_prev_counter: number } | undefined;
+
                 if (firstTracked) {
-                  baseLegacyStamps = Number(firstTracked.loyalty_prev_counter || 0);
-                  minCountedIdExclusive = firstTracked.id - 1;
+                  const cutoffId = firstTracked.id;
+                  const openingRaw = Number(firstTracked.loyalty_prev_counter || 0);
+                  const voidedLegacyRow = db
+                    .prepare(
+                      `SELECT COUNT(*) AS cnt
+                       FROM tickets t
+                       WHERE t.patient_id = ?
+                         AND t.id < ?
+                         AND COALESCE(t.estado, 'activo') = 'cancelado'
+                         AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                         AND t.total > 0
+                         AND EXISTS (
+                           SELECT 1 FROM ticket_items ti
+                           WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                         )`
+                    )
+                    .get(pat.id, cutoffId) as { cnt: number };
+                  const effectiveLegacyBase = Math.max(
+                    0,
+                    openingRaw - Number(voidedLegacyRow.cnt || 0)
+                  );
+                  const activePaidSinceCutoffRow = db
+                    .prepare(
+                      `SELECT COUNT(*) AS cnt
+                       FROM tickets t
+                       WHERE t.patient_id = ?
+                         AND t.id >= ?
+                         AND COALESCE(t.estado, 'activo') != 'cancelado'
+                         AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                         AND t.total > 0
+                         AND EXISTS (
+                           SELECT 1 FROM ticket_items ti
+                           WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                         )`
+                    )
+                    .get(pat.id, cutoffId) as { cnt: number };
+                  totalActiveEligible =
+                    effectiveLegacyBase + Number(activePaidSinceCutoffRow.cnt || 0);
+                } else {
+                  // Patient has ONLY pre-cutoff untracked legacy tickets
+                  totalActiveEligible =
+                    ticket.total > 0 ? Math.max(0, pat.contador_lealtad - 1) : pat.contador_lealtad;
                 }
               }
-              const activePaidSinceBaselineRow = db
-                .prepare(
-                  `SELECT COUNT(*) AS cnt
-                   FROM tickets t
-                   WHERE t.patient_id = ?
-                     AND t.id > ?
-                     AND COALESCE(t.estado, 'activo') != 'cancelado'
-                     AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
-                     AND t.total > 0
-                     AND EXISTS (
-                       SELECT 1 FROM ticket_items ti
-                       WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
-                     )`
-                )
-                .get(pat.id, minCountedIdExclusive) as { cnt: number };
-              const activePaidSinceBaseline = Number(activePaidSinceBaselineRow.cnt || 0);
-              nextLoyalty = Math.min(loyaltyThreshold, baseLegacyStamps + activePaidSinceBaseline);
-              nextReward = nextLoyalty >= loyaltyThreshold ? 1 : 0;
+
+              // Preserve an already-earned reward if the clinic later raised loyalty_threshold
+              // AND the patient still has >= loyalty_earned_threshold active eligible services!
+              if (
+                pat.recompensa_disponible === 1 &&
+                nextEarnedThreshold !== null &&
+                totalActiveEligible >= nextEarnedThreshold
+              ) {
+                nextReward = 1;
+              } else if (totalActiveEligible >= loyaltyThreshold) {
+                nextReward = 1;
+                nextEarnedThreshold = nextEarnedThreshold ?? loyaltyThreshold;
+              } else {
+                nextReward = 0;
+                nextEarnedThreshold = null;
+              }
+              nextLoyalty = Math.min(loyaltyThreshold, totalActiveEligible);
             }
           }
         }
 
         db.prepare(
           `UPDATE patients
-           SET saldo_pendiente = ?, saldo_a_favor = ?, contador_lealtad = ?, recompensa_disponible = ?
+           SET saldo_pendiente = ?, saldo_a_favor = ?, contador_lealtad = ?, recompensa_disponible = ?, loyalty_earned_threshold = ?
            WHERE id = ?`
         ).run(
           fromCents(nextSaldoCents),
           fromCents(nextSaldoAFavorCents),
           nextLoyalty,
           nextReward,
+          nextEarnedThreshold,
           pat.id
         );
       }

@@ -1963,16 +1963,13 @@ export function importConfirmafyEventsIntoDb(
           const hasConflictingPhone = Boolean(
             ev.phone && (!existingPat?.phone10 || ev.phone !== existingPat.phone10)
           );
-          const existingTokens = existingPat
-            ? [
-                existingPat.full1,
-                existingPat.full2,
-                existingPat.apellidosNorm,
-                existingPat.nombresNorm,
-              ].filter((t) => t.length >= 3)
+          // A02: Require a FULL-NAME match (never bare first name or last name alone) or exact chart phone!
+          // Prevents "Ana Flores" -> "Ana Perez" (no phone) from passing as the same patient.
+          const existingFullTokens = existingPat
+            ? [existingPat.full1, existingPat.full2].filter((t) => t.length >= 3)
             : [];
           const mentionsExistingPatient =
-            existingTokens.some((t) => incomingNormHay.includes(t)) ||
+            existingFullTokens.some((t) => incomingNormHay.includes(t)) ||
             Boolean(ev.phone && existingPat?.phone10 && ev.phone === existingPat.phone10);
           const summaryChanged =
             Boolean(ev.summary.trim()) &&
@@ -1986,6 +1983,26 @@ export function importConfirmafyEventsIntoDb(
             }), pero Confirmafy reporta datos ${
               ambiguous ? `ambiguos (${ambiguousReason})` : 'desconocidos o no coincidentes'
             } para ${validFecha} ("${motivo}"). Se mantuvo el horario anterior en espera de revisión manual.`;
+            flagConflictStmt.run({ id: existing.id, reason });
+            conflicts++;
+            warnings.push(reason);
+            continue;
+          }
+        }
+
+        // A02: Even when the full name matches existing.patient_id, if Confirmafy brings a DIFFERENT
+        // unfamiliar phone number than the patient's chart phone, hold as sync_conflict = 1,
+        // keep the verified booking untouched, do NOT mutate chart phone, and suppress reminders!
+        if (existing.patient_id !== null && patientId === existing.patient_id && ev.phone) {
+          const existingPat = normalizedPatients.find((p) => p.id === existing!.patient_id);
+          if (!existingPat?.phone10 || ev.phone !== existingPat.phone10) {
+            const reason = `Conflicto de teléfono en sincronización (UID ${
+              ev.uid ?? 'sin UID'
+            }): la cita de #${existing.patient_id} (${
+              existingPat?.displayName ?? 'Expediente'
+            }) reporta el teléfono ${ev.phone}, distinto al registrado en el expediente (${
+              existingPat?.phone10 ?? 'sin teléfono'
+            }). Se conservó la cita original y se pausaron recordatorios hasta revisión manual.`;
             flagConflictStmt.run({ id: existing.id, reason });
             conflicts++;
             warnings.push(reason);

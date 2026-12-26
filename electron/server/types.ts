@@ -64,6 +64,7 @@ export interface PatientRecord {
   consultas_completadas: number;
   contador_lealtad: number;
   recompensa_disponible: number;
+  loyalty_earned_threshold?: number | null;
   saldo_pendiente: number;
   saldo_a_favor?: number;
   archivado?: number;

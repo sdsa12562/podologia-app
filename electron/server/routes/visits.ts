@@ -2289,7 +2289,7 @@ export function buildVisitCompletePdfInput(visitId: number): {
           .get(patient.id, visitRow.fecha) as { cnt: number }
       ).cnt;
 
-      if (sameDayVisitsCount === 1) {
+      if (sameDayVisitsCount === 1 && standaloneRows.length === 1) {
         riskAssessment = standaloneRows[0];
         riskAssessmentScope = 'standalone_same_day';
       } else {
