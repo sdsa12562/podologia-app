@@ -539,6 +539,163 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
 });
 
 /**
+ * POST /api/patients/:id/evolution/photos/:photoId/confirm-link
+ * Podóloga (Admin) ONLY: confirms or reassigns the anatomical lesion link for a clinical photo
+ * (or confirms it as a general visit-wide photo with `{ scope: 'visit' }`), clearing
+ * `finding_link_review_needed = 0` and logging an explicit audited entry.
+ */
+router.post('/:id/evolution/photos/:photoId/confirm-link', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede confirmar o reasignar vínculos fotográficos.',
+    });
+    return;
+  }
+
+  const patientId = Number(req.params.id);
+  const photoId = Number(req.params.photoId);
+  if (!Number.isInteger(patientId) || patientId <= 0 || !Number.isInteger(photoId) || photoId <= 0) {
+    res.status(400).json({ error: 'Identificadores de expediente o fotografía inválidos.' });
+    return;
+  }
+
+  const db = getDb();
+  const photoRow = db
+    .prepare(
+      `SELECT vp.id, vp.patient_id, vp.visit_id, vp.finding_key, vp.finding_link_review_needed,
+              v.fecha AS visit_fecha, v.podograma_json, COALESCE(v.anulada, 0) AS visit_anulada
+       FROM visit_photos vp
+       INNER JOIN visits v ON v.id = vp.visit_id
+       WHERE vp.id = ? AND vp.patient_id = ? AND v.patient_id = ?`
+    )
+    .get(photoId, patientId, patientId) as
+    | {
+        id: number;
+        patient_id: number;
+        visit_id: number;
+        finding_key: string | null;
+        finding_link_review_needed: number;
+        visit_fecha: string;
+        podograma_json: string | null;
+        visit_anulada: number;
+      }
+    | undefined;
+
+  if (!photoRow) {
+    res.status(404).json({ error: 'No se encontró la fotografía clínica en este expediente.' });
+    return;
+  }
+  if (photoRow.visit_anulada === 1) {
+    res.status(409).json({ error: 'No se puede modificar una fotografía perteneciente a una consulta anulada.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const reqScope = typeof body.scope === 'string' ? body.scope.trim().toLowerCase() : '';
+  const reqFindingKey = typeof body.finding_key === 'string' ? body.finding_key.trim() : '';
+
+  if (reqScope === 'visit') {
+    db.prepare(
+      `UPDATE visit_photos
+       SET finding_key = NULL,
+           finding_link_review_needed = 0,
+           finding_link_review_reason = NULL
+       WHERE id = ? AND patient_id = ?`
+    ).run(photoId, patientId);
+
+    logActivity({
+      user: req.user,
+      module: 'visits',
+      action: 'confirm_photo_link',
+      entityType: 'visit_photo',
+      entityId: photoId,
+      summary: `Confirmó fotografía #${photoId} (Consulta #${photoRow.visit_id}) como fotografía general de consulta`,
+      details: {
+        patient_id: patientId,
+        visit_id: photoRow.visit_id,
+        scope: 'visit',
+        previous_finding_key: photoRow.finding_key,
+        confirmed_finding_key: null,
+      },
+    });
+
+    res.status(200).json({
+      ok: true,
+      evolution: buildPatientEvolution(patientId),
+    });
+    return;
+  }
+
+  if (!reqFindingKey) {
+    res.status(400).json({
+      error: 'Debes indicar un finding_key válido o scope: "visit" para confirmar el vínculo de la fotografía.',
+    });
+    return;
+  }
+
+  const evolutionBefore = buildPatientEvolution(patientId);
+  if (!evolutionBefore) {
+    res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
+    return;
+  }
+
+  // Verify reqFindingKey matches an actual finding on this patient AND this photo's visit!
+  const matchedFinding = evolutionBefore.foot_map.findings.find((f) => f.key === reqFindingKey);
+  const existsInPhotoVisitEvolution = Boolean(
+    matchedFinding && matchedFinding.history.some((h) => h.visit_id === photoRow.visit_id)
+  );
+  let existsInRawVisitPodograma = false;
+  if (!existsInPhotoVisitEvolution && reqFindingKey.startsWith('lesion:') && photoRow.podograma_json) {
+    const targetLid = reqFindingKey.slice('lesion:'.length);
+    try {
+      const parsed = JSON.parse(photoRow.podograma_json) as { markers?: Array<{ lesion_id?: string }> };
+      existsInRawVisitPodograma = Boolean(
+        Array.isArray(parsed.markers) && parsed.markers.some((m) => m?.lesion_id === targetLid)
+      );
+    } catch {
+      existsInRawVisitPodograma = false;
+    }
+  }
+
+  if (!matchedFinding || (!existsInPhotoVisitEvolution && !existsInRawVisitPodograma)) {
+    res.status(400).json({
+      error:
+        'El hallazgo seleccionado (finding_key) no corresponde a una lesión registrada en esta consulta.',
+    });
+    return;
+  }
+
+  db.prepare(
+    `UPDATE visit_photos
+     SET finding_key = ?,
+         finding_link_review_needed = 0,
+         finding_link_review_reason = NULL
+     WHERE id = ? AND patient_id = ?`
+  ).run(reqFindingKey, photoId, patientId);
+
+  logActivity({
+    user: req.user,
+    module: 'visits',
+    action: 'confirm_photo_link',
+    entityType: 'visit_photo',
+    entityId: photoId,
+    summary: `Confirmó vínculo de fotografía #${photoId} (Consulta #${photoRow.visit_id}) a lesión "${matchedFinding.zone}" (${reqFindingKey})`,
+    details: {
+      patient_id: patientId,
+      visit_id: photoRow.visit_id,
+      scope: 'lesion',
+      previous_finding_key: photoRow.finding_key,
+      confirmed_finding_key: reqFindingKey,
+    },
+  });
+
+  res.status(200).json({
+    ok: true,
+    evolution: buildPatientEvolution(patientId),
+  });
+});
+
+/**
  * POST /api/patients/:id/evolution-pdf
  * Podóloga (Admin) ONLY: generates curated patient-facing "Mi evolución podológica" PDF.
  * Enforces photo ownership + completed-visit status, and requires explicit confirmation

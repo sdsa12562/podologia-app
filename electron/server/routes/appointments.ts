@@ -2102,6 +2102,14 @@ export function importConfirmafyEventsIntoDb(
         sync_conflict_reason: ambiguous ? ambiguousReason : null,
       });
       imported++;
+      if (ambiguous) {
+        conflicts++;
+        warnings.push(
+          `Conflicto en cita nueva (UID ${ev.uid ?? 'sin UID'}, ${validFecha}, "${motivo}"): ${
+            ambiguousReason ?? 'Identidad ambigua — revisión manual requerida'
+          }`
+        );
+      }
     }
   });
 

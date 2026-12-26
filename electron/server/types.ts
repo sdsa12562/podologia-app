@@ -375,6 +375,7 @@ export interface TicketRecord {
   loyalty_prev_counter?: number | null;
   loyalty_prev_reward?: number | null;
   loyalty_prev_voided_legacy_count?: number | null;
+  loyalty_prev_earned_threshold?: number | null;
 }
 
 export interface TicketWithDetails extends TicketRecord {

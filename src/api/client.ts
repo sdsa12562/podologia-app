@@ -1463,6 +1463,21 @@ export const apiClient = {
     return data.evolution;
   },
 
+  async confirmEvolutionPhotoLink(
+    patientId: number,
+    photoId: number,
+    payload: { finding_key: string } | { scope: 'visit' }
+  ): Promise<PatientEvolution> {
+    const data = await request<{ ok: boolean; evolution: PatientEvolution }>(
+      `/api/patients/${patientId}/evolution/photos/${photoId}/confirm-link`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.evolution;
+  },
+
   async fetchEvolutionPdfBlob(
     patientId: number,
     payload: EvolutionPdfPayload

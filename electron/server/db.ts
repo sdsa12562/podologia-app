@@ -575,18 +575,53 @@ export function getDb(): Database.Database {
 
 export const RESTORE_JOURNAL_FILENAME = 'restore-journal.json';
 
+export interface UploadsInventoryFileEntry {
+  rel: string;
+  size: number;
+  sha256: string;
+}
+
 export interface UploadsInventorySnapshot {
+  version: 2;
   fileCount: number;
   totalBytes: number;
   digest: string;
+  files: UploadsInventoryFileEntry[];
 }
 
+const STREAM_HASH_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB
+const STREAM_HASH_CHUNK_BYTES = 64 * 1024; // 64 KB
+
+function computeFileSha256Sync(filePath: string, sizeBytes: number): string {
+  const hash = crypto.createHash('sha256');
+  if (sizeBytes <= STREAM_HASH_THRESHOLD_BYTES) {
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest('hex');
+  }
+  const fd = fs.openSync(filePath, 'r');
+  const buf = Buffer.allocUnsafe(STREAM_HASH_CHUNK_BYTES);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, STREAM_HASH_CHUNK_BYTES, null)) > 0) {
+      hash.update(bytesRead === STREAM_HASH_CHUNK_BYTES ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * B01 (v1.6.12): Full content-based SHA-256 inventory snapshot for uploads/.
+ * Hashes every file's actual bytes (chunk-streaming files > 4 MB) so same-size byte
+ * corruption or tampering during interrupted rollback is ALWAYS detected.
+ */
 export function buildUploadsInventorySnapshot(uploadsDir: string): UploadsInventorySnapshot {
   if (!fs.existsSync(uploadsDir)) {
-    const digest = crypto.createHash('sha256').update('EMPTY_DIR').digest('hex');
-    return { fileCount: 0, totalBytes: 0, digest };
+    const digest = crypto.createHash('sha256').update('EMPTY_DIR_V2').digest('hex');
+    return { version: 2, fileCount: 0, totalBytes: 0, digest, files: [] };
   }
-  const entries: Array<{ rel: string; size: number }> = [];
+  const files: UploadsInventoryFileEntry[] = [];
   const walk = (dir: string, relPrefix: string) => {
     const children = fs.readdirSync(dir, { withFileTypes: true });
     for (const child of children) {
@@ -596,31 +631,52 @@ export function buildUploadsInventorySnapshot(uploadsDir: string): UploadsInvent
         walk(full, rel);
       } else if (child.isFile()) {
         const st = fs.statSync(full);
-        entries.push({ rel, size: st.size });
+        const sha256 = computeFileSha256Sync(full, st.size);
+        files.push({ rel, size: st.size, sha256 });
       }
     }
   };
   walk(uploadsDir, '');
-  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   let totalBytes = 0;
   const hash = crypto.createHash('sha256');
-  for (const e of entries) {
+  for (const e of files) {
     totalBytes += e.size;
-    hash.update(`${e.rel}:${e.size}\n`);
+    hash.update(`${e.rel}:${e.size}:${e.sha256}\n`);
   }
   return {
-    fileCount: entries.length,
+    version: 2,
+    fileCount: files.length,
     totalBytes,
     digest: hash.digest('hex'),
+    files,
   };
 }
 
 function uploadsInventoriesMatch(
-  a: UploadsInventorySnapshot | null | undefined,
-  b: UploadsInventorySnapshot | null | undefined
+  current: UploadsInventorySnapshot | null | undefined,
+  recorded: UploadsInventorySnapshot | null | undefined
 ): boolean {
-  if (!a || !b) return false;
-  return a.fileCount === b.fileCount && a.totalBytes === b.totalBytes && a.digest === b.digest;
+  if (!current || !recorded) return false;
+  if (recorded.version !== 2) return false;
+  if (
+    current.fileCount !== recorded.fileCount ||
+    current.totalBytes !== recorded.totalBytes ||
+    current.digest !== recorded.digest
+  ) {
+    return false;
+  }
+  if (Array.isArray(recorded.files)) {
+    if (current.files.length !== recorded.files.length) return false;
+    for (let i = 0; i < current.files.length; i++) {
+      const c = current.files[i];
+      const r = recorded.files[i];
+      if (c.rel !== r.rel || c.size !== r.size || c.sha256 !== r.sha256) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export interface RestoreJournalRecord {
@@ -1259,6 +1315,12 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!ticketColNames.has('loyalty_prev_voided_legacy_count')) {
     db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_voided_legacy_count INTEGER');
+  }
+  if (!ticketColNames.has('loyalty_prev_earned_threshold')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_earned_threshold INTEGER');
+  }
+  if (!ticketColNames.has('created_at')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN created_at TEXT');
   }
 
   const debtCols = db.prepare('PRAGMA table_info(debt_payments)').all() as { name: string }[];
@@ -2208,7 +2270,7 @@ function ensureSchemaMigrations(db: Database.Database): void {
             const competingSummary = sameGroupOnVisit
               .map((m) => `lesion:${m.lesionId} (x=${m.x}, y=${m.y})`)
               .join(' vs ');
-            const reason = `Revisión requerida (migración v1.6.9): existen ${sameGroupOnVisit.length} lesiones del mismo tipo en orden distinto al historial cronológico (${competingSummary}). Confirma a qué lesión pertenece esta foto.`;
+            const reason = `Fotografía histórica en zona con múltiples lesiones (${competingSummary}) — confirmar lesión asociada antes de usar en comparativas.`;
             markPhotoReview.run(reason, ph.id);
             flaggedPhotos.push({
               photoId: ph.id,
@@ -2230,7 +2292,7 @@ function ensureSchemaMigrations(db: Database.Database): void {
               'visits', 'v169_multilesion_photo_review', 'migration', NULL, ?, ?
             )`
           ).run(
-            `Revisión fotográfica v1.6.11: ${flaggedPhotos.length} foto(s) de consultas multi-lesión migradas en v1.6.9 quedaron retenidas para confirmación clínica.`,
+            `Revisión fotográfica: ${flaggedPhotos.length} fotografía(s) histórica(s) en zona con múltiples lesiones quedaron retenidas para confirmación clínica.`,
             JSON.stringify({ flaggedPhotos })
           );
         }
@@ -2383,6 +2445,87 @@ function ensureSchemaMigrations(db: Database.Database): void {
     db.prepare(
       "INSERT INTO app_settings (key, value) VALUES ('loyalty_tracking_cutoff_ticket_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     ).run(String(maxLegacyTk?.max_id ?? 0));
+  }
+
+  // F10 (v1.6.12): One-time idempotent backfill for v1.6.6-v1.6.10 firstTracked tickets where
+  // loyalty_prev_voided_legacy_count IS NULL (distinguishes unknown NULL from known 0!).
+  const loyaltyBaselineBackfillFlag = db
+    .prepare(
+      "SELECT value FROM app_settings WHERE key = 'migration_v1612_loyalty_voided_baseline_backfill'"
+    )
+    .get() as { value: string } | undefined;
+  if (!loyaltyBaselineBackfillFlag || loyaltyBaselineBackfillFlag.value !== '1') {
+    const backfillLoyaltyBaselineTx = db.transaction(() => {
+      const firstTrackedNullRows = db
+        .prepare(
+          `SELECT t.id, t.patient_id, t.fecha, t.loyalty_prev_counter, t.created_at
+           FROM tickets t
+           WHERE t.loyalty_prev_counter IS NOT NULL
+             AND t.loyalty_prev_voided_legacy_count IS NULL
+             AND t.id = (
+               SELECT MIN(t2.id) FROM tickets t2
+               WHERE t2.patient_id = t.patient_id AND t2.loyalty_prev_counter IS NOT NULL
+             )`
+        )
+        .all() as Array<{
+        id: number;
+        patient_id: number;
+        fecha: string;
+        loyalty_prev_counter: number;
+        created_at: string | null;
+      }>;
+
+      const updBaseline = db.prepare(
+        'UPDATE tickets SET loyalty_prev_voided_legacy_count = ? WHERE id = ?'
+      );
+      const ambiguousPatients: Array<{
+        patientId: number;
+        firstTrackedTicketId: number;
+        openingRaw: number;
+        activeLegacyBeforeCutoff: number;
+        undatedCancelled: number;
+      }> = [];
+
+      for (const ft of firstTrackedNullRows) {
+        const rec = reconcileFirstTrackedLegacyVoidBaseline(db, ft.patient_id, {
+          id: ft.id,
+          fecha: ft.fecha,
+          loyalty_prev_counter: ft.loyalty_prev_counter,
+          loyalty_prev_voided_legacy_count: null,
+          created_at: ft.created_at,
+        });
+        updBaseline.run(rec.baselinePreVoided, ft.id);
+        if (rec.ambiguous) {
+          ambiguousPatients.push({
+            patientId: ft.patient_id,
+            firstTrackedTicketId: ft.id,
+            openingRaw: Number(ft.loyalty_prev_counter || 0),
+            activeLegacyBeforeCutoff: rec.activeLegacyBeforeCutoff,
+            undatedCancelled: rec.undatedCancelled,
+          });
+        }
+      }
+
+      if (ambiguousPatients.length > 0) {
+        db.prepare(
+          `INSERT INTO activity_logs (
+            user_id, username, user_name, user_role,
+            module, action, entity_type, entity_id, summary, details_json
+          ) VALUES (
+            NULL, 'system', 'Sistema', NULL,
+            'billing', 'loyalty_voided_baseline_ambiguous', 'migration', NULL, ?, ?
+          )`
+        ).run(
+          `Reconciliación de lealtad v1.6.12: ${ambiguousPatients.length} expediente(s) presentan cancelaciones históricas sin fecha; se preservó el saldo base sin descontar sellos válidos.`,
+          JSON.stringify({ ambiguousPatients })
+        );
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1612_loyalty_voided_baseline_backfill', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    backfillLoyaltyBaselineTx();
   }
 
   // F11 (v1.6.9): Stop silently promoting ambiguous legacy auto-VIP rows (es_vip=1, vip_manual=0)
@@ -2752,6 +2895,164 @@ export function setSetting(key: string, value: string): void {
   db.prepare(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ).run(key, value);
+}
+
+/**
+ * F10 (v1.6.12): Reconciles pre-cutoff legacy cancelled paid service tickets for a patient's
+ * first tracked ticket. Distinguishes known `loyalty_prev_voided_legacy_count` (>= 0) from
+ * unknown `NULL` (tickets issued on v1.6.6-v1.6.10) using cancelado_at vs created_at ordering
+ * and active-legacy balance checks so predating cancellations are NEVER double-subtracted.
+ */
+export function reconcileFirstTrackedLegacyVoidBaseline(
+  db: Database.Database,
+  patientId: number,
+  firstTracked: {
+    id: number;
+    fecha?: string | null;
+    loyalty_prev_counter: number;
+    loyalty_prev_voided_legacy_count: number | null;
+    created_at?: string | null;
+  }
+): {
+  baselinePreVoided: number;
+  newlyVoidedLegacySinceCutoff: number;
+  effectiveLegacyBase: number;
+  activeLegacyBeforeCutoff: number;
+  undatedCancelled: number;
+  ambiguous: boolean;
+} {
+  const openingRaw = Number(firstTracked.loyalty_prev_counter || 0);
+  const preCutoffServices = db
+    .prepare(
+      `SELECT t.id, COALESCE(t.estado, 'activo') AS estado, t.cancelado_at
+       FROM tickets t
+       WHERE t.patient_id = ?
+         AND t.id < ?
+         AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+         AND t.total > 0
+         AND EXISTS (
+           SELECT 1 FROM ticket_items ti
+           WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+         )`
+    )
+    .all(patientId, firstTracked.id) as Array<{
+    id: number;
+    estado: string;
+    cancelado_at: string | null;
+  }>;
+
+  let ftCreatedAt: string | null = firstTracked.created_at ?? null;
+  if (!ftCreatedAt) {
+    const logRow = db
+      .prepare(
+        `SELECT created_at FROM activity_logs
+         WHERE module = 'billing'
+           AND entity_type = 'ticket'
+           AND entity_id = ?
+           AND action IN ('ticket_create', 'create', 'create_ticket')
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get(firstTracked.id) as { created_at: string | null } | undefined;
+    if (logRow?.created_at) {
+      ftCreatedAt = logRow.created_at;
+    }
+  }
+
+  let activeLegacyBeforeCutoff = 0;
+  let totalCancelledBeforeCutoff = 0;
+  let predatingCancelled = 0;
+  let subsequentCancelled = 0;
+  let undatedCancelled = 0;
+
+  const ftFecha = firstTracked.fecha ? firstTracked.fecha.slice(0, 10) : null;
+  for (const row of preCutoffServices) {
+    if (row.estado !== 'cancelado') {
+      activeLegacyBeforeCutoff++;
+      continue;
+    }
+    totalCancelledBeforeCutoff++;
+    if (row.cancelado_at && ftCreatedAt) {
+      if (row.cancelado_at <= ftCreatedAt) {
+        predatingCancelled++;
+      } else {
+        subsequentCancelled++;
+      }
+    } else if (row.cancelado_at && ftFecha) {
+      const cancelDate = row.cancelado_at.slice(0, 10);
+      if (cancelDate < ftFecha) {
+        predatingCancelled++;
+      } else if (cancelDate > ftFecha) {
+        subsequentCancelled++;
+      } else {
+        undatedCancelled++;
+      }
+    } else {
+      undatedCancelled++;
+    }
+  }
+
+  // Known explicit baseline recorded at ticket creation (v1.6.11+) or backfilled by v1.6.12 migration
+  if (
+    firstTracked.loyalty_prev_voided_legacy_count !== null &&
+    firstTracked.loyalty_prev_voided_legacy_count !== undefined
+  ) {
+    const baselinePreVoided = Math.max(0, Number(firstTracked.loyalty_prev_voided_legacy_count));
+    const newlyVoidedLegacySinceCutoff = Math.max(0, totalCancelledBeforeCutoff - baselinePreVoided);
+    return {
+      baselinePreVoided,
+      newlyVoidedLegacySinceCutoff,
+      effectiveLegacyBase: Math.max(0, openingRaw - newlyVoidedLegacySinceCutoff),
+      activeLegacyBeforeCutoff,
+      undatedCancelled,
+      ambiguous: false,
+    };
+  }
+
+  // Unknown NULL baseline (tickets originated in v1.6.6-v1.6.10): NEVER blindly coerce NULL -> 0!
+  if (undatedCancelled === 0) {
+    const baselinePreVoided = predatingCancelled;
+    const newlyVoidedLegacySinceCutoff = subsequentCancelled;
+    return {
+      baselinePreVoided,
+      newlyVoidedLegacySinceCutoff,
+      effectiveLegacyBase: Math.max(0, openingRaw - newlyVoidedLegacySinceCutoff),
+      activeLegacyBeforeCutoff,
+      undatedCancelled: 0,
+      ambiguous: false,
+    };
+  }
+
+  // Undated legacy cancellations exist (cancelado_at IS NULL):
+  if (activeLegacyBeforeCutoff >= openingRaw) {
+    // All openingRaw stamps are backed by active legacy tickets -> undated cancellations predated firstTracked!
+    const baselinePreVoided = predatingCancelled + undatedCancelled;
+    const newlyVoidedLegacySinceCutoff = subsequentCancelled;
+    return {
+      baselinePreVoided,
+      newlyVoidedLegacySinceCutoff,
+      effectiveLegacyBase: Math.max(0, openingRaw - newlyVoidedLegacySinceCutoff),
+      activeLegacyBeforeCutoff,
+      undatedCancelled,
+      ambiguous: false,
+    };
+  }
+
+  // Genuinely ambiguous (undated cancellations exist AND activeLegacyBeforeCutoff < openingRaw):
+  // Cap deduction safely so valid active legacy stamps are never silently wiped below activeLegacyBeforeCutoff!
+  const maxDeductibleFromUndated = Math.max(
+    0,
+    Math.min(undatedCancelled, openingRaw - subsequentCancelled - activeLegacyBeforeCutoff)
+  );
+  const newlyVoidedLegacySinceCutoff = subsequentCancelled + maxDeductibleFromUndated;
+  const baselinePreVoided = Math.max(0, totalCancelledBeforeCutoff - newlyVoidedLegacySinceCutoff);
+  return {
+    baselinePreVoided,
+    newlyVoidedLegacySinceCutoff,
+    effectiveLegacyBase: Math.max(0, openingRaw - newlyVoidedLegacySinceCutoff),
+    activeLegacyBeforeCutoff,
+    undatedCancelled,
+    ambiguous: true,
+  };
 }
 
 export function closeDb(): void {

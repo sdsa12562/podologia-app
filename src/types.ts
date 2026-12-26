@@ -1150,6 +1150,8 @@ export interface EvolutionPhotoItem {
   file_path: string;
   finding_key: string | null;
   anatomical_zone: string | null;
+  finding_link_review_needed?: number;
+  finding_link_review_reason?: string | null;
   created_at: string;
 }
 
@@ -1159,6 +1161,8 @@ export interface EvolutionScopedPhotoRef {
   url: string;
   nota: string | null;
   scope: 'lesion' | 'visit';
+  finding_link_review_needed?: number;
+  finding_link_review_reason?: string | null;
 }
 
 export type EvolutionResolutionStatus =
