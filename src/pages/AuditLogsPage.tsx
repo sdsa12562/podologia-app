@@ -105,17 +105,10 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Solo Administradora • Auditoría Completa
-          </p>
-          <h2 className="mt-0.5 flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          <h2 className="flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             <ScrollText className="h-7 w-7 text-emerald-700" />
             <span>Bitácora de actividad (Logs)</span>
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Registro cronológico con día y hora exacta de todo lo que sucede y se modifica en la
-            clínica.
-          </p>
         </div>
 
         <button

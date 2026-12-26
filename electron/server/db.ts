@@ -2688,6 +2688,24 @@ function ensureSchemaMigrations(db: Database.Database): void {
     });
     reviewV168VipTx();
   }
+
+  // v1.6.13: Clear the legacy default bottom footer so existing installs don't show the
+  // old hardcoded footer bar, while preserving any custom footer text the user saved in Settings.
+  const clearDefaultFooterFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v1613_clear_default_footer_done'")
+    .get() as { value: string } | undefined;
+
+  if (!clearDefaultFooterFlag || clearDefaultFooterFlag.value !== '1') {
+    const clearFooterTx = db.transaction(() => {
+      db.prepare(
+        "UPDATE app_settings SET value = '' WHERE key = 'custom_footer' AND value = 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'"
+      ).run();
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1613_clear_default_footer_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    clearFooterTx();
+  }
 }
 
 function seedDefaultUsers(db: Database.Database): void {
@@ -2770,7 +2788,7 @@ function seedDefaultSettings(db: Database.Database): void {
     ['custom_logo_path', ''],
     ['podograma_custom_findings_json', '[]'],
     ['podograma_hidden_findings_json', '[]'],
-    ['custom_footer', 'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'],
+    ['custom_footer', ''],
     ['auto_backup_enabled', '1'],
     ['auto_backup_retention', '7'],
     ['auto_backup_dir', ''],

@@ -691,7 +691,7 @@ export function BillingPage({
     setNotice(null);
 
     if (!selectedPatient) {
-      setError('Selecciona un paciente en el paso 1 antes de registrar el cobro.');
+      setError('Selecciona un paciente antes de registrar el cobro.');
       return;
     }
     if (cart.length === 0) {
@@ -1002,16 +1002,9 @@ export function BillingPage({
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
       {/* Header */}
       <header>
-        <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Punto de Venta y Finanzas
-        </p>
-        <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+        <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
           Cobros
         </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Cobro de consultas y productos con lealtad {loyaltyThreshold}+1, tarifas VIP, pagos
-          mixtos, abonos de adeudos, gastos y corte de caja.
-        </p>
       </header>
 
       {/* Sleek Underline Tabs with smooth sliding active indicator */}
@@ -1078,7 +1071,7 @@ export function BillingPage({
             {/* Patient Selector */}
             <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-3 text-sm font-extrabold uppercase tracking-wider text-slate-500">
-                1. Selecciona el paciente
+                Selecciona el paciente
               </h3>
 
               {selectedPatient ? (
@@ -1188,7 +1181,7 @@ export function BillingPage({
                     }`}
                   />
                   <span>
-                    2. Servicios clínicos
+                    Servicios clínicos
                     {selectedPatient?.es_vip === 1 && !vipPriceMode ? ' (Tarifas VIP activas)' : ''}
                   </span>
                 </h3>
@@ -1403,7 +1396,7 @@ export function BillingPage({
             <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold uppercase tracking-wider text-slate-500">
                 <ShoppingBag className="h-4 w-4 text-teal-700" />
-                <span>3. Productos de venta (descuenta stock automáticamente)</span>
+                <span>Productos de venta</span>
               </h3>
               {products.length === 0 ? (
                 <p className="text-xs text-slate-500">
@@ -1769,12 +1762,12 @@ export function BillingPage({
               {(!selectedPatient || cart.length === 0) && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
                   {!selectedPatient && cart.length === 0
-                    ? 'Paso pendiente: selecciona un paciente (paso 1) y toca al menos un servicio o producto.'
+                    ? 'Selecciona un paciente y toca al menos un servicio o producto.'
                     : !selectedPatient
-                      ? 'Paso pendiente: selecciona un paciente en el paso 1 para emitir el cobro.'
+                      ? 'Selecciona un paciente para emitir el cobro.'
                       : vipPriceMode
                         ? 'Tienes activo el modo "Editando precios VIP". Toca "Listo" para agregar servicios al cobro.'
-                        : 'Paso pendiente: toca al menos un servicio o producto de la izquierda.'}
+                        : 'Toca al menos un servicio o producto de la izquierda.'}
                 </div>
               )}
 

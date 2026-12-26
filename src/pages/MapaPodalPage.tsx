@@ -452,17 +452,10 @@ export function MapaPodalPage({
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
       {/* Header */}
       <header>
-        <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Evaluación Gráfica Interactivo • PDF para WhatsApp
-        </p>
-        <h2 className="mt-0.5 flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+        <h2 className="flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
           <Footprints className="h-7 w-7 text-emerald-700" />
           <span>Mapa Podal</span>
         </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Selecciona un expediente, marca con el dedo o cursor cada hallazgo en PD/PI dorsal y
-          plantar, y genera un informe en PDF listo para enviar por WhatsApp.
-        </p>
       </header>
 
       {error && (
@@ -474,10 +467,10 @@ export function MapaPodalPage({
         </div>
       )}
 
-      {/* Step 1: Required Expediente Picker */}
+      {/* Required Expediente Picker */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
         <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-500">
-          Paso 1 · Selecciona el expediente del paciente (obligatorio)
+          Selecciona el expediente del paciente
         </label>
 
         {selectedPatient ? (
@@ -579,17 +572,7 @@ export function MapaPodalPage({
         className="space-y-6"
       >
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">
-                Paso 2 · Mapa Podal Interactivo (PI / PD · Dorsal y Plantar)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Cada marca en el pie se guarda automáticamente en el perfil de este paciente sin
-                necesidad de presionar guardar.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="mb-4 flex flex-wrap items-center justify-end gap-2.5">
               {selectedPatient && (
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
@@ -618,16 +601,15 @@ export function MapaPodalPage({
                 onChange={(e) => setFecha(e.target.value)}
                 className="min-h-[42px] rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-900"
               />
-            </div>
           </div>
 
           <PodogramaEditor value={podograma} onChange={setPodograma} layoutMode="tabs" />
         </section>
 
-        {/* Step 3: Pain Level, Reason & Recommendations */}
+        {/* Pain Level, Reason & Recommendations */}
         <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <h3 className="text-base font-extrabold text-slate-900">
-            Paso 3 · Detalles del informe clínico
+            Detalles del informe clínico
           </h3>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

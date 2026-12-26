@@ -108,10 +108,7 @@ router.get('/branding', (_req, res) => {
     login_bg_mode: getSetting('login_bg_mode', 'gradient'),
     has_custom_logo: Boolean(customLogo),
     has_login_bg: Boolean(customLoginBg),
-    custom_footer: getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    ),
+    custom_footer: getSetting('custom_footer', ''),
   });
 });
 
@@ -181,10 +178,7 @@ function readAllSettings() {
     has_login_bg: Boolean(resolveBrandingFile(getSetting('login_bg_image_path', ''))),
     has_custom_logo: Boolean(resolveBrandingFile(getSetting('custom_logo_path', ''))),
     pdf_style: getSetting('pdf_style', 'color') as 'color' | 'minimal',
-    custom_footer: getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    ),
+    custom_footer: getSetting('custom_footer', ''),
     auto_backup_enabled: autoEnabled,
     auto_backup_retention: Math.max(1, Number(getSetting('auto_backup_retention', '7')) || 7),
     auto_backup_dir: getSetting('auto_backup_dir', ''),

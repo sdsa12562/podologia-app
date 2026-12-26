@@ -202,9 +202,6 @@ export function PatientsPage({
           <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Expedientes de Pacientes
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Ordenados alfabéticamente por apellido · Búsqueda instantánea
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">

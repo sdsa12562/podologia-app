@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   default_start_page: 'patients',
   login_bg_mode: 'gradient',
   pdf_style: 'color',
-  custom_footer: 'Cuidando Tus Pies · Podología Clínica',
+  custom_footer: '',
   auto_backup_enabled: true,
   auto_backup_retention: 7,
   last_auto_backup_date: '',

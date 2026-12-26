@@ -304,11 +304,11 @@ export function VisitFormModal({
     setUseLoyaltyReward(isAdmin && isLoyaltyEligible);
   }, [isAdmin, isLoyaltyEligible]);
   const [descuentoInput, setDescuentoInput] = useState('');
-  const [montoPagadoInput, setMontoPagadoInput] = useState('0.00');
+  const [montoPagadoInput, setMontoPagadoInput] = useState('');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
-  const [mixEfectivo, setMixEfectivo] = useState('0');
-  const [mixTarjeta, setMixTarjeta] = useState('0');
-  const [mixTransferencia, setMixTransferencia] = useState('0');
+  const [mixEfectivo, setMixEfectivo] = useState('');
+  const [mixTarjeta, setMixTarjeta] = useState('');
+  const [mixTransferencia, setMixTransferencia] = useState('');
   const [submittingCheckout, setSubmittingCheckout] = useState(false);
   const [emittedTicket, setEmittedTicket] = useState<Ticket | null>(null);
   const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
@@ -492,9 +492,9 @@ export function VisitFormModal({
   useEffect(() => {
     if (metodoPago !== 'mixto') return;
     if (montoPagado <= 0) {
-      setMixEfectivo('0');
-      setMixTarjeta('0');
-      setMixTransferencia('0');
+      setMixEfectivo('');
+      setMixTarjeta('');
+      setMixTransferencia('');
       return;
     }
     if (parseMoneyInput(mixTarjeta) === 0 && parseMoneyInput(mixTransferencia) === 0) {
@@ -3594,6 +3594,7 @@ export function VisitFormModal({
                         inputMode="decimal"
                         disabled={!isAdmin}
                         value={descuentoInput}
+                        onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) => setDescuentoInput(sanitizeMoneyInput(e.target.value))}
                         placeholder="0.00"
                         className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold disabled:opacity-60"
@@ -3618,6 +3619,7 @@ export function VisitFormModal({
                         type="text"
                         inputMode="decimal"
                         value={montoPagadoInput}
+                        onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) => setMontoPagadoInput(sanitizeMoneyInput(e.target.value))}
                         placeholder="0.00"
                         className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
@@ -3651,30 +3653,48 @@ export function VisitFormModal({
 
                   {metodoPago === 'mixto' && (
                     <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200 bg-white p-2">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={mixEfectivo}
-                        onChange={(e) => setMixEfectivo(sanitizeMoneyInput(e.target.value))}
-                        placeholder="Efectivo"
-                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
-                      />
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={mixTarjeta}
-                        onChange={(e) => setMixTarjeta(sanitizeMoneyInput(e.target.value))}
-                        placeholder="Tarjeta"
-                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
-                      />
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={mixTransferencia}
-                        onChange={(e) => setMixTransferencia(sanitizeMoneyInput(e.target.value))}
-                        placeholder="Transf."
-                        className="min-h-[34px] rounded-lg border border-slate-300 px-2 text-xs font-bold"
-                      />
+                      <div>
+                        <label className="mb-0.5 block text-[10px] font-bold text-slate-500">
+                          Efectivo
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={mixEfectivo}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setMixEfectivo(sanitizeMoneyInput(e.target.value))}
+                          placeholder="0.00"
+                          className="min-h-[34px] w-full rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block text-[10px] font-bold text-slate-500">
+                          Tarjeta
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={mixTarjeta}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setMixTarjeta(sanitizeMoneyInput(e.target.value))}
+                          placeholder="0.00"
+                          className="min-h-[34px] w-full rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block text-[10px] font-bold text-slate-500">
+                          Transf.
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={mixTransferencia}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setMixTransferencia(sanitizeMoneyInput(e.target.value))}
+                          placeholder="0.00"
+                          className="min-h-[34px] w-full rounded-lg border border-slate-300 px-2 text-xs font-bold"
+                        />
+                      </div>
                     </div>
                   )}
 

@@ -248,15 +248,9 @@ export function InventoryPage({ currentUser }: InventoryPageProps) {
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Inventario Clínico y Ventas
-          </p>
-          <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Inventario
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Productos para venta a pacientes, insumos clínicos, alertas de stock mínimo y caducidad.
-          </p>
         </div>
 
         {isAdmin && (

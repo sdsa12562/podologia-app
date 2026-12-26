@@ -537,16 +537,9 @@ export function AgendaPage({
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Agenda Clínica
-          </p>
-          <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Agenda e inasistencias
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Control de citas (Confirmafy / WhatsApp), registro de asistencia y seguimiento de
-            pacientes recurrentes.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">

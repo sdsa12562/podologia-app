@@ -118,10 +118,19 @@ export function round2(n: number): number {
 }
 
 export function sanitizeMoneyInput(raw: string): string {
-  const normalized = raw.replace(',', '.').replace(/[^\d.]/g, '');
+  const cleanedRaw =
+    raw.includes('.') && raw.includes(',') ? raw.replace(/,/g, '') : raw.replace(',', '.');
+  const normalized = cleanedRaw.replace(/[^\d.]/g, '');
+  if (!normalized) return '';
+  // If user typed a digit at the end of a literal "0.00" (e.g. "0.004"),
+  // replace with the newly typed digits instead of swallowing them back to "0.00".
+  if (/^0\.00\d+$/.test(normalized)) {
+    return normalized.slice(4).replace(/^0+(\d)/, '$1');
+  }
   const parts = normalized.split('.');
-  if (parts.length <= 1) return normalized;
-  return `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}`;
+  const intPart = parts[0].replace(/^0+(\d)/, '$1');
+  if (parts.length <= 1) return intPart;
+  return `${intPart}.${parts.slice(1).join('').slice(0, 2)}`;
 }
 
 export function parseMoneyInput(raw: string): number {

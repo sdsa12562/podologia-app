@@ -345,17 +345,10 @@ export function CartaConsentimientoPage({
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
       {/* Page Header */}
       <header>
-        <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Cuidando Tus Pies • Hidalgo del Parral, Chihuahua
-        </p>
-        <h2 className="mt-0.5 flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+        <h2 className="flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
           <FileSignature className="h-7 w-7 text-emerald-700" />
-          <span>Carta de consentimiento Informado</span>
+          <span>Carta de consentimiento</span>
         </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Formato oficial digitalizado con firma del paciente y del profesional, listo en PDF para
-          expediente e impresión.
-        </p>
       </header>
 
       {error && (
@@ -390,7 +383,7 @@ export function CartaConsentimientoPage({
       {/* Patient Picker */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
         <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-500">
-          Paso 1 · Selecciona el expediente del paciente
+          Selecciona el expediente del paciente
         </label>
 
         {selectedPatient ? (

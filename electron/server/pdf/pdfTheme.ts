@@ -290,10 +290,8 @@ export function drawUnifiedFooter(
     bottomOffset?: number;
   }
 ): void {
-  const customFooter = getSetting(
-    'custom_footer',
-    'Cuidando Tus Pies · Podología Clínica Integral'
-  );
+  const rawFooter = getSetting('custom_footer', '').trim();
+  const customFooter = rawFooter || 'Cuidando Tus Pies · Podología Clínica Integral';
   const text = opts.extraSuffix ? `${customFooter}  |  ${opts.extraSuffix}` : customFooter;
   const footerY = doc.page.height - (opts.bottomOffset ?? 36);
 

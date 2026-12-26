@@ -495,16 +495,9 @@ export function OcrScannerPage({
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
       {/* Header */}
       <header>
-        <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-          Digitalización Inteligente
-        </p>
-        <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+        <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
           Escáner OCR y archivo digital
         </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Digitaliza expedientes antiguos en papel, estudios y recetas con lectura automática en
-          español y búsqueda instantánea en todo el archivo.
-        </p>
       </header>
 
       {/* Tabs */}

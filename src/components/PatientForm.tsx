@@ -1547,26 +1547,46 @@ export function PatientForm({
               <button
                 type="button"
                 onClick={() => setActiveSection('alerts')}
-                className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+                className="min-h-[48px] rounded-xl bg-emerald-700 px-6 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800"
               >
                 Ir a 2. Alertas médicas →
               </button>
             )}
-            <button
-              type="submit"
-              form="patient-intake-form"
-              disabled={submitting}
-              className="flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
-            >
-              <Save className="h-5 w-5" />
-              <span>
-                {submitting
-                  ? 'Guardando...'
-                  : isEditing
-                    ? 'Guardar cambios'
-                    : 'Crear expediente'}
-              </span>
-            </button>
+            {!isEditing && activeSection === 'alerts' && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('family')}
+                className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+              >
+                Ir a 3. Familiar responsable →
+              </button>
+            )}
+            {!isEditing && activeSection === 'family' && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('tracking')}
+                className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-900 transition hover:bg-emerald-100"
+              >
+                Ir a 4. Seguimiento y VIP →
+              </button>
+            )}
+            {(isEditing || activeSection !== 'personal') && (
+              <button
+                type="submit"
+                form="patient-intake-form"
+                disabled={submitting}
+                className="flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+              >
+                <Save className="h-5 w-5" />
+                <span>
+                  {submitting
+                    ? 'Guardando...'
+                    : isEditing
+                      ? 'Guardar cambios'
+                      : 'Crear expediente'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 

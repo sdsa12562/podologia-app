@@ -335,10 +335,8 @@ export function generateCashRegisterPdfBuffer(input: CashRegisterPdfInput): Prom
     }
 
     // Custom footer
-    const customFooter = getSetting(
-      'custom_footer',
-      'Cuidando Tus Pies • Hidalgo del Parral, Chihuahua'
-    );
+    const customFooter =
+      getSetting('custom_footer', '').trim() || 'Cuidando Tus Pies · Podología Clínica Integral';
     doc
       .fillColor('#94a3b8')
       .font('Helvetica')

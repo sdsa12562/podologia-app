@@ -343,6 +343,16 @@ async function createMainWindow(serverUrl: string): Promise<void> {
     });
     if (choice === 1) {
       event.preventDefault();
+    } else {
+      // Restore renderer keyboard focus after native modal dismissal on Windows
+      // to prevent Electron's input-focus freeze bug.
+      setImmediate(() => {
+        if (!win.isDestroyed()) {
+          win.blur();
+          win.focus();
+          win.webContents.focus();
+        }
+      });
     }
   });
 

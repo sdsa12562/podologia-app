@@ -1,5 +1,6 @@
 import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
 import type {
   CustomPodogramaFinding,
@@ -213,6 +214,7 @@ const NEW_FINDING_SWATCHES = [
   '#0284c7',
   '#4f46e5',
   '#334155',
+  '#0f172a',
 ];
 
 // Shared runtime cache for custom & hidden hallazgos across all PodogramaEditor instances
@@ -540,8 +542,7 @@ export function PodogramaEditor({
     onChange({ ...value, markers: [] });
   }
 
-  async function handleAddCustomFinding(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleAddCustomFinding() {
     const label = newFindingLabel.trim();
     if (label.length < 2) {
       toast.warning('Escribe el nombre del hallazgo (mínimo 2 caracteres).');
@@ -679,97 +680,107 @@ export function PodogramaEditor({
         </div>
       )}
 
-      {/* Mini modal to create a custom hallazgo */}
-      {addModalOpen && (
-        <div
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setAddModalOpen(false)}
-        >
+      {/* Mini modal to create a custom hallazgo (portaled to document.body & uses <div> — never nested inside parent <form>) */}
+      {addModalOpen &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setAddModalOpen(false)}
           >
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h4 className="text-base font-extrabold text-slate-900">Agregar hallazgo</h4>
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={(e) => void handleAddCustomFinding(e)} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
-                  Nombre del hallazgo
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  maxLength={48}
-                  value={newFindingLabel}
-                  onChange={(e) => setNewFindingLabel(e.target.value)}
-                  placeholder="Ej. Fascitis plantar, Onicauxis, Talalgia..."
-                  className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                  Color del marcador
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {NEW_FINDING_SWATCHES.map((swatch) => (
-                    <button
-                      key={swatch}
-                      type="button"
-                      onClick={() => setNewFindingColor(swatch)}
-                      style={{ backgroundColor: swatch }}
-                      className={`keep-circle h-7 w-7 rounded-full border-2 transition active:scale-90 ${
-                        newFindingColor.toLowerCase() === swatch
-                          ? 'scale-110 border-slate-900 ring-2 ring-emerald-200'
-                          : 'border-white shadow-sm'
-                      }`}
-                      aria-label={`Color ${swatch}`}
-                    />
-                  ))}
-                  <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600">
-                    <input
-                      type="color"
-                      value={newFindingColor}
-                      onChange={(e) => setNewFindingColor(e.target.value)}
-                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span>Otro</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h4 className="text-base font-extrabold text-slate-900">Agregar hallazgo</h4>
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(false)}
-                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingFinding || newFindingLabel.trim().length < 2}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{savingFinding ? 'Agregando...' : 'Agregar'}</span>
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+
+              <div className="space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Nombre del hallazgo
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={48}
+                    value={newFindingLabel}
+                    onChange={(e) => setNewFindingLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void handleAddCustomFinding();
+                      }
+                    }}
+                    placeholder="Ej. Fascitis plantar, Onicauxis, Talalgia..."
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Color del marcador
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {NEW_FINDING_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        onClick={() => setNewFindingColor(swatch)}
+                        style={{ backgroundColor: swatch }}
+                        className={`keep-circle h-7 w-7 rounded-full border-2 transition active:scale-90 ${
+                          newFindingColor.toLowerCase() === swatch
+                            ? 'scale-110 border-slate-900 ring-2 ring-emerald-200'
+                            : 'border-white shadow-sm'
+                        }`}
+                        aria-label={`Color ${swatch}`}
+                      />
+                    ))}
+                    <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600">
+                      <input
+                        type="color"
+                        value={newFindingColor}
+                        onChange={(e) => setNewFindingColor(e.target.value)}
+                        className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span>Otro</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setAddModalOpen(false)}
+                    className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleAddCustomFinding()}
+                    disabled={savingFinding || newFindingLabel.trim().length < 2}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{savingFinding ? 'Agregando...' : 'Agregar'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Foot Views */}
       {layoutMode === 'tabs' && !readOnly ? (

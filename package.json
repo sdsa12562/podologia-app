@@ -1,6 +1,6 @@
 {
   "name": "podologia-app",
-  "version": "1.6.12",
+  "version": "1.6.13",
   "description": "Standalone clinical management application for Podology Clinic",
   "private": true,
   "main": "dist-electron/main.js",
@@ -37,7 +37,8 @@
     "test:closure1610": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/closureV1610.verify.js",
     "test:closure1611": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/finalClosureV1611.verify.js",
     "test:victory1612": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/victoryClosureV1612.verify.js",
-    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp && npm run test:risk && npm run test:audit && npm run test:audit154 && npm run test:audit155 && npm run test:evolution160 && npm run test:evolution162 && npm run test:backup163 && npm run test:clinical164 && npm run test:agenda165 && npm run test:financial166 && npm run test:whatsapp167 && npm run test:perf168 && npm run test:retest169 && npm run test:closure1610 && npm run test:closure1611 && npm run test:victory1612"
+    "test:ui1613": "npm run build:electron && cross-env ELECTRON_RUN_AS_NODE=1 electron dist-electron/server/__tests__/uiPolishV1613.verify.js",
+    "test:all": "npm run typecheck && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase456 && npm run test:scale && npm run test:whatsapp && npm run test:risk && npm run test:audit && npm run test:audit154 && npm run test:audit155 && npm run test:evolution160 && npm run test:evolution162 && npm run test:backup163 && npm run test:clinical164 && npm run test:agenda165 && npm run test:financial166 && npm run test:whatsapp167 && npm run test:perf168 && npm run test:retest169 && npm run test:closure1610 && npm run test:closure1611 && npm run test:victory1612 && npm run test:ui1613"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

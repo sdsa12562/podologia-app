@@ -122,17 +122,10 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-            Resumen Clínico e Indicadores
-          </p>
-          <h2 className="mt-0.5 flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          <h2 className="flex items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             <BarChart3 className="h-7 w-7 text-emerald-700" />
             <span>Reportes de la clínica</span>
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Pacientes nuevos por mes, tratamientos más solicitados y pacientes inactivos (+3 meses)
-            listos para recontactar por WhatsApp.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
