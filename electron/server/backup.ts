@@ -5,6 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  buildUploadsInventorySnapshot,
   closeDb,
   getDataDir,
   getDb,
@@ -1189,6 +1190,9 @@ export async function restoreFromBackupZip(
     const bakUploadsName = hasLiveUploadsToBackup ? `uploads${uniqueSuffix}` : null;
     const bakUploads = bakUploadsName ? path.join(dataDir, bakUploadsName) : null;
     const journalPath = path.join(dataDir, RESTORE_JOURNAL_FILENAME);
+    const originalUploadsInventory = hasLiveUploadsToBackup
+      ? buildUploadsInventorySnapshot(liveUploads)
+      : null;
 
     const journalRecord: RestoreJournalRecord = {
       restoreId,
@@ -1197,6 +1201,7 @@ export async function restoreFromBackupZip(
       hasUploads: shouldReplaceUploads,
       bakDbName,
       bakUploadsName,
+      originalUploadsInventory,
       dbMoveStarted: false,
       dbMovedToBak: false,
       uploadsMoveStarted: false,

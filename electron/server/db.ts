@@ -575,6 +575,54 @@ export function getDb(): Database.Database {
 
 export const RESTORE_JOURNAL_FILENAME = 'restore-journal.json';
 
+export interface UploadsInventorySnapshot {
+  fileCount: number;
+  totalBytes: number;
+  digest: string;
+}
+
+export function buildUploadsInventorySnapshot(uploadsDir: string): UploadsInventorySnapshot {
+  if (!fs.existsSync(uploadsDir)) {
+    const digest = crypto.createHash('sha256').update('EMPTY_DIR').digest('hex');
+    return { fileCount: 0, totalBytes: 0, digest };
+  }
+  const entries: Array<{ rel: string; size: number }> = [];
+  const walk = (dir: string, relPrefix: string) => {
+    const children = fs.readdirSync(dir, { withFileTypes: true });
+    for (const child of children) {
+      const full = path.join(dir, child.name);
+      const rel = relPrefix ? `${relPrefix}/${child.name}` : child.name;
+      if (child.isDirectory()) {
+        walk(full, rel);
+      } else if (child.isFile()) {
+        const st = fs.statSync(full);
+        entries.push({ rel, size: st.size });
+      }
+    }
+  };
+  walk(uploadsDir, '');
+  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  let totalBytes = 0;
+  const hash = crypto.createHash('sha256');
+  for (const e of entries) {
+    totalBytes += e.size;
+    hash.update(`${e.rel}:${e.size}\n`);
+  }
+  return {
+    fileCount: entries.length,
+    totalBytes,
+    digest: hash.digest('hex'),
+  };
+}
+
+function uploadsInventoriesMatch(
+  a: UploadsInventorySnapshot | null | undefined,
+  b: UploadsInventorySnapshot | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  return a.fileCount === b.fileCount && a.totalBytes === b.totalBytes && a.digest === b.digest;
+}
+
 export interface RestoreJournalRecord {
   restoreId: string;
   startedAt: string;
@@ -582,6 +630,7 @@ export interface RestoreJournalRecord {
   hasUploads: boolean;
   bakDbName: string;
   bakUploadsName: string | null;
+  originalUploadsInventory?: UploadsInventorySnapshot | null;
   dbMoveStarted?: boolean;
   dbMovedToBak?: boolean;
   uploadsMoveStarted?: boolean;
@@ -692,7 +741,10 @@ function removeLiveDbFiles(dataDir: string): void {
  */
 export function recoverInterruptedRestoreIfNeeded(
   dataDir: string,
-  options?: { _testFailUploadsRollback?: () => void }
+  options?: {
+    _testFailUploadsRollback?: () => void;
+    _testAfterUploadsRollbackMoveBeforeJournal?: () => void;
+  }
 ): {
   recoveredDbFrom: string | null;
   recoveredUploadsFrom: string | null;
@@ -812,26 +864,56 @@ export function recoverInterruptedRestoreIfNeeded(
       }
     }
 
-    // Phase 2: Roll back uploads/ whenever uploadsMovedToBak is true (journal OR bakUploadsPath on disk)
+    // Phase 2: Roll back uploads/ whenever uploadsMovedToBak is true (journal OR bakUploadsPath on disk).
+    // B01 (v1.6.11): Verify media inventory fingerprint so a crash right after bakUploads -> liveUploads
+    // (before uploadsRestored: true flushed) recovers cleanly on next startup without accepting tampered/unverified folders!
     const needsUploadsRollback = Boolean(
       uploadsMovedToBak && safeBakUploadsName && bakUploadsPath
     );
     if (needsUploadsRollback && !uploadsRestored) {
-      if (!fs.existsSync(bakUploadsPath!)) {
-        throw new Error(
-          `Se detectó una restauración interrumpida (${journal.restoreId}), pero falta la carpeta de respaldo previo "${safeBakUploadsName}".`
-        );
+      if (fs.existsSync(bakUploadsPath!)) {
+        if (options?._testFailUploadsRollback) {
+          options._testFailUploadsRollback();
+        }
+        if (fs.existsSync(liveUploads)) {
+          fs.rmSync(liveUploads, { recursive: true, force: true });
+        }
+        fs.renameSync(bakUploadsPath!, liveUploads);
+        if (options?._testAfterUploadsRollbackMoveBeforeJournal) {
+          options._testAfterUploadsRollbackMoveBeforeJournal();
+        }
+        if (journal.originalUploadsInventory) {
+          const restoredInv = buildUploadsInventorySnapshot(liveUploads);
+          if (!uploadsInventoriesMatch(restoredInv, journal.originalUploadsInventory)) {
+            throw new Error(
+              `La verificación del inventario de uploads/ tras restaurar "${safeBakUploadsName}" (${journal.restoreId}) no coincide con el estado original.`
+            );
+          }
+        }
+        uploadsRestored = true;
+        result.recoveredUploadsFrom = safeBakUploadsName;
+        persistJournalState();
+      } else {
+        // bakUploadsPath is already gone (e.g., crash immediately after an earlier rollback renameSync
+        // before uploadsRestored: true flushed). Accept liveUploads ONLY if originalUploadsInventory
+        // exists in the journal AND matches liveUploads 100% (fileCount, totalBytes, digest)!
+        if (journal.originalUploadsInventory && fs.existsSync(liveUploads)) {
+          const currentInv = buildUploadsInventorySnapshot(liveUploads);
+          if (uploadsInventoriesMatch(currentInv, journal.originalUploadsInventory)) {
+            uploadsRestored = true;
+            result.recoveredUploadsFrom = 'verified-live-uploads';
+            persistJournalState();
+          } else {
+            throw new Error(
+              `Se detectó una restauración interrumpida (${journal.restoreId}): falta "${safeBakUploadsName}" y el contenido actual de uploads/ no coincide con el inventario original verificado. Recuperación detenida para evitar pérdida o mezcla de fotos.`
+            );
+          }
+        } else {
+          throw new Error(
+            `Se detectó una restauración interrumpida (${journal.restoreId}), pero falta la carpeta de respaldo previo "${safeBakUploadsName}" y no hay un inventario verificado en el diario para validar uploads/.`
+          );
+        }
       }
-      if (options?._testFailUploadsRollback) {
-        options._testFailUploadsRollback();
-      }
-      if (fs.existsSync(liveUploads)) {
-        fs.rmSync(liveUploads, { recursive: true, force: true });
-      }
-      fs.renameSync(bakUploadsPath!, liveUploads);
-      uploadsRestored = true;
-      result.recoveredUploadsFrom = safeBakUploadsName;
-      persistJournalState();
     } else if (!needsUploadsRollback) {
       uploadsRestored = true;
     }
@@ -990,7 +1072,11 @@ export function recoverInterruptedRestoreIfNeeded(
  */
 export function initDb(
   dataDir: string,
-  options?: { skipStartupRecovery?: boolean; _testFailUploadsRollback?: () => void }
+  options?: {
+    skipStartupRecovery?: boolean;
+    _testFailUploadsRollback?: () => void;
+    _testAfterUploadsRollbackMoveBeforeJournal?: () => void;
+  }
 ): Database.Database {
   if (dbInstance) {
     return dbInstance;
@@ -1001,6 +1087,8 @@ export function initDb(
     ? { recoveredDbFrom: null, recoveredUploadsFrom: null, viaJournal: false }
     : recoverInterruptedRestoreIfNeeded(dataDir, {
         _testFailUploadsRollback: options?._testFailUploadsRollback,
+        _testAfterUploadsRollbackMoveBeforeJournal:
+          options?._testAfterUploadsRollbackMoveBeforeJournal,
       });
   fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
 
@@ -1168,6 +1256,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!ticketColNames.has('loyalty_prev_reward')) {
     db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_reward INTEGER');
+  }
+  if (!ticketColNames.has('loyalty_prev_voided_legacy_count')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loyalty_prev_voided_legacy_count INTEGER');
   }
 
   const debtCols = db.prepare('PRAGMA table_info(debt_payments)').all() as { name: string }[];
@@ -1382,6 +1473,12 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!photoColNames.has('anatomical_zone')) {
     db.exec('ALTER TABLE visit_photos ADD COLUMN anatomical_zone TEXT');
+  }
+  if (!photoColNames.has('finding_link_review_needed')) {
+    db.exec('ALTER TABLE visit_photos ADD COLUMN finding_link_review_needed INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!photoColNames.has('finding_link_review_reason')) {
+    db.exec('ALTER TABLE visit_photos ADD COLUMN finding_link_review_reason TEXT');
   }
 
   // C06: Upgrade clinical_referral_followups to versioned schema with referral_text_hash + referral_snapshot
@@ -1752,6 +1849,10 @@ function ensureSchemaMigrations(db: Database.Database): void {
       db.prepare(
         "INSERT INTO app_settings (key, value) VALUES ('migration_v164_lesion_ids_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
       ).run();
+      // C03 (v1.6.11): Mark that this DB ran cluster-safe lesion photo migration directly (not via buggy v1.6.9!)
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1610_cluster_safe_applied', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
     });
     backfillLesionTx();
   }
@@ -1936,15 +2037,27 @@ function ensureSchemaMigrations(db: Database.Database): void {
     }
   };
 
-  // C03 (v1.6.9): Non-destructive idempotent repair migration for already-upgraded v1.6.4-v1.6.8 DBs
+  // Snapshot pre-existing v1.6.9 / cluster-safe flags BEFORE running v1.6.9/v1.6.10 repair blocks
+  // so v1.6.11 can reliably distinguish installations that passed through v1.6.9 from direct/v1.6.8 upgrades!
   const repairV169Flag = db
     .prepare("SELECT value FROM app_settings WHERE key = 'migration_v169_lesion_photo_repair_done'")
     .get() as { value: string } | undefined;
+  const clusterSafePreFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v1610_cluster_safe_applied'")
+    .get() as { value: string } | undefined;
+  const passedThroughBuggyV169 =
+    Boolean(repairV169Flag && repairV169Flag.value === '1') &&
+    !(clusterSafePreFlag && clusterSafePreFlag.value === '1');
+
+  // C03 (v1.6.9): Non-destructive idempotent repair migration for already-upgraded v1.6.4-v1.6.8 DBs
   if (!repairV169Flag || repairV169Flag.value !== '1') {
     const repairTx = db.transaction(() => {
       runHistoricalClusterPhotoRepair('migration_v169_ambiguous_photo_links', 'v1.6.9');
       db.prepare(
         "INSERT INTO app_settings (key, value) VALUES ('migration_v169_lesion_photo_repair_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1610_cluster_safe_applied', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
       ).run();
     });
     repairTx();
@@ -1962,8 +2075,172 @@ function ensureSchemaMigrations(db: Database.Database): void {
       db.prepare(
         "INSERT INTO app_settings (key, value) VALUES ('migration_v1610_lesion_photo_cluster_repair_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
       ).run();
+      // Only mark cluster-safe applied if this DB did NOT already run buggy v1.6.9
+      if (!passedThroughBuggyV169) {
+        db.prepare(
+          "INSERT INTO app_settings (key, value) VALUES ('migration_v1610_cluster_safe_applied', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        ).run();
+      }
     });
     repairV1610Tx();
+  }
+
+  // C03 (v1.6.11): One-time idempotent review migration for DBs that upgraded through v1.6.9
+  // (where reversed multi-lesion Visit-2 photos may have been mapped by array position to the wrong lesion).
+  // NEVER blindly swaps lesion links — sets finding_link_review_needed=1 + detailed reason + audit log!
+  const v1611PhotoReviewFlag = db
+    .prepare(
+      "SELECT value FROM app_settings WHERE key = 'migration_v1611_v169_multilesion_photo_review_done'"
+    )
+    .get() as { value: string } | undefined;
+  if (!v1611PhotoReviewFlag || v1611PhotoReviewFlag.value !== '1') {
+    const v1611PhotoReviewTx = db.transaction(() => {
+      if (passedThroughBuggyV169) {
+        type ParsedMarkerWithCoords = {
+          foot: string;
+          view: string;
+          zoneNorm: string;
+          type: string;
+          lesionId: string;
+          x: number;
+          y: number;
+        };
+        const parseMarkersCoords = (jsonStr: string | null): ParsedMarkerWithCoords[] => {
+          if (!jsonStr) return [];
+          try {
+            const parsed = JSON.parse(jsonStr) as { markers?: Array<Record<string, unknown>> };
+            if (!Array.isArray(parsed.markers)) return [];
+            const out: ParsedMarkerWithCoords[] = [];
+            for (const m of parsed.markers) {
+              if (!m || typeof m !== 'object') continue;
+              const lid = typeof m.lesion_id === 'string' && m.lesion_id.trim() ? m.lesion_id.trim() : '';
+              if (!lid) continue;
+              out.push({
+                foot: String(m.foot || ''),
+                view: String(m.view || ''),
+                zoneNorm: String(m.zone || 'Zona marcada').trim().replace(/\s+/g, ' ').toLowerCase(),
+                type: String(m.type || ''),
+                lesionId: lid,
+                x: Number(m.x ?? 0),
+                y: Number(m.y ?? 0),
+              });
+            }
+            return out;
+          } catch {
+            return [];
+          }
+        };
+
+        const candidatePhotos = db
+          .prepare(
+            `SELECT vp.id, vp.patient_id, vp.visit_id, vp.finding_key, v.podograma_json
+             FROM visit_photos vp
+             INNER JOIN visits v ON v.id = vp.visit_id
+             WHERE vp.finding_key LIKE 'lesion:leg-%'
+               AND COALESCE(vp.finding_link_review_needed, 0) = 0
+               AND ${completedVisitSql('v')}`
+          )
+          .all() as Array<{
+          id: number;
+          patient_id: number;
+          visit_id: number;
+          finding_key: string;
+          podograma_json: string | null;
+        }>;
+
+        const patientHistoryCache = new Map<number, Map<string, string[]>>();
+        const getPatientHistoryOrder = (pid: number): Map<string, string[]> => {
+          const cached = patientHistoryCache.get(pid);
+          if (cached) return cached;
+          const map = new Map<string, string[]>();
+          const vRows = db
+            .prepare(
+              `SELECT podograma_json FROM visits
+               WHERE patient_id = ? AND ${completedVisitSql()}
+               ORDER BY fecha ASC, id ASC`
+            )
+            .all(pid) as Array<{ podograma_json: string | null }>;
+          for (const vr of vRows) {
+            for (const m of parseMarkersCoords(vr.podograma_json)) {
+              const bk = `${m.foot}|${m.view}|${m.zoneNorm}|${m.type}`;
+              let list = map.get(bk);
+              if (!list) {
+                list = [];
+                map.set(bk, list);
+              }
+              if (!list.includes(m.lesionId)) list.push(m.lesionId);
+            }
+          }
+          patientHistoryCache.set(pid, map);
+          return map;
+        };
+
+        const markPhotoReview = db.prepare(
+          'UPDATE visit_photos SET finding_link_review_needed = 1, finding_link_review_reason = ? WHERE id = ?'
+        );
+        const flaggedPhotos: Array<{
+          photoId: number;
+          patientId: number;
+          visitId: number;
+          currentKey: string;
+          competingKeys: string[];
+        }> = [];
+
+        for (const ph of candidatePhotos) {
+          const linkedLid = ph.finding_key.slice('lesion:'.length);
+          const visitMarkers = parseMarkersCoords(ph.podograma_json);
+          const linkedMarker = visitMarkers.find((m) => m.lesionId === linkedLid);
+          if (!linkedMarker) continue;
+
+          const baseKey = `${linkedMarker.foot}|${linkedMarker.view}|${linkedMarker.zoneNorm}|${linkedMarker.type}`;
+          const sameGroupOnVisit = visitMarkers.filter(
+            (m) => `${m.foot}|${m.view}|${m.zoneNorm}|${m.type}` === baseKey
+          );
+          if (sameGroupOnVisit.length < 2) continue;
+
+          const visitOrder = sameGroupOnVisit.map((m) => m.lesionId);
+          const visitSet = new Set(visitOrder);
+          const historicalOrder = (getPatientHistoryOrder(ph.patient_id).get(baseKey) ?? []).filter(
+            (lid) => visitSet.has(lid)
+          );
+
+          if (historicalOrder.length >= 2 && visitOrder.join(',') !== historicalOrder.join(',')) {
+            const competingSummary = sameGroupOnVisit
+              .map((m) => `lesion:${m.lesionId} (x=${m.x}, y=${m.y})`)
+              .join(' vs ');
+            const reason = `Revisión requerida (migración v1.6.9): existen ${sameGroupOnVisit.length} lesiones del mismo tipo en orden distinto al historial cronológico (${competingSummary}). Confirma a qué lesión pertenece esta foto.`;
+            markPhotoReview.run(reason, ph.id);
+            flaggedPhotos.push({
+              photoId: ph.id,
+              patientId: ph.patient_id,
+              visitId: ph.visit_id,
+              currentKey: ph.finding_key,
+              competingKeys: sameGroupOnVisit.map((m) => `lesion:${m.lesionId}`),
+            });
+          }
+        }
+
+        if (flaggedPhotos.length > 0) {
+          db.prepare(
+            `INSERT INTO activity_logs (
+              user_id, username, user_name, user_role,
+              module, action, entity_type, entity_id, summary, details_json
+            ) VALUES (
+              NULL, 'system', 'Sistema', NULL,
+              'visits', 'v169_multilesion_photo_review', 'migration', NULL, ?, ?
+            )`
+          ).run(
+            `Revisión fotográfica v1.6.11: ${flaggedPhotos.length} foto(s) de consultas multi-lesión migradas en v1.6.9 quedaron retenidas para confirmación clínica.`,
+            JSON.stringify({ flaggedPhotos })
+          );
+        }
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1611_v169_multilesion_photo_review_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    v1611PhotoReviewTx();
   }
 
   // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:

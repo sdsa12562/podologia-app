@@ -1671,6 +1671,21 @@ export function parseCsvConfirmafyContent(csvText: string): {
   return { events, warnings };
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * A02: Strict whole-token / word-boundary normalized full-name match so
+ * "ana flores" NEVER matches inside "mariana flores" or "ana floresita".
+ */
+export function containsWholeNormalizedName(normHay: string, normFullName: string): boolean {
+  const needle = normFullName.trim();
+  if (!needle || !normHay) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(needle)}(?:$|[^a-z0-9])`);
+  return re.test(normHay);
+}
+
 export function importConfirmafyEventsIntoDb(
   events: ParsedConfirmafyEvent[],
   minDateIso: string,
@@ -1721,7 +1736,10 @@ export function importConfirmafyEventsIntoDb(
     const normHay = normalizeSpanish(`${ev.summary} ${ev.description}`);
     const phoneMatches = ev.phone ? phoneToPatients.get(ev.phone) ?? [] : [];
     const nameMatches = normalizedPatients.filter(
-      (np) => np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))
+      (np) =>
+        np.full1.length >= 5 &&
+        (containsWholeNormalizedName(normHay, np.full1) ||
+          containsWholeNormalizedName(normHay, np.full2))
     );
 
     if (ev.phone && phoneMatches.length === 1) {
@@ -1750,9 +1768,12 @@ export function importConfirmafyEventsIntoDb(
           ambiguousReason: `Teléfono compartido (${ev.phone}) contradice nombre de otro expediente (${extList}) — vincular manualmente`,
         };
       }
-      // Shared family phone: auto-match ONLY if exactly 1 family member matches by full name
+      // Shared family phone: auto-match ONLY if exactly 1 family member matches by whole full name
       const familyNameMatches = phoneMatches.filter(
-        (np) => np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))
+        (np) =>
+          np.full1.length >= 5 &&
+          (containsWholeNormalizedName(normHay, np.full1) ||
+            containsWholeNormalizedName(normHay, np.full2))
       );
       if (familyNameMatches.length === 1) {
         return { patientId: familyNameMatches[0].id, ambiguous: false, ambiguousReason: null };
@@ -1767,9 +1788,18 @@ export function importConfirmafyEventsIntoDb(
       };
     }
 
-    // No phone or phone had 0 matches: match by full name ONLY when strictly unique (length === 1)!
+    // No phone or phone had 0 matches: match by whole full name ONLY when strictly unique (length === 1)
+    // AND no unfamiliar conflicting phone was provided!
     if (nameMatches.length === 1) {
-      return { patientId: nameMatches[0].id, ambiguous: false, ambiguousReason: null };
+      const matchedPat = nameMatches[0];
+      if (ev.phone && (!matchedPat.phone10 || ev.phone !== matchedPat.phone10)) {
+        return {
+          patientId: null,
+          ambiguous: true,
+          ambiguousReason: `El nombre coincide con #${matchedPat.id} (${matchedPat.displayName}), pero el teléfono (${ev.phone}) no coincide con el registrado en el expediente (${matchedPat.phone10 ?? 'sin teléfono'}) — confirmar manualmente`,
+        };
+      }
+      return { patientId: matchedPat.id, ambiguous: false, ambiguousReason: null };
     }
     if (nameMatches.length > 1) {
       const list = nameMatches.map((c) => `#${c.id} ${c.displayName}`).join(', ');
@@ -1963,13 +1993,13 @@ export function importConfirmafyEventsIntoDb(
           const hasConflictingPhone = Boolean(
             ev.phone && (!existingPat?.phone10 || ev.phone !== existingPat.phone10)
           );
-          // A02: Require a FULL-NAME match (never bare first name or last name alone) or exact chart phone!
-          // Prevents "Ana Flores" -> "Ana Perez" (no phone) from passing as the same patient.
+          // A02: Require a WHOLE-TOKEN FULL-NAME match (never substring like "ana flores" inside "mariana flores",
+          // and never bare first/last name alone) or exact chart phone!
           const existingFullTokens = existingPat
             ? [existingPat.full1, existingPat.full2].filter((t) => t.length >= 3)
             : [];
           const mentionsExistingPatient =
-            existingFullTokens.some((t) => incomingNormHay.includes(t)) ||
+            existingFullTokens.some((t) => containsWholeNormalizedName(incomingNormHay, t)) ||
             Boolean(ev.phone && existingPat?.phone10 && ev.phone === existingPat.phone10);
           const summaryChanged =
             Boolean(ev.summary.trim()) &&

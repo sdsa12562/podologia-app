@@ -151,6 +151,8 @@ export interface VisitPhotoRecord {
   nota: string | null;
   finding_key?: string | null;
   anatomical_zone?: string | null;
+  finding_link_review_needed?: number;
+  finding_link_review_reason?: string | null;
   created_at: string;
 }
 
@@ -372,6 +374,7 @@ export interface TicketRecord {
   loyalty_delta?: number;
   loyalty_prev_counter?: number | null;
   loyalty_prev_reward?: number | null;
+  loyalty_prev_voided_legacy_count?: number | null;
 }
 
 export interface TicketWithDetails extends TicketRecord {

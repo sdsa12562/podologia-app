@@ -66,6 +66,8 @@ export interface EvolutionPhotoItem {
   file_path: string;
   finding_key: string | null;
   anatomical_zone: string | null;
+  finding_link_review_needed?: number;
+  finding_link_review_reason?: string | null;
   created_at: string;
 }
 
@@ -75,6 +77,8 @@ export interface EvolutionScopedPhotoRef {
   url: string;
   nota: string | null;
   scope: 'lesion' | 'visit';
+  finding_link_review_needed?: number;
+  finding_link_review_reason?: string | null;
 }
 
 export interface EvolutionResolutionInfo {
@@ -452,6 +456,8 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       file_path: p.file_path,
       finding_key: p.finding_key ?? null,
       anatomical_zone: p.anatomical_zone ?? null,
+      finding_link_review_needed: Number(p.finding_link_review_needed ?? 0),
+      finding_link_review_reason: p.finding_link_review_reason ?? null,
       created_at: p.created_at,
     };
     const bucket = photosByVisit.get(p.visit_id) ?? [];
@@ -748,6 +754,21 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       for (const ph of rawVisitPhotos) {
         const phKey = ph.finding_key?.trim() || null;
         const phZoneRaw = ph.anatomical_zone ? ph.anatomical_zone.trim() : null;
+
+        // C03 (v1.6.11): Hold photos flagged for lesion-link review (e.g., v1.6.9 multi-lesion reversed order)
+        // out of confirmed lesion_photos so they are NEVER silently displayed under the wrong lesion!
+        if (ph.finding_link_review_needed === 1) {
+          unlinkedVisitPhotos.push({
+            id: ph.id,
+            momento: ph.momento,
+            url: ph.url,
+            nota: ph.nota,
+            scope: 'visit',
+            finding_link_review_needed: 1,
+            finding_link_review_reason: ph.finding_link_review_reason ?? null,
+          });
+          continue;
+        }
 
         if (phKey) {
           // Explicitly linked to a finding_key -> ONLY attach to that exact finding!
@@ -1118,6 +1139,22 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
         pendingReeval.length > 4 ? '…' : ''
       }.`,
       date: pendingReeval[0].last_date,
+    });
+  }
+
+  // C03 (v1.6.11): Surface any clinical photo held for lesion-link review in pending_today
+  const photosNeedingReview = allPhotos.filter((ph) => ph.finding_link_review_needed === 1);
+  for (const ph of photosNeedingReview) {
+    pendingToday.push({
+      id: `photo-link-review-${ph.id}`,
+      category: 'reevaluacion',
+      severity: 'high',
+      title: `Confirmar vínculo fotográfico de lesión (Foto #${ph.id})`,
+      detail:
+        ph.finding_link_review_reason ||
+        'Foto retenida para verificación clínica de lesión antes de asociarla a un punto específico.',
+      date: ph.fecha,
+      visit_id: ph.visit_id,
     });
   }
 
