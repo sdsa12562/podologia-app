@@ -269,6 +269,7 @@ export function generateTicketPdf(input: TicketPdfInput): Promise<void> {
         .text('CANCELADO / ANULADO', 0, doc.page.height / 2 - 70, {
           width: doc.page.width,
           align: 'center',
+          lineBreak: false,
         });
       doc.restore();
     }

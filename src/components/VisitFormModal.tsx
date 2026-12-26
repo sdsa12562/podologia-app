@@ -163,7 +163,7 @@ export function VisitFormModal({
   const [consentRiesgos, setConsentRiesgos] = useState(
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
-  const [autorizaFotos, setAutorizaFotos] = useState(true);
+  const [autorizaFotos, setAutorizaFotos] = useState(false);
   const [patientSigUrl, setPatientSigUrl] = useState<string | null>(null);
   const [profSigUrl, setProfSigUrl] = useState<string | null>(null);
   const [savingConsent, setSavingConsent] = useState(false);
@@ -1507,7 +1507,10 @@ export function VisitFormModal({
 
                     <button
                       type="button"
-                      onClick={() => setShowNewConsentForm(true)}
+                      onClick={() => {
+                        setAutorizaFotos(false);
+                        setShowNewConsentForm(true);
+                      }}
                       className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
                     >
                       <FileSignature className="h-4 w-4" />

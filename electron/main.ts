@@ -433,6 +433,60 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  ipcMain.handle(
+    'app:saveFile',
+    async (
+      _event,
+      payload: {
+        defaultFilename: string;
+        dataBase64: string;
+        filterName?: string;
+        extensions?: string[];
+      }
+    ) => {
+      const targetWin =
+        mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getFocusedWindow();
+      const safeName = path.basename(payload?.defaultFilename || 'archivo');
+      const ext = path.extname(safeName).replace(/^\./, '').toLowerCase();
+      const filters: Electron.FileFilter[] =
+        payload?.extensions && payload.extensions.length > 0
+          ? [{ name: payload.filterName || 'Archivo', extensions: payload.extensions }]
+          : ext
+            ? [{ name: payload?.filterName || ext.toUpperCase(), extensions: [ext] }]
+            : [];
+      const dialogOpts: Electron.SaveDialogOptions = {
+        title: 'Guardar archivo',
+        defaultPath: path.join(app.getPath('downloads'), safeName),
+        ...(filters.length > 0 ? { filters } : {}),
+      };
+      try {
+        const res = targetWin
+          ? await dialog.showSaveDialog(targetWin, dialogOpts)
+          : await dialog.showSaveDialog(dialogOpts);
+        if (targetWin && !targetWin.isDestroyed()) {
+          setImmediate(() => {
+            if (!targetWin.isDestroyed()) {
+              targetWin.focus();
+              targetWin.webContents.focus();
+            }
+          });
+        }
+        if (res.canceled || !res.filePath) {
+          return { ok: false, canceled: true };
+        }
+        const buf = Buffer.from(payload.dataBase64, 'base64');
+        fs.writeFileSync(res.filePath, buf);
+        return { ok: true, canceled: false, filePath: res.filePath };
+      } catch (err) {
+        return {
+          ok: false,
+          canceled: false,
+          error: err instanceof Error ? err.message : 'No se pudo guardar el archivo.',
+        };
+      }
+    }
+  );
+
   ipcMain.handle('app:checkForUpdates', async () => {
     const currentVersion = app.getVersion();
     const token = getSetting('github_update_token', '').trim();

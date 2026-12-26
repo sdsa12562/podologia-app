@@ -106,7 +106,7 @@ export function CartaConsentimientoPage({
   const [riesgosExplicados, setRiesgosExplicados] = useState(
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
-  const [autorizaFotos, setAutorizaFotos] = useState(true);
+  const [autorizaFotos, setAutorizaFotos] = useState(false);
   const [referencias, setReferencias] = useState('');
   const [lastSavedDoc, setLastSavedDoc] = useState<PatientDocument | null>(null);
 
@@ -168,6 +168,7 @@ export function CartaConsentimientoPage({
     setFirmanteTipo(isMinor ? 'responsable' : 'paciente');
     setFirmanteNombre(isMinor ? (p.responsable_nombre || '') : `${p.nombres} ${p.apellidos}`);
     setFirmanteParentesco(isMinor ? (p.responsable_parentesco || 'Padre / Madre / Tutor') : '');
+    setAutorizaFotos(false);
   }
 
   function handleSignerTypeChange(nextType: 'paciente' | 'responsable') {
@@ -299,6 +300,7 @@ export function CartaConsentimientoPage({
       setOtroProcedimientoDetalle('');
       setMasajeDetalle('');
       setReferencias('');
+      setAutorizaFotos(false);
       setPatientSigUrl(null);
       setPatientSigConfirmed(false);
       setProfSigUrl(null);

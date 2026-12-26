@@ -51,6 +51,33 @@ function csvCell(val: unknown): string {
   return s;
 }
 
+function normalizeSpanishKey(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function cleanTreatmentLabel(rawName: string): string {
+  return rawName
+    .replace(/\s*\(Tarifa VIP\)\s*/gi, ' ')
+    .replace(/\s*\(Lealtad\s+\d+\+1\s+gratis\)\s*/gi, ' ')
+    .replace(/\s*\(Cortes[ií]a\s+lealtad[^)]*\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreTreatmentDisplayLabel(label: string): number {
+  const accentCount = (label.match(/[áéíóúüñÁÉÍÓÚÜÑ]/g) ?? []).length;
+  const letters = label.match(/[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g) ?? [];
+  const upperCount = (label.match(/[A-ZÁÉÍÓÚÜÑ]/g) ?? []).length;
+  const isAllCaps = letters.length > 3 && upperCount === letters.length;
+  const titleStarts = (label.match(/(?:^|[\s(])[A-ZÁÉÍÓÚÜÑ]/g) ?? []).length;
+  return accentCount * 20 + (isAllCaps ? -15 : titleStarts * 3);
+}
+
 function parseMonthsQuery(raw: unknown): number | 'all' {
   const rawMonthsParam = String(raw ?? '6').trim().toLowerCase();
   if (rawMonthsParam === 'all') return 'all';
@@ -92,10 +119,11 @@ function buildReportsOverview(months: number | 'all') {
 
   let activeCount = 0;
   let inactiveCount = 0;
+  let noVisitsCount = 0;
   let vipCount = 0;
   let newThisMonth = 0;
 
-  const inactivePatients: {
+  interface ReportPatientEntry {
     id: number;
     apellidos: string;
     nombres: string;
@@ -106,16 +134,37 @@ function buildReportsOverview(months: number | 'all') {
     consultas_completadas: number;
     tiene_diabetes: number;
     es_vip: number;
-  }[] = [];
+  }
+
+  const inactivePatients: ReportPatientEntry[] = [];
+  const patientsWithoutVisits: ReportPatientEntry[] = [];
 
   for (const p of patientRows) {
+    const hasVisit = Boolean(p.last_visit_date);
     const isActive = Boolean(p.last_visit_date && p.last_visit_date >= activeCutoffIso);
     const activeWithinYear = Boolean(p.last_visit_date && p.last_visit_date >= yearCutoffIso);
     const isAutoVip = activeWithinYear && (p.visits_current_year ?? 0) >= 3;
     const isVip = Number(p.vip_manual ?? 0) === 1 || isAutoVip;
 
-    if (isActive) activeCount++;
-    else {
+    if (!hasVisit) {
+      // Newly registered / never-consulted patients belong to "Sin consulta aún",
+      // NOT "Inactivos (> 3 meses)"!
+      noVisitsCount++;
+      patientsWithoutVisits.push({
+        id: p.id,
+        apellidos: p.apellidos,
+        nombres: p.nombres,
+        telefono: p.telefono,
+        fecha_registro: p.fecha_registro,
+        last_visit_date: null,
+        days_since_last_visit: null,
+        consultas_completadas: p.consultas_completadas,
+        tiene_diabetes: p.tiene_diabetes,
+        es_vip: isVip ? 1 : 0,
+      });
+    } else if (isActive) {
+      activeCount++;
+    } else {
       inactiveCount++;
       inactivePatients.push({
         id: p.id,
@@ -124,7 +173,7 @@ function buildReportsOverview(months: number | 'all') {
         telefono: p.telefono,
         fecha_registro: p.fecha_registro,
         last_visit_date: p.last_visit_date,
-        days_since_last_visit: daysBetweenIso(p.last_visit_date ?? p.fecha_registro, todayIso),
+        days_since_last_visit: daysBetweenIso(p.last_visit_date, todayIso),
         consultas_completadas: p.consultas_completadas,
         tiene_diabetes: p.tiene_diabetes,
         es_vip: isVip ? 1 : 0,
@@ -137,13 +186,13 @@ function buildReportsOverview(months: number | 'all') {
   }
 
   inactivePatients.sort((a, b) => {
-    if (a.last_visit_date && !b.last_visit_date) return -1;
-    if (!a.last_visit_date && b.last_visit_date) return 1;
     if (a.last_visit_date && b.last_visit_date) {
       return b.last_visit_date.localeCompare(a.last_visit_date);
     }
     return b.fecha_registro.localeCompare(a.fecha_registro);
   });
+
+  patientsWithoutVisits.sort((a, b) => b.fecha_registro.localeCompare(a.fecha_registro));
 
   // 2. Monthly new patients buckets
   const monthBuckets: { month: string; label: string; count: number }[] = [];
@@ -229,11 +278,20 @@ function buildReportsOverview(months: number | 'all') {
     )
     .get(`${currentMonthPrefix}%`) as { count: number };
 
-  const treatmentCounts = new Map<string, number>();
+  // Group treatment names case- and accent-insensitively while preserving the best Spanish display label
+  const treatmentBuckets = new Map<string, { count: number; variants: Map<string, number> }>();
   const addTreatment = (rawName: string, qty = 1) => {
-    const cleaned = rawName.replace(/\s*\(Tarifa VIP\)\s*/gi, '').trim();
+    const cleaned = cleanTreatmentLabel(rawName);
     if (!cleaned) return;
-    treatmentCounts.set(cleaned, (treatmentCounts.get(cleaned) ?? 0) + qty);
+    const key = normalizeSpanishKey(cleaned);
+    if (!key) return;
+    let bucket = treatmentBuckets.get(key);
+    if (!bucket) {
+      bucket = { count: 0, variants: new Map<string, number>() };
+      treatmentBuckets.set(key, bucket);
+    }
+    bucket.count += qty;
+    bucket.variants.set(cleaned, (bucket.variants.get(cleaned) ?? 0) + qty);
   };
 
   const visitProcRows = periodStartIso
@@ -292,11 +350,37 @@ function buildReportsOverview(months: number | 'all') {
     addTreatment(row.descripcion, Number(row.total_qty) || 1);
   }
 
-  const totalTreatmentEntries = Array.from(treatmentCounts.values()).reduce((s, n) => s + n, 0);
-  const topTreatments = Array.from(treatmentCounts.entries())
-    .sort((a, b) => b[1] - a[1])
+  const pickBestTreatmentLabel = (variants: Map<string, number>): string => {
+    let bestLabel = '';
+    let bestScore = -Infinity;
+    let bestFreq = -1;
+    for (const [label, freq] of variants.entries()) {
+      const score = scoreTreatmentDisplayLabel(label);
+      if (
+        score > bestScore ||
+        (score === bestScore && freq > bestFreq) ||
+        (score === bestScore && freq === bestFreq && label.localeCompare(bestLabel, 'es') < 0)
+      ) {
+        bestLabel = label;
+        bestScore = score;
+        bestFreq = freq;
+      }
+    }
+    return bestLabel;
+  };
+
+  const totalTreatmentEntries = Array.from(treatmentBuckets.values()).reduce(
+    (s, b) => s + b.count,
+    0
+  );
+  const topTreatments = Array.from(treatmentBuckets.values())
+    .map((bucket) => ({
+      name: pickBestTreatmentLabel(bucket.variants),
+      count: bucket.count,
+    }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'))
     .slice(0, 10)
-    .map(([name, count]) => ({
+    .map(({ name, count }) => ({
       name,
       count,
       sharePct:
@@ -311,6 +395,7 @@ function buildReportsOverview(months: number | 'all') {
         total_patients: patientRows.length,
         active_patients: activeCount,
         inactive_patients: inactiveCount,
+        no_visits_patients: noVisitsCount,
         vip_patients: vipCount,
         new_patients_this_month: newThisMonth,
         visits_this_month: visitsMonthRow.count,
@@ -319,6 +404,7 @@ function buildReportsOverview(months: number | 'all') {
       monthly_new_patients: monthBuckets,
       top_treatments: topTreatments,
       inactive_patients: inactivePatients.slice(0, 100),
+      patients_without_visits: patientsWithoutVisits.slice(0, 100),
     },
   };
 }
@@ -372,6 +458,7 @@ router.get('/overview/csv', (req, res) => {
   lines.push(['Total pacientes', overview.kpis.total_patients].join(','));
   lines.push(['Activos (<= 3 meses)', overview.kpis.active_patients].join(','));
   lines.push(['Inactivos (> 3 meses)', overview.kpis.inactive_patients].join(','));
+  lines.push(['Sin consulta aun', overview.kpis.no_visits_patients].join(','));
   lines.push(['Pacientes VIP', overview.kpis.vip_patients].join(','));
   lines.push(['Nuevos este mes', overview.kpis.new_patients_this_month].join(','));
   lines.push(['Consultas este mes', overview.kpis.visits_this_month].join(','));

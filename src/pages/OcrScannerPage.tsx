@@ -771,7 +771,7 @@ export function OcrScannerPage({
                     )}
                   </div>
 
-                  {selectedFile.mime.startsWith('image/') && (
+                  {selectedFile.mime.startsWith('image/') ? (
                     <button
                       type="button"
                       disabled={runningOcr}
@@ -792,6 +792,15 @@ export function OcrScannerPage({
                         </>
                       )}
                     </button>
+                  ) : (
+                    <div className="rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs leading-relaxed text-sky-900">
+                      <p className="font-bold">Archivo PDF listo para guardar en el expediente</p>
+                      <p className="mt-0.5 text-sky-800">
+                        Los archivos PDF se archivan directamente en el expediente. Agrega palabras
+                        clave o una nota a la derecha para indexarlo en el buscador (el
+                        reconocimiento automático OCR aplica a fotografías JPG/PNG).
+                      </p>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -877,7 +886,11 @@ export function OcrScannerPage({
                   rows={10}
                   value={ocrText}
                   onChange={(e) => setOcrText(e.target.value)}
-                  placeholder="El texto extraído por OCR aparecerá aquí. También puedes escribir o dictar palabras clave (diagnósticos, medicamentos, alergias) para encontrar este documento al instante."
+                  placeholder={
+                    selectedFile && !selectedFile.mime.startsWith('image/')
+                      ? 'Agrega palabras clave o una breve nota sobre este PDF (diagnósticos, estudios, medicamentos) para encontrarlo al instante en el buscador...'
+                      : 'El texto extraído por OCR aparecerá aquí. También puedes escribir o dictar palabras clave (diagnósticos, medicamentos, alergias) para encontrar este documento al instante.'
+                  }
                   className="w-full rounded-2xl border border-slate-300 p-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
                 />
               </div>

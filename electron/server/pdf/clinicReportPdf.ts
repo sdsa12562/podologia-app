@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
+import { drawUnifiedFooter } from './pdfTheme';
 
 function resolveClinicLogoPath(): string | null {
   const candidates = [
@@ -33,6 +33,7 @@ export interface ClinicReportPdfInput {
     total_patients: number;
     active_patients: number;
     inactive_patients: number;
+    no_visits_patients?: number;
     vip_patients: number;
     new_patients_this_month: number;
     visits_this_month: number;
@@ -105,28 +106,38 @@ export function generateClinicReportPdfBuffer(input: ClinicReportPdfInput): Prom
         align: 'right',
       });
 
-    // KPI Grid (6 metrics in 2 rows of 3)
+    // KPI Grid (7 metrics in 2 compact rows: 4 on top row, 3 on second row — preserves 1-page layout)
     doc.y = 104;
-    const kpiW = (pageWidth - 12) / 3;
-    const kpiItems = [
+    const topKpis = [
       { label: 'TOTAL PACIENTES', value: String(input.kpis.total_patients), bg: '#f8fafc', border: '#cbd5e1', color: '#0f172a' },
-      { label: 'ACTIVOS (<= 3 MESES)', value: String(input.kpis.active_patients), bg: '#ecfdf5', border: '#6ee7b7', color: '#065f46' },
-      { label: 'INACTIVOS (> 3 MESES)', value: String(input.kpis.inactive_patients), bg: '#f1f5f9', border: '#cbd5e1', color: '#334155' },
+      { label: 'ACTIVOS (<= 3M)', value: String(input.kpis.active_patients), bg: '#ecfdf5', border: '#6ee7b7', color: '#065f46' },
+      { label: 'INACTIVOS (> 3M)', value: String(input.kpis.inactive_patients), bg: '#f1f5f9', border: '#cbd5e1', color: '#334155' },
+      { label: 'SIN CONSULTA AUN', value: String(input.kpis.no_visits_patients ?? 0), bg: '#f5f3ff', border: '#ddd6fe', color: '#5b21b6' },
+    ];
+    const topW = (pageWidth - 18) / 4;
+    topKpis.forEach((k, col) => {
+      const x = leftX + col * (topW + 6);
+      const y = 104;
+      doc.roundedRect(x, y, topW, 42, 6).fillAndStroke(k.bg, k.border);
+      doc.fillColor(k.color).font('Helvetica-Bold').fontSize(7.2).text(k.label, x + 7, y + 7, { width: topW - 14, lineBreak: false, ellipsis: true });
+      doc.fontSize(14).text(k.value, x + 7, y + 20, { width: topW - 14, lineBreak: false });
+    });
+
+    const bottomKpis = [
       { label: 'PACIENTES VIP', value: String(input.kpis.vip_patients), bg: '#fffbeb', border: '#fcd34d', color: '#92400e' },
       { label: 'NUEVOS ESTE MES', value: String(input.kpis.new_patients_this_month), bg: '#f0f9ff', border: '#7dd3fc', color: '#075985' },
       { label: 'CONSULTAS ESTE MES', value: String(input.kpis.visits_this_month), bg: '#f0fdfa', border: '#5eead4', color: '#115e59' },
     ];
-    kpiItems.forEach((k, idx) => {
-      const row = Math.floor(idx / 3);
-      const col = idx % 3;
-      const x = leftX + col * (kpiW + 6);
-      const y = 104 + row * 48;
-      doc.roundedRect(x, y, kpiW, 42, 6).fillAndStroke(k.bg, k.border);
-      doc.fillColor(k.color).font('Helvetica-Bold').fontSize(7.5).text(k.label, x + 8, y + 7, { width: kpiW - 16 });
-      doc.fontSize(14).text(k.value, x + 8, y + 20, { width: kpiW - 16 });
+    const bottomW = (pageWidth - 12) / 3;
+    bottomKpis.forEach((k, col) => {
+      const x = leftX + col * (bottomW + 6);
+      const y = 152;
+      doc.roundedRect(x, y, bottomW, 42, 6).fillAndStroke(k.bg, k.border);
+      doc.fillColor(k.color).font('Helvetica-Bold').fontSize(7.5).text(k.label, x + 8, y + 7, { width: bottomW - 16, lineBreak: false, ellipsis: true });
+      doc.fontSize(14).text(k.value, x + 8, y + 20, { width: bottomW - 16, lineBreak: false });
     });
 
-    doc.y = 212;
+    doc.y = 210;
 
     // Monthly new patients
     doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(10.5).text('PACIENTES NUEVOS POR MES', leftX);
@@ -176,7 +187,11 @@ export function generateClinicReportPdfBuffer(input: ClinicReportPdfInput): Prom
       .text(sanitizePdfText(`PACIENTES INACTIVOS PARA RECONTACTAR (${input.inactive_patients.length})`), leftX);
     doc.moveDown(0.4);
     if (input.inactive_patients.length === 0) {
-      doc.font('Helvetica').fontSize(8.8).fillColor('#047857').text('Todos los pacientes se encuentran activos en los ultimos 3 meses.', leftX);
+      doc
+        .font('Helvetica')
+        .fontSize(8.8)
+        .fillColor('#047857')
+        .text('No hay pacientes con consulta previa inactivos (> 3 meses).', leftX);
     } else {
       for (const p of input.inactive_patients.slice(0, 50)) {
         ensureSpace(16);
@@ -203,16 +218,11 @@ export function generateClinicReportPdfBuffer(input: ClinicReportPdfInput): Prom
       }
     }
 
-    const customFooter =
-      getSetting('custom_footer', '').trim() || 'Cuidando Tus Pies · Podología Clínica Integral';
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(8)
-      .text(sanitizePdfText(customFooter), leftX, doc.page.height - 36, {
-        width: pageWidth,
-        align: 'center',
-      });
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: `Reporte Clinico · ${input.generatedDate}`,
+    });
 
     doc.end();
   });

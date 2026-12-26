@@ -43,6 +43,13 @@ contextBridge.exposeInMainWorld('podologiaAPI', {
     ipcRenderer.invoke('app:openExternalUrl', url),
   selectBackupDir: (): Promise<string | null> => ipcRenderer.invoke('app:selectBackupDir'),
   selectRestoreFile: (): Promise<string | null> => ipcRenderer.invoke('app:selectRestoreFile'),
+  saveFile: (payload: {
+    defaultFilename: string;
+    dataBase64: string;
+    filterName?: string;
+    extensions?: string[];
+  }): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> =>
+    ipcRenderer.invoke('app:saveFile', payload),
   triggerNativeDictation: (): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('app:triggerNativeDictation'),
   checkForUpdates: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('app:checkForUpdates'),

@@ -486,6 +486,9 @@ export function generateConsentPdf(input: ConsentPdfInput): Promise<{ searchable
     // =========================================================================
     // DUAL SIGNATURE BLOCK (Patient + Podólogo)
     // =========================================================================
+    if (doc.y + 132 > pageH - 36) {
+      doc.addPage();
+    }
     const sigBoxY = Math.max(doc.y + 12, pageH - 178);
     const sigColW = (mainW - 16) / 2;
     const rightSigX = mainX + sigColW + 16;

@@ -34,6 +34,7 @@ import { toast } from '../components/ToastProvider';
 import { generateIdempotencyKey } from '../components/visit/visitHelpers';
 import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
   CashRegisterReport,
@@ -833,19 +834,25 @@ export function BillingPage({
         kind === 'pdf'
           ? await apiClient.fetchCashRegisterPdfBlob(fromDate, toDate)
           : await apiClient.fetchCashRegisterCsvBlob(fromDate, toDate);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Corte-de-Caja-${fromDate}_a_${toDate}.${kind}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      setNotice(
-        kind === 'pdf'
-          ? `Corte de caja PDF descargado (${fromDate} a ${toDate}).`
-          : `Corte de caja Excel (CSV) descargado (${fromDate} a ${toDate}).`
-      );
+      const filename = `Corte-de-Caja-${fromDate}_a_${toDate}.${kind}`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: kind === 'pdf' ? 'Documento PDF' : 'Excel (CSV)',
+        extensions: [kind],
+      });
+      if (result.status === 'saved') {
+        const msg =
+          kind === 'pdf'
+            ? `Corte de caja PDF guardado correctamente (${fromDate} a ${toDate}).`
+            : `Corte de caja Excel (CSV) guardado correctamente (${fromDate} a ${toDate}).`;
+        setNotice(msg);
+        toast.success(msg);
+      } else if (result.status === 'handed_to_browser') {
+        toast.info(
+          kind === 'pdf'
+            ? 'Corte de caja PDF listo — elige dónde guardar el archivo.'
+            : 'Corte de caja Excel (CSV) listo — elige dónde guardar el archivo.'
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo exportar el corte de caja.');
     } finally {

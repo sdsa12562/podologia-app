@@ -41,6 +41,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
 import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
@@ -669,15 +670,16 @@ export function PatientDetailPage({
     setError(null);
     try {
       const blob = await apiClient.fetchFullChartPdfBlob(patient.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Expediente-Completo-${patient.id}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      setSuccessNotice('Expediente completo (PDF) descargado correctamente.');
+      const filename = `Expediente-Completo-${patient.id}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        setSuccessNotice('Expediente completo (PDF) guardado correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        setSuccessNotice('Expediente completo (PDF) listo — elige dónde guardar el archivo.');
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'No se pudo generar el expediente completo PDF.'

@@ -1311,15 +1311,27 @@ async function runPhases456Verification(): Promise<void> {
     });
     assert.strictEqual(reportsRes.status, 200);
     const reports = (await reportsRes.json()) as {
-      kpis: { total_patients: number; active_patients: number; inactive_patients: number };
+      kpis: {
+        total_patients: number;
+        active_patients: number;
+        inactive_patients: number;
+        no_visits_patients: number;
+      };
       monthly_new_patients: { month: string; count: number }[];
       top_treatments: { name: string; count: number }[];
       inactive_patients: { id: number }[];
+      patients_without_visits: { id: number }[];
     };
     assert.strictEqual(reports.monthly_new_patients.length, 6);
     assert.ok(reports.kpis.total_patients >= 2);
     assert.ok(reports.top_treatments.length >= 1);
-    assert.ok(reports.inactive_patients.length >= 1);
+    assert.ok(reports.kpis.no_visits_patients >= 1 && reports.patients_without_visits.length >= 1);
+    assert.strictEqual(
+      reports.kpis.active_patients +
+        reports.kpis.inactive_patients +
+        reports.kpis.no_visits_patients,
+      reports.kpis.total_patients
+    );
     console.log('[verify-p456] PASS: Remember-me login, Hoja de Recomendaciones PDF, Wi-Fi QR Bridge & Clinic Reports verified.');
 
     // 5. Verify all 8 production upgrades:

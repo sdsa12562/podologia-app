@@ -887,6 +887,7 @@ export interface ClinicReportsOverview {
     total_patients: number;
     active_patients: number;
     inactive_patients: number;
+    no_visits_patients?: number;
     vip_patients: number;
     new_patients_this_month: number;
     visits_this_month: number;
@@ -903,6 +904,18 @@ export interface ClinicReportsOverview {
     sharePct: number;
   }[];
   inactive_patients: {
+    id: number;
+    apellidos: string;
+    nombres: string;
+    telefono: string | null;
+    fecha_registro: string;
+    last_visit_date: string | null;
+    days_since_last_visit: number | null;
+    consultas_completadas: number;
+    tiene_diabetes: number;
+    es_vip: number;
+  }[];
+  patients_without_visits?: {
     id: number;
     apellidos: string;
     nombres: string;
@@ -1332,6 +1345,12 @@ declare global {
       openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       selectBackupDir?: () => Promise<string | null>;
       selectRestoreFile?: () => Promise<string | null>;
+      saveFile?: (payload: {
+        defaultFilename: string;
+        dataBase64: string;
+        filterName?: string;
+        extensions?: string[];
+      }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
       triggerNativeDictation?: () => Promise<{ ok: boolean; reason?: string }>;
       checkForUpdates?: () => Promise<UpdateCheckResult>;
       downloadAndInstallUpdate?: (payload: {

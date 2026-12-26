@@ -257,6 +257,8 @@ export function drawUnifiedSignatureBlock(
     .text(sanitizePdfText(opts.profesionalNombre), sigX, opts.y + 44, {
       width: sigWidth,
       align: 'center',
+      lineBreak: false,
+      ellipsis: true,
     });
   const clinicCedula = getSetting('clinic_cedula', '').trim();
   const defaultCaption = clinicCedula
@@ -273,6 +275,8 @@ export function drawUnifiedSignatureBlock(
       {
         width: sigWidth,
         align: 'center',
+        lineBreak: false,
+        ellipsis: true,
       }
     );
   doc.restore();
@@ -280,6 +284,8 @@ export function drawUnifiedSignatureBlock(
 
 /**
  * Draws the consistent hairline divider + clinic custom footer at the bottom of the page.
+ * Temporarily zeroes bottom margin and uses `lineBreak: false` so PDFKit NEVER auto-creates
+ * an extra blank trailing page when footerY sits inside the bottom margin band.
  */
 export function drawUnifiedFooter(
   doc: PDFKit.PDFDocument,
@@ -295,20 +301,30 @@ export function drawUnifiedFooter(
   const text = opts.extraSuffix ? `${customFooter}  |  ${opts.extraSuffix}` : customFooter;
   const footerY = doc.page.height - (opts.bottomOffset ?? 36);
 
+  const prevBottom = doc.page.margins.bottom;
+  const prevY = doc.y;
   doc.save();
-  doc
-    .moveTo(opts.leftX, footerY - 7)
-    .lineTo(opts.leftX + opts.pageWidth, footerY - 7)
-    .strokeColor(PDF_BRAND.divider)
-    .lineWidth(0.7)
-    .stroke();
-  doc
-    .fillColor(PDF_BRAND.footerText)
-    .font('Helvetica')
-    .fontSize(7.6)
-    .text(sanitizePdfText(text), opts.leftX, footerY, {
-      width: opts.pageWidth,
-      align: 'center',
-    });
-  doc.restore();
+  doc.page.margins.bottom = 0;
+  try {
+    doc
+      .moveTo(opts.leftX, footerY - 7)
+      .lineTo(opts.leftX + opts.pageWidth, footerY - 7)
+      .strokeColor(PDF_BRAND.divider)
+      .lineWidth(0.7)
+      .stroke();
+    doc
+      .fillColor(PDF_BRAND.footerText)
+      .font('Helvetica')
+      .fontSize(7.6)
+      .text(sanitizePdfText(text), opts.leftX, footerY, {
+        width: opts.pageWidth,
+        align: 'center',
+        lineBreak: false,
+        ellipsis: true,
+      });
+  } finally {
+    doc.page.margins.bottom = prevBottom;
+    doc.y = prevY;
+    doc.restore();
+  }
 }

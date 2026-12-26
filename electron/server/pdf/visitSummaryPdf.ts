@@ -280,10 +280,10 @@ export function generateVisitSummaryPdfBuffer(input: VisitSummaryPdfInput): Prom
     }
 
     // Unified Signature Block + Footer
-    if (doc.y > doc.page.height - 135) {
+    if (doc.y > doc.page.height - 148) {
       doc.addPage();
     }
-    const sigY = Math.max(doc.y + 18, doc.page.height - 132);
+    const sigY = Math.max(doc.y + 16, doc.page.height - 138);
     drawUnifiedSignatureBlock(doc, {
       leftX,
       pageWidth,

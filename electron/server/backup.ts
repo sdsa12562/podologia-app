@@ -228,6 +228,108 @@ export function buildMediaInventory(uploadsDir: string): BackupMediaInventory {
   };
 }
 
+export interface ZipCentralDirectorySummary {
+  entries: string[];
+  entryCount: number;
+}
+
+/**
+ * Pure-Node PKWARE ZIP Central Directory / EOCD parser.
+ * Locates the End-of-Central-Directory record (`PK\x05\x06`), handles ZIP64 if present,
+ * and enumerates every entry path recorded in the central directory.
+ */
+export function inspectZipCentralDirectory(zipFilePath: string): ZipCentralDirectorySummary {
+  if (!fs.existsSync(zipFilePath)) {
+    throw new Error('No se encontró el archivo de respaldo (.zip) para validar.');
+  }
+  const st = fs.statSync(zipFilePath);
+  const fileSize = st.size;
+  if (fileSize < 22) {
+    throw new Error('El archivo de respaldo (.zip) está vacío o truncado.');
+  }
+
+  const fd = fs.openSync(zipFilePath, 'r');
+  try {
+    const tailLen = Math.min(fileSize, 65557);
+    const tailOffset = fileSize - tailLen;
+    const tailBuf = Buffer.alloc(tailLen);
+    fs.readSync(fd, tailBuf, 0, tailLen, tailOffset);
+
+    let eocdPos = -1;
+    for (let pos = tailLen - 22; pos >= 0; pos--) {
+      if (tailBuf.readUInt32LE(pos) === 0x06054b50) {
+        const commentLen = tailBuf.readUInt16LE(pos + 20);
+        if (pos + 22 + commentLen === tailLen) {
+          eocdPos = pos;
+          break;
+        }
+      }
+    }
+    if (eocdPos < 0) {
+      throw new Error(
+        'El archivo de respaldo (.zip) no contiene un registro central válido (EOCD PK\\x05\\x06).'
+      );
+    }
+
+    let totalEntries = tailBuf.readUInt16LE(eocdPos + 10);
+    let cdSize = tailBuf.readUInt32LE(eocdPos + 12);
+    let cdOffset = tailBuf.readUInt32LE(eocdPos + 16);
+
+    // Support ZIP64 EOCD when archive exceeds 32-bit fields
+    if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      const locatorPos = eocdPos - 20;
+      if (locatorPos >= 0 && tailBuf.readUInt32LE(locatorPos) === 0x07064b50) {
+        const zip64EocdOffset = Number(tailBuf.readBigUInt64LE(locatorPos + 8));
+        if (zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= fileSize) {
+          const z64 = Buffer.alloc(56);
+          fs.readSync(fd, z64, 0, 56, zip64EocdOffset);
+          if (z64.readUInt32LE(0) === 0x06064b50) {
+            totalEntries = Number(z64.readBigUInt64LE(32));
+            cdSize = Number(z64.readBigUInt64LE(40));
+            cdOffset = Number(z64.readBigUInt64LE(48));
+          }
+        }
+      }
+    }
+
+    if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > fileSize) {
+      throw new Error('El directorio central del archivo .zip está dañado o fuera de rango.');
+    }
+
+    const cdBuf = Buffer.alloc(cdSize);
+    fs.readSync(fd, cdBuf, 0, cdSize, cdOffset);
+
+    const entries: string[] = [];
+    let cursor = 0;
+    while (cursor + 46 <= cdBuf.length) {
+      const sig = cdBuf.readUInt32LE(cursor);
+      if (sig !== 0x02014b50) {
+        throw new Error('Entrada corrupta detectada en el directorio central del archivo .zip.');
+      }
+      const nameLen = cdBuf.readUInt16LE(cursor + 28);
+      const extraLen = cdBuf.readUInt16LE(cursor + 30);
+      const commentLen = cdBuf.readUInt16LE(cursor + 32);
+      const nameStart = cursor + 46;
+      const nameEnd = nameStart + nameLen;
+      if (nameEnd > cdBuf.length) {
+        throw new Error('Nombre de entrada truncado en el directorio central del archivo .zip.');
+      }
+      entries.push(cdBuf.toString('utf8', nameStart, nameEnd));
+      cursor = nameEnd + extraLen + commentLen;
+    }
+
+    if (entries.length === 0 || (totalEntries > 0 && entries.length !== totalEntries)) {
+      throw new Error(
+        `El conteo de entradas del archivo .zip no coincide (esperado ${totalEntries}, leído ${entries.length}).`
+      );
+    }
+
+    return { entries, entryCount: entries.length };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Verifies that a file exists, is non-empty (>= 22 bytes), and starts with a valid ZIP signature
  * (`PK\x03\x04` local file header or `PK\x05\x06` empty archive EOCD).
@@ -252,6 +354,50 @@ function verifyZipMagicHeader(zipFilePath: string): void {
   if (!isLocalHeader && !isEmptyEocd) {
     throw new Error('El archivo temporal de respaldo no tiene una cabecera ZIP válida.');
   }
+}
+
+/**
+ * Validates that a freshly generated backup .zip has a valid magic header, EOCD central directory,
+ * Windows Explorer-compatible entry paths (no leading `./`, `.\`, `/`, `\`, or `.` root entry),
+ * and contains all required top-level files (e.g. `podologia.db` and `backup-meta.json`).
+ */
+function verifyGeneratedZipIntegrity(
+  zipFilePath: string,
+  requiredTopLevelFiles: string[]
+): ZipCentralDirectorySummary {
+  verifyZipMagicHeader(zipFilePath);
+  const summary = inspectZipCentralDirectory(zipFilePath);
+
+  const normalizedSet = new Set<string>();
+  for (const rawName of summary.entries) {
+    if (
+      !rawName ||
+      rawName === '.' ||
+      rawName === './' ||
+      rawName === '.\\' ||
+      rawName.startsWith('./') ||
+      rawName.startsWith('.\\') ||
+      rawName.startsWith('/') ||
+      rawName.startsWith('\\') ||
+      /(^|[\\/])\.\.([\\/]|$)/.test(rawName)
+    ) {
+      throw new Error(
+        `El respaldo .zip contiene una ruta incompatible con el Explorador de Windows: "${rawName}".`
+      );
+    }
+    normalizedSet.add(rawName.replace(/\\/g, '/').replace(/\/+$/, ''));
+  }
+
+  for (const reqFile of requiredTopLevelFiles) {
+    const normReq = reqFile.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!normalizedSet.has(normReq)) {
+      throw new Error(
+        `El archivo de respaldo .zip no contiene la entrada requerida "${normReq}".`
+      );
+    }
+  }
+
+  return summary;
 }
 
 /**
@@ -292,10 +438,12 @@ function atomicReplaceFile(tmpPath: string, destPath: string): void {
 }
 
 /**
- * B08: Atomic temp-file ZIP creation.
- * Writes the new archive to a unique temporary file in the destination directory, verifies its
- * ZIP magic header and size, and atomically swaps it into `zipPath`. Never deletes or corrupts
- * an existing valid archive at `zipPath` if compression or disk I/O fails.
+ * B08 + v1.6.14: Atomic temp-file ZIP creation with Windows Explorer compatibility.
+ * Writes the new archive to a unique temporary file in the destination directory, passes explicit
+ * top-level entry names (NEVER `.` so entries never receive `./` prefixes that break Windows
+ * Explorer `zipfldr.dll`), validates both the ZIP magic header and EOCD central directory, and
+ * atomically swaps it into `zipPath`. Never deletes or corrupts an existing valid archive at
+ * `zipPath` if compression or disk I/O fails.
  */
 function createZipFromFolder(
   sourceDir: string,
@@ -304,6 +452,27 @@ function createZipFromFolder(
 ): void {
   const destDir = path.dirname(zipPath);
   fs.mkdirSync(destDir, { recursive: true });
+
+  const topLevelEntries = fs.readdirSync(sourceDir);
+  if (topLevelEntries.length === 0) {
+    throw new Error('La carpeta temporal de respaldo está vacía; no se puede crear el .zip.');
+  }
+  const requiredTopLevelFiles = topLevelEntries.filter((name) => {
+    try {
+      return fs.statSync(path.join(sourceDir, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (fs.existsSync(path.join(sourceDir, 'podologia.db')) && !requiredTopLevelFiles.includes('podologia.db')) {
+    requiredTopLevelFiles.push('podologia.db');
+  }
+  if (
+    fs.existsSync(path.join(sourceDir, 'backup-meta.json')) &&
+    !requiredTopLevelFiles.includes('backup-meta.json')
+  ) {
+    requiredTopLevelFiles.push('backup-meta.json');
+  }
 
   const tmpZipPath = path.join(
     destDir,
@@ -314,15 +483,16 @@ function createZipFromFolder(
     if (process.platform === 'win32') {
       let compressed = false;
       try {
-        // Windows 10/11 bsdtar supports -a (auto-format .zip) and is super fast
-        execFileSync('tar.exe', ['-a', '-c', '-f', tmpZipPath, '-C', sourceDir, '.'], {
+        // Pass explicit top-level entries (NEVER `.`) so Windows bsdtar writes standard entry
+        // paths (`podologia.db`, `backup-meta.json`, `uploads/...`) with ZERO `./` prefixes
+        // that Windows Explorer's native Compressed Folders (`zipfldr.dll`) opens cleanly.
+        execFileSync('tar.exe', ['-a', '-c', '-f', tmpZipPath, '-C', sourceDir, ...topLevelEntries], {
           stdio: 'pipe',
         });
-        if (fs.existsSync(tmpZipPath) && fs.statSync(tmpZipPath).size >= 22) {
-          compressed = true;
-        }
+        verifyGeneratedZipIntegrity(tmpZipPath, requiredTopLevelFiles);
+        compressed = true;
       } catch {
-        // Clean any partial tmp before fallback
+        // Clean any partial or incompatible tmp before native .NET ZipFile fallback
         try {
           if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath);
         } catch {
@@ -331,7 +501,7 @@ function createZipFromFolder(
       }
 
       if (!compressed) {
-        const escapedSrc = path.join(sourceDir, '*').replace(/'/g, "''");
+        const escapedSrc = sourceDir.replace(/'/g, "''");
         const escapedZip = tmpZipPath.replace(/'/g, "''");
         execFileSync(
           'powershell.exe',
@@ -339,20 +509,23 @@ function createZipFromFolder(
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            `Compress-Archive -Path '${escapedSrc}' -DestinationPath '${escapedZip}' -Force`,
+            `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${escapedSrc}', '${escapedZip}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
           ],
           { stdio: 'pipe' }
         );
       }
     } else {
-      execFileSync('zip', ['-r', '-q', tmpZipPath, '.'], { cwd: sourceDir, stdio: 'pipe' });
+      execFileSync('zip', ['-r', '-q', tmpZipPath, ...topLevelEntries], {
+        cwd: sourceDir,
+        stdio: 'pipe',
+      });
     }
 
     if (testFailHook) {
       testFailHook();
     }
 
-    verifyZipMagicHeader(tmpZipPath);
+    verifyGeneratedZipIntegrity(tmpZipPath, requiredTopLevelFiles);
     atomicReplaceFile(tmpZipPath, zipPath);
   } catch (err) {
     try {

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getSetting } from '../db';
+import { drawUnifiedFooter } from './pdfTheme';
 import type { DebtPaymentRecord, ExpenseRecord, PaymentBreakdown, TicketWithDetails } from '../types';
 
 function resolveClinicLogoPath(): string | null {
@@ -334,17 +334,12 @@ export function generateCashRegisterPdfBuffer(input: CashRegisterPdfInput): Prom
       }
     }
 
-    // Custom footer
-    const customFooter =
-      getSetting('custom_footer', '').trim() || 'Cuidando Tus Pies · Podología Clínica Integral';
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(8)
-      .text(sanitizePdfText(customFooter), leftX, doc.page.height - 36, {
-        width: pageWidth,
-        align: 'center',
-      });
+    // Unified clinic footer (margin-safe — never spawns a trailing blank page)
+    drawUnifiedFooter(doc, {
+      leftX,
+      pageWidth,
+      extraSuffix: `Corte de Caja · ${input.from} a ${input.to}`,
+    });
 
     doc.end();
   });

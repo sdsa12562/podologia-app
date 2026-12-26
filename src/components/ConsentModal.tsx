@@ -40,7 +40,7 @@ export function ConsentModal({
   const [riesgosExplicados, setRiesgosExplicados] = useState(
     'Posible sensibilidad o molestia temporal en la zona tratada, sangrado mínimo en procedimientos ungueales, y necesidad de cumplir las medidas de higiene, curación y calzado indicadas.'
   );
-  const [autorizaFotos, setAutorizaFotos] = useState(true);
+  const [autorizaFotos, setAutorizaFotos] = useState(false);
   const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>(
     isMinorPatient ? 'responsable' : 'paciente'
   );

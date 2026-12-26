@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  Clock,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -18,6 +19,7 @@ import { apiClient } from '../api/client';
 import { SkeletonChartPanel } from '../components/Skeletons';
 import { toast } from '../components/ToastProvider';
 import type { ClinicReportsOverview } from '../types';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 import { openWhatsAppChat } from '../utils/whatsapp';
 
 interface ReportsPageProps {
@@ -84,20 +86,25 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
         kind === 'pdf'
           ? await apiClient.fetchClinicReportsPdfBlob(months)
           : await apiClient.fetchClinicReportsCsvBlob(months);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
       const suffix = months === 'all' ? 'historial' : `${months}m`;
-      a.download = `Reporte-Clinica-${suffix}.${kind}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      toast.success(
-        kind === 'pdf'
-          ? 'Reporte clínico PDF descargado correctamente.'
-          : 'Reporte clínico Excel (CSV) descargado correctamente.'
-      );
+      const filename = `Reporte-Clinica-${suffix}.${kind}`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: kind === 'pdf' ? 'Documento PDF' : 'Excel (CSV)',
+        extensions: [kind],
+      });
+      if (result.status === 'saved') {
+        toast.success(
+          kind === 'pdf'
+            ? 'Reporte clínico PDF guardado correctamente.'
+            : 'Reporte clínico Excel (CSV) guardado correctamente.'
+        );
+      } else if (result.status === 'handed_to_browser') {
+        toast.info(
+          kind === 'pdf'
+            ? 'Reporte clínico PDF listo — elige dónde guardar el archivo.'
+            : 'Reporte clínico Excel (CSV) listo — elige dónde guardar el archivo.'
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo exportar el reporte.');
     } finally {
@@ -192,7 +199,7 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
       ) : data ? (
         <>
           {/* KPI Cards */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
                 <Users className="h-4 w-4 text-slate-400" />
@@ -220,6 +227,16 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
               </p>
               <p className="mt-1.5 text-2xl font-extrabold text-slate-900">
                 {data.kpis.inactive_patients}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-violet-800">
+                <Clock className="h-4 w-4" />
+                Sin consulta aún
+              </p>
+              <p className="mt-1.5 text-2xl font-extrabold text-violet-950">
+                {data.kpis.no_visits_patients ?? 0}
               </p>
             </div>
 
@@ -375,15 +392,21 @@ export function ReportsPage({ onOpenPatient }: ReportsPageProps) {
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Expedientes sin consulta en los últimos 3 meses — envía un mensaje de seguimiento
-                  en 1 clic por WhatsApp.
+                  Pacientes con consulta previa que no han regresado en más de 3 meses — envía un
+                  mensaje de seguimiento en 1 clic por WhatsApp.
+                  {(data.kpis.no_visits_patients ?? 0) > 0 && (
+                    <span className="ml-1 font-semibold text-violet-700">
+                      ({data.kpis.no_visits_patients} expediente(s) sin consulta aún se muestran por
+                      separado.)
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
 
             {data.inactive_patients.length === 0 ? (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm font-semibold text-emerald-900">
-                ¡Excelente! Todos tus pacientes están activos dentro de los últimos 3 meses.
+                ¡Excelente! No hay pacientes con consulta previa inactivos (&gt;3 meses).
               </div>
             ) : (
               <div className="space-y-2.5">
