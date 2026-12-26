@@ -81,7 +81,7 @@ async function reqJson<T>(
 }
 
 async function run(): Promise<void> {
-  const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'podo-v1614-'));
+  const workRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'podo-v1614-')));
   const dataDir = path.join(workRoot, 'data-live');
   const backupDir = path.join(workRoot, 'backups');
   const extractDir = path.join(workRoot, 'win-extract');
@@ -234,7 +234,7 @@ async function run(): Promise<void> {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedExtract}' -Force`,
+          `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedExtract}' -Force`,
         ],
         { stdio: 'pipe' }
       );

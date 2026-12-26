@@ -486,18 +486,44 @@ function createZipFromFolder(
 
   try {
     if (process.platform === 'win32') {
+      const canonicalSourceDir = fs.realpathSync.native(sourceDir);
       let compressed = false;
       try {
-        // Pass explicit top-level entries (NEVER `.`) so Windows bsdtar writes standard entry
-        // paths (`podologia.db`, `backup-meta.json`, `uploads/...`) with ZERO `./` prefixes
-        // that Windows Explorer's native Compressed Folders (`zipfldr.dll`) opens cleanly.
-        execFileSync('tar.exe', ['-a', '-c', '-f', tmpZipPath, '-C', sourceDir, ...topLevelEntries], {
-          stdio: 'pipe',
-        });
+        // Primary on Windows: native .NET ZipArchive writing standard PKZIP entries with POSIX '/'
+        // separators and ZERO './' prefixes — 100% compatible with Windows 10/11/Server Explorer
+        // (zipfldr.dll), PowerShell Expand-Archive, .NET ZipFile, tar.exe, and Unix unzip
+        // (avoids older Windows bsdtar 3.5.2 archive compatibility quirks).
+        const escapedSrc = canonicalSourceDir.replace(/'/g, "''");
+        const escapedZip = tmpZipPath.replace(/'/g, "''");
+        const psScript = [
+          "$ErrorActionPreference = 'Stop'",
+          'Add-Type -AssemblyName System.IO.Compression',
+          'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+          `$src = [System.IO.Path]::GetFullPath('${escapedSrc}').TrimEnd([char]92, [char]47)`,
+          '$base = $src + [System.IO.Path]::DirectorySeparatorChar',
+          `$za = [System.IO.Compression.ZipFile]::Open('${escapedZip}', [System.IO.Compression.ZipArchiveMode]::Create)`,
+          'try {',
+          '  Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {',
+          '    $rel = $_.FullName.Substring($base.Length).Replace([char]92, [char]47)',
+          '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+          '  }',
+          '  Get-ChildItem -LiteralPath $src -Recurse -Directory | ForEach-Object {',
+          '    if ((Get-ChildItem -LiteralPath $_.FullName -Force | Measure-Object).Count -eq 0) {',
+          '      $relDir = $_.FullName.Substring($base.Length).Replace([char]92, [char]47).TrimEnd([char]47) + [char]47',
+          '      $za.CreateEntry($relDir) | Out-Null',
+          '    }',
+          '  }',
+          '} finally { $za.Dispose() }',
+        ].join('; ');
+        execFileSync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', psScript],
+          { stdio: 'pipe' }
+        );
         verifyGeneratedZipIntegrity(tmpZipPath, requiredTopLevelFiles);
         compressed = true;
       } catch {
-        // Clean any partial or incompatible tmp before native .NET ZipFile fallback
+        // Clean any partial tmp before tar.exe explicit-entry fallback
         try {
           if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath);
         } catch {
@@ -506,16 +532,10 @@ function createZipFromFolder(
       }
 
       if (!compressed) {
-        const escapedSrc = sourceDir.replace(/'/g, "''");
-        const escapedZip = tmpZipPath.replace(/'/g, "''");
+        // Fallback: pass explicit top-level entries (NEVER `.`) to bsdtar
         execFileSync(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${escapedSrc}', '${escapedZip}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
-          ],
+          'tar.exe',
+          ['-a', '-c', '-f', tmpZipPath, '-C', canonicalSourceDir, ...topLevelEntries],
           { stdio: 'pipe' }
         );
       }
@@ -549,19 +569,20 @@ function extractZipToFolder(zipPath: string, targetDir: string): void {
   fs.mkdirSync(targetDir, { recursive: true });
 
   if (process.platform === 'win32') {
+    const canonicalTarget = fs.realpathSync.native(targetDir);
     try {
-      execFileSync('tar.exe', ['-xf', zipPath, '-C', targetDir], { stdio: 'pipe' });
+      execFileSync('tar.exe', ['-xf', zipPath, '-C', canonicalTarget], { stdio: 'pipe' });
       return;
     } catch {
       const escapedZip = zipPath.replace(/'/g, "''");
-      const escapedDest = targetDir.replace(/'/g, "''");
+      const escapedDest = canonicalTarget.replace(/'/g, "''");
       execFileSync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDest}' -Force`,
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedZip}', '${escapedDest}')`,
         ],
         { stdio: 'pipe' }
       );
