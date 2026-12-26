@@ -228,15 +228,21 @@ async function run(): Promise<void> {
         `.NET ZipFile entries must not start with './': ${dotNetList.join(', ')}`
       );
 
+      // Isolate Windows PowerShell 5.1's built-in module path when invoked from a parent pwsh (PS 7)
+      // runner (such as GitHub Actions `shell: pwsh`) so powershell.exe loads its own Archive module
+      // rather than PowerShell 7's incompatible Microsoft.PowerShell.Archive assembly.
+      const cleanPsEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanPsEnv.PSModulePath;
+      delete cleanPsEnv.PSMODULEPATH;
       execFileSync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedExtract}' -Force`,
+          `$ErrorActionPreference = 'Stop'; $env:PSModulePath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules"; Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedExtract}' -Force`,
         ],
-        { stdio: 'pipe' }
+        { stdio: 'pipe', env: cleanPsEnv }
       );
       assert.ok(
         fs.existsSync(path.join(extractDir, 'podologia.db')),
