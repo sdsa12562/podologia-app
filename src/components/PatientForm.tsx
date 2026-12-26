@@ -1489,10 +1489,18 @@ export function PatientForm({
                         className="block text-sm font-bold text-slate-900"
                       >
                         Saldo pendiente actual ($ MXN){' '}
-                        {!isAdmin && <span className="text-xs font-semibold text-slate-400">(Solo admin)</span>}
+                        {isEditing ? (
+                          <span className="text-xs font-semibold text-slate-400">(Solo lectura)</span>
+                        ) : (
+                          !isAdmin && (
+                            <span className="text-xs font-semibold text-slate-400">(Solo admin)</span>
+                          )
+                        )}
                       </label>
                       <p className="text-xs text-slate-500">
-                        Si el paciente tiene un adeudo previo, aparecerá en rojo en la barra fija.
+                        {isEditing
+                          ? 'En expedientes existentes, los adeudos y abonos se registran desde Cobros → Adeudos para conservar la trazabilidad.'
+                          : 'Si el paciente tiene un adeudo previo, aparecerá en rojo en la barra fija.'}
                       </p>
                     </div>
                   </div>
@@ -1501,7 +1509,7 @@ export function PatientForm({
                     type="number"
                     min={0}
                     step="0.01"
-                    disabled={!isAdmin}
+                    disabled={isEditing || !isAdmin}
                     value={form.saldo_pendiente}
                     onChange={(e) => updateField('saldo_pendiente', e.target.value)}
                     className="min-h-[46px] w-44 rounded-xl border border-slate-300 bg-white px-4 text-right text-base font-bold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"

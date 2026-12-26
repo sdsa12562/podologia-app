@@ -1,4 +1,4 @@
-import { CalendarPlus, Clock, Save, Search, UserCheck, X } from 'lucide-react';
+import { AlertTriangle, CalendarPlus, Clock, Save, Search, UserCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import type {
@@ -109,8 +109,10 @@ export function AppointmentFormModal({
   );
   const [motivo, setMotivo] = useState(initialAppointment?.motivo ?? defaultMotivo ?? '');
   const [notas, setNotas] = useState(initialAppointment?.notas ?? '');
+  const [resolveConflict, setResolveConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasSyncConflict = initialAppointment?.sync_conflict === 1;
 
   useEffect(() => {
     if (selectedPatient) {
@@ -169,6 +171,7 @@ export function AppointmentFormModal({
         estado,
         motivo: motivo.trim(),
         notas: notas.trim(),
+        ...(hasSyncConflict && resolveConflict ? { resolve_conflict: true } : {}),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la cita.');
@@ -216,6 +219,37 @@ export function AppointmentFormModal({
               className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800"
             >
               {error}
+            </div>
+          )}
+
+          {hasSyncConflict && (
+            <div className="space-y-2.5 rounded-2xl border border-amber-400 bg-amber-50 p-4 text-xs text-amber-950">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="space-y-1">
+                  <p className="text-sm font-extrabold text-amber-950">
+                    Conflicto de Confirmafy — recordatorios pausados
+                  </p>
+                  {initialAppointment?.sync_conflict_reason && (
+                    <p className="leading-relaxed text-amber-900">
+                      {initialAppointment.sync_conflict_reason}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-300 bg-white/90 px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  checked={resolveConflict}
+                  onChange={(e) => setResolveConflict(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-400 accent-emerald-700"
+                />
+                <span className="font-bold text-slate-900">
+                  Confirmo que el paciente asignado es correcto y deseo resolver el conflicto
+                  (reactiva recordatorios de WhatsApp)
+                </span>
+              </label>
             </div>
           )}
 

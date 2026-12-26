@@ -54,6 +54,7 @@ import type {
   VisitPhoto,
 } from '../types';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { BeforeAfterCurtain, ZoomableImageModal } from './BeforeAfterCurtain';
 import {
@@ -474,8 +475,9 @@ export function VisitFormModal({
   }, [isDirty]);
 
   // Checkout totals (defaults montoPagadoInput to 0.00; when Loyalty 6+1 is active, ALL services are $0.00, inventory products stay normal)
+  const hasServiceInCart = cart.some((l) => l.item_tipo === 'servicio');
   const effectiveCheckoutLinePrice = (line: CheckoutCartLine) =>
-    useLoyaltyReward && isLoyaltyEligible && line.item_tipo === 'servicio'
+    useLoyaltyReward && isLoyaltyEligible && hasServiceInCart && line.item_tipo === 'servicio'
       ? 0
       : line.precio_unitario;
   const subtotal = round2(
@@ -1090,9 +1092,9 @@ export function VisitFormModal({
       metodoPago === 'mixto' && montoPagado > 0 ? round2(parseMoneyInput(mixTransferencia)) : 0;
     if (metodoPago === 'mixto' && montoPagado > 0) {
       const sumMix = round2(mixEf + mixTj + mixTr);
-      if (Math.abs(sumMix - montoPagado) > 0.05) {
+      if (Math.round(sumMix * 100) !== Math.round(montoPagado * 100)) {
         setError(
-          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir con el monto pagado (${formatMxn(montoPagado)}).`
+          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir exactamente al centavo con el monto pagado (${formatMxn(montoPagado)}).`
         );
         return;
       }
@@ -1112,7 +1114,7 @@ export function VisitFormModal({
           precio_unitario: effectiveCheckoutLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isLoyaltyEligible,
+        uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isLoyaltyEligible && hasServiceInCart,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -1157,15 +1159,17 @@ export function VisitFormModal({
     }
   }
 
-  function triggerBlobDownload(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  async function savePdfBlob(blob: Blob, filename: string, label: string): Promise<boolean> {
+    const result = await saveDownloadedBlob(blob, filename, {
+      filterName: 'Documento PDF',
+      extensions: ['pdf'],
+    });
+    if (result.status === 'saved') {
+      toast.success(`${label} guardado correctamente.`);
+    } else if (result.status === 'handed_to_browser') {
+      toast.info(`${label} listo — elige dónde guardar el archivo.`);
+    }
+    return result.status !== 'canceled';
   }
 
   async function handleSendClosingWhatsAppBundle() {
@@ -1174,14 +1178,15 @@ export function VisitFormModal({
     try {
       if (savedVisit) {
         const summaryBlob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
-        triggerBlobDownload(
+        await savePdfBlob(
           summaryBlob,
-          `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`
+          `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`,
+          'Hoja de Recomendaciones (PDF)'
         );
       }
       if (emittedTicket) {
         const ticketBlob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
-        triggerBlobDownload(ticketBlob, `${emittedTicket.folio}.pdf`);
+        await savePdfBlob(ticketBlob, `${emittedTicket.folio}.pdf`, `Comprobante ${emittedTicket.folio}`);
       }
 
       const parts: string[] = [
@@ -3565,24 +3570,25 @@ export function VisitFormModal({
                   {isLoyaltyEligible && (
                     <label
                       className={`flex items-center gap-2.5 rounded-xl border p-2.5 ${
-                        isAdmin
+                        isAdmin && hasServiceInCart
                           ? 'cursor-pointer border-emerald-300 bg-emerald-50'
                           : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-80'
                       }`}
                     >
                       <input
                         type="checkbox"
-                        disabled={!isAdmin}
-                        checked={isAdmin && useLoyaltyReward}
+                        disabled={!isAdmin || !hasServiceInCart}
+                        checked={isAdmin && useLoyaltyReward && hasServiceInCart}
                         onChange={(e) => setUseLoyaltyReward(e.target.checked)}
                         className="h-4 w-4 rounded border-emerald-400 text-emerald-700 disabled:opacity-50"
                       />
                       <AnimatedCheckmark size={18} />
                       <span className="text-[11px] font-bold text-emerald-900">
-                        Recompensa Lealtad {loyaltyThreshold}+1 disponible — Servicios en $0.00
-                        {isAdmin
-                          ? ' (productos se cobran normal)'
-                          : ' (Solo administradora puede canjear)'}
+                        {!isAdmin
+                          ? `Recompensa Lealtad ${loyaltyThreshold}+1 disponible — Servicios en $0.00 (Solo administradora puede canjear)`
+                          : !hasServiceInCart
+                            ? 'La recompensa de lealtad aplica solo al incluir un servicio clínico.'
+                            : `Recompensa Lealtad ${loyaltyThreshold}+1 disponible — Servicios en $0.00 (productos se cobran normal)`}
                       </span>
                     </label>
                   )}
@@ -3910,11 +3916,20 @@ export function VisitFormModal({
                     <button
                       type="button"
                       onClick={async () => {
-                        const blob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
-                        triggerBlobDownload(
-                          blob,
-                          `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`
-                        );
+                        try {
+                          const blob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
+                          await savePdfBlob(
+                            blob,
+                            `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`,
+                            'Hoja de Recomendaciones (PDF)'
+                          );
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo descargar la Hoja de Recomendaciones.'
+                          );
+                        }
                       }}
                       className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
                     >
@@ -3927,8 +3942,20 @@ export function VisitFormModal({
                     <button
                       type="button"
                       onClick={async () => {
-                        const blob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
-                        triggerBlobDownload(blob, `${emittedTicket.folio}.pdf`);
+                        try {
+                          const blob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
+                          await savePdfBlob(
+                            blob,
+                            `${emittedTicket.folio}.pdf`,
+                            `Comprobante ${emittedTicket.folio}`
+                          );
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo descargar el comprobante PDF.'
+                          );
+                        }
                       }}
                       className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-100"
                     >

@@ -19,6 +19,7 @@ import { PodogramaEditor } from '../components/PodogramaEditor';
 import { toast } from '../components/ToastProvider';
 import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type { Patient, PodogramaData, PodogramaReport, User } from '../types';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 
 function getLocalTodayIso(): string {
   const now = new Date();
@@ -43,6 +44,7 @@ interface ReportPdfModalProps {
 
 function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [loading, setLoading] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -54,6 +56,7 @@ function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
       .then((blob) => {
         if (!active) return;
         url = URL.createObjectURL(blob);
+        setPdfBlob(blob);
         setPdfUrl(url);
       })
       .finally(() => {
@@ -65,12 +68,23 @@ function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
     };
   }, [report.id]);
 
-  function handleDownload() {
-    if (!pdfUrl) return;
-    const a = document.createElement('a');
-    a.href = pdfUrl;
-    a.download = `Informe-Podologico-${report.folio}.pdf`;
-    a.click();
+  async function handleDownload(): Promise<boolean> {
+    if (!pdfBlob) return false;
+    try {
+      const result = await saveDownloadedBlob(pdfBlob, `Informe-Podologico-${report.folio}.pdf`, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success(`Informe ${report.folio} guardado correctamente.`);
+      } else if (result.status === 'handed_to_browser') {
+        toast.info(`Informe ${report.folio} listo — elige dónde guardar el archivo.`);
+      }
+      return result.status !== 'canceled';
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo guardar el informe PDF.');
+      return false;
+    }
   }
 
   function handlePrint() {
@@ -78,9 +92,10 @@ function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
     iframeRef.current?.contentWindow?.print();
   }
 
-  function handleWhatsApp() {
-    // Download PDF first so it is immediately ready to attach in WhatsApp
-    handleDownload();
+  async function handleWhatsApp() {
+    // Save PDF first so it is immediately ready to attach in WhatsApp
+    const ok = await handleDownload();
+    if (!ok) return;
     window.open(buildWhatsAppUrl(report), '_blank', 'noopener,noreferrer');
   }
 
@@ -114,7 +129,7 @@ function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownload}
+                  onClick={() => void handleDownload()}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   <Download className="h-4 w-4" />
@@ -122,7 +137,7 @@ function ReportPdfModal({ report, onClose }: ReportPdfModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={handleWhatsApp}
+                  onClick={() => void handleWhatsApp()}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3.5 text-xs font-extrabold text-white shadow-sm hover:brightness-95"
                   title="Descarga el PDF y abre WhatsApp con el mensaje listo para adjuntarlo"
                 >

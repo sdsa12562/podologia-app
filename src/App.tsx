@@ -5,7 +5,7 @@ import { QuickSearchModal } from './components/QuickSearchModal';
 import { ScreenLockOverlay } from './components/ScreenLockOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
-import { ToastViewport } from './components/ToastProvider';
+import { ToastViewport, toast } from './components/ToastProvider';
 import { AgendaPage } from './pages/AgendaPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BillingPage } from './pages/BillingPage';
@@ -164,6 +164,21 @@ export function App() {
   useEffect(() => {
     void refreshPublicBranding();
   }, [refreshPublicBranding]);
+
+  // Global 401 session-expired listener: cleanly return to Login instead of leaving broken screens
+  useEffect(() => {
+    function handleSessionExpired() {
+      setUser(null);
+      setScreenLocked(false);
+      setQuickSearchOpen(false);
+      setSettingsOpen(false);
+      setSelectedPatientId(null);
+      setAppliedStartPageForUserId(null);
+      toast.warning('Tu sesión expiró. Inicia sesión de nuevo.');
+    }
+    window.addEventListener('podologia:session-expired', handleSessionExpired);
+    return () => window.removeEventListener('podologia:session-expired', handleSessionExpired);
+  }, []);
 
   // Global Ctrl+K (Quick-Jump Search) & Ctrl+L (1-Click Screen Lock) shortcuts
   useEffect(() => {

@@ -127,6 +127,21 @@ async function getApiBaseUrl(): Promise<string> {
   return resolvedApiBaseUrl;
 }
 
+function handleUnauthorizedResponse(path: string): void {
+  if (
+    path === '/api/auth/verify-password' ||
+    path === '/api/auth/change-password' ||
+    path === '/api/auth/login'
+  ) {
+    return;
+  }
+  const hadToken = Boolean(getStoredToken());
+  setStoredToken(null);
+  if (hadToken && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('podologia:session-expired'));
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const baseUrl = await getApiBaseUrl();
   const token = getStoredToken();
@@ -164,12 +179,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : 'Ocurrió un error al procesar la solicitud.';
-    if (
-      response.status === 401 &&
-      path !== '/api/auth/verify-password' &&
-      path !== '/api/auth/change-password'
-    ) {
-      setStoredToken(null);
+    if (response.status === 401) {
+      handleUnauthorizedResponse(path);
     }
     const payloadObj =
       payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined;
@@ -195,12 +206,8 @@ async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
   }
 
   if (!response.ok) {
-    if (
-      response.status === 401 &&
-      path !== '/api/auth/verify-password' &&
-      path !== '/api/auth/change-password'
-    ) {
-      setStoredToken(null);
+    if (response.status === 401) {
+      handleUnauthorizedResponse(path);
     }
     throw new ApiError('No se pudo abrir el archivo solicitado.', response.status);
   }
@@ -828,27 +835,44 @@ export const apiClient = {
     ticketId: number,
     motivo: string,
     forceReverseAbonos = false,
-    expectedAbonos?: {
+    options?: {
       expected_abono_ids?: number[];
       expected_abonos_total?: number;
+      unallocated_resolution?: 'credit' | 'refund';
+      unallocated_refund_method?: SimplePaymentMethod;
     }
-  ): Promise<{ ticket: Ticket; patient: Patient }> {
-    return request<{ ticket: Ticket; patient: Patient }>(
-      `/api/billing/tickets/${ticketId}/void`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          motivo,
-          force_reverse_abonos: forceReverseAbonos,
-          ...(expectedAbonos?.expected_abono_ids !== undefined
-            ? { expected_abono_ids: expectedAbonos.expected_abono_ids }
-            : {}),
-          ...(expectedAbonos?.expected_abonos_total !== undefined
-            ? { expected_abonos_total: expectedAbonos.expected_abonos_total }
-            : {}),
-        }),
-      }
-    );
+  ): Promise<{
+    ticket: Ticket;
+    patient: Patient;
+    unallocated_resolution?: 'credit' | 'refund' | null;
+    excess_amount?: number;
+    saldo_a_favor?: number;
+  }> {
+    return request<{
+      ticket: Ticket;
+      patient: Patient;
+      unallocated_resolution?: 'credit' | 'refund' | null;
+      excess_amount?: number;
+      saldo_a_favor?: number;
+    }>(`/api/billing/tickets/${ticketId}/void`, {
+      method: 'POST',
+      body: JSON.stringify({
+        motivo,
+        force_reverse_abonos: forceReverseAbonos,
+        ...(options?.expected_abono_ids !== undefined
+          ? { expected_abono_ids: options.expected_abono_ids }
+          : {}),
+        ...(options?.expected_abonos_total !== undefined
+          ? { expected_abonos_total: options.expected_abonos_total }
+          : {}),
+        ...(options?.unallocated_resolution !== undefined
+          ? { unallocated_resolution: options.unallocated_resolution }
+          : {}),
+        ...(options?.unallocated_refund_method !== undefined
+          ? { unallocated_refund_method: options.unallocated_refund_method }
+          : {}),
+      }),
+    });
   },
 
   async fetchClinicReportsPdfBlob(months: number | 'all' = 6): Promise<Blob> {

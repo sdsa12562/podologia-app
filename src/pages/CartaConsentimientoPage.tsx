@@ -22,6 +22,7 @@ import { SignaturePad } from '../components/SignaturePad';
 import { toast } from '../components/ToastProvider';
 import { VoiceDictationButton } from '../components/VoiceDictationButton';
 import type { DocumentSearchResult, Patient, PatientDocument, User } from '../types';
+import { saveDownloadedBlob } from '../utils/saveDownload';
 
 const CONSENT_PROCEDURES = [
   'QUIROPODIA',
@@ -320,13 +321,17 @@ export function CartaConsentimientoPage({
     setError(null);
     try {
       const blob = await apiClient.fetchDocumentBlob(doc.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
       const safeName = doc.titulo.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '').trim();
-      a.download = `${safeName || `carta-consentimiento-${doc.id}`}.pdf`;
-      a.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const filename = `${safeName || `carta-consentimiento-${doc.id}`}.pdf`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success('Carta de consentimiento (PDF) guardada correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        toast.info('Carta de consentimiento (PDF) lista — elige dónde guardar el archivo.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo descargar el PDF.');
     }

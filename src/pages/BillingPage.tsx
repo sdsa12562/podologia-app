@@ -125,6 +125,7 @@ interface TicketPdfModalProps {
 
 export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModalProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [loading, setLoading] = useState(true);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -139,6 +140,7 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
       .then((blob) => {
         if (!active) return;
         url = URL.createObjectURL(blob);
+        setPdfBlob(blob);
         setPdfUrl(url);
       })
       .catch((err) => {
@@ -155,14 +157,23 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
     };
   }, [ticket.id]);
 
-  function handleDownload() {
-    if (!pdfUrl) return;
-    const a = document.createElement('a');
-    a.href = pdfUrl;
-    a.download = `${ticket.folio}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  async function handleDownload(): Promise<boolean> {
+    if (!pdfBlob) return false;
+    try {
+      const result = await saveDownloadedBlob(pdfBlob, `${ticket.folio}.pdf`, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success(`Comprobante ${ticket.folio} guardado correctamente.`);
+      } else if (result.status === 'handed_to_browser') {
+        toast.info(`Comprobante ${ticket.folio} listo — elige dónde guardar el archivo.`);
+      }
+      return result.status !== 'canceled';
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo guardar el comprobante PDF.');
+      return false;
+    }
   }
 
   function handlePrint() {
@@ -170,8 +181,9 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
     iframeRef.current?.contentWindow?.print();
   }
 
-  function handleWhatsAppTicket() {
-    handleDownload();
+  async function handleWhatsAppTicket() {
+    const ok = await handleDownload();
+    if (!ok) return;
     const msg = `Hola ${ticket.patient_nombres}, te compartimos tu comprobante de atención (${ticket.folio}) del ${ticket.fecha} en Cuidando Tus Pies por ${formatMxn(
       ticket.total
     )}. Adjunto encontrarás el PDF del ticket.`;
@@ -210,7 +222,7 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownload}
+                  onClick={() => void handleDownload()}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   <Download className="h-4 w-4" />
@@ -218,7 +230,7 @@ export function TicketPdfModal({ ticket, patientPhone, onClose }: TicketPdfModal
                 </button>
                 <button
                   type="button"
-                  onClick={handleWhatsAppTicket}
+                  onClick={() => void handleWhatsAppTicket()}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#25D366] px-3.5 text-xs font-extrabold text-white shadow-sm hover:brightness-95"
                   title="Descarga el ticket PDF y abre WhatsApp con el mensaje listo para enviarlo"
                 >
@@ -331,6 +343,15 @@ export function BillingPage({
     ids: number[];
     total: number;
   } | null>(null);
+  const [voidConfirmedForceAbonos, setVoidConfirmedForceAbonos] = useState(false);
+  const [voidOverflowWarning, setVoidOverflowWarning] = useState<{
+    message: string;
+    excessAmount: number;
+  } | null>(null);
+  const [voidUnallocatedResolution, setVoidUnallocatedResolution] = useState<'credit' | 'refund'>(
+    'credit'
+  );
+  const [voidRefundMethod, setVoidRefundMethod] = useState<SimplePaymentMethod>('efectivo');
   const [submittingVoid, setSubmittingVoid] = useState(false);
   const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<Expense | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
@@ -474,6 +495,7 @@ export function BillingPage({
       (selectedPatient.recompensa_disponible === 1 ||
         selectedPatient.contador_lealtad >= loyaltyThreshold)
   );
+  const hasServiceInCart = cart.some((l) => l.item_tipo === 'servicio');
 
   // Auto-enable Loyalty reward for Admin whenever an eligible patient is selected
   useEffect(() => {
@@ -486,7 +508,10 @@ export function BillingPage({
 
   // Cart totals (when Loyalty 6+1 is active, ALL clinical services are $0.00; inventory products keep normal price)
   const effectiveLinePrice = (line: CartLine) =>
-    useLoyaltyReward && isSelectedPatientLoyaltyEligible && line.item_tipo === 'servicio'
+    useLoyaltyReward &&
+    isSelectedPatientLoyaltyEligible &&
+    hasServiceInCart &&
+    line.item_tipo === 'servicio'
       ? 0
       : line.precio_unitario;
   const subtotal = round2(
@@ -711,9 +736,9 @@ export function BillingPage({
 
     if (metodoPago === 'mixto' && montoPagado > 0) {
       const sumMix = round2(mixEf + mixTj + mixTr);
-      if (Math.abs(sumMix - montoPagado) > 0.05) {
+      if (Math.round(sumMix * 100) !== Math.round(montoPagado * 100)) {
         setError(
-          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir con el monto pagado (${formatMxn(montoPagado)}). Usa "Cuadrar exacto" o ajusta los montos.`
+          `En pago mixto, la suma asignada (${formatMxn(sumMix)}) debe coincidir exactamente al centavo con el monto pagado (${formatMxn(montoPagado)}). Usa "Cuadrar exacto" o ajusta los montos.`
         );
         return;
       }
@@ -736,7 +761,8 @@ export function BillingPage({
           precio_unitario: effectiveLinePrice(l),
         })),
         descuento,
-        uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isSelectedPatientLoyaltyEligible,
+        uso_recompensa_lealtad:
+          isAdmin && useLoyaltyReward && isSelectedPatientLoyaltyEligible && hasServiceInCart,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -865,38 +891,61 @@ export function BillingPage({
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
   }, [payingPatient?.id, abonoMonto, abonoMetodo, abonoNota]);
 
-  async function handleConfirmVoidTicket(event: React.FormEvent, forceReverseAbonos = false) {
+  function resetVoidModalState() {
+    setVoidingTicket(null);
+    setVoidReason('');
+    setVoidLinkedWarning(null);
+    setVoidExpectedAbonos(null);
+    setVoidConfirmedForceAbonos(false);
+    setVoidOverflowWarning(null);
+    setVoidUnallocatedResolution('credit');
+    setVoidRefundMethod('efectivo');
+  }
+
+  async function handleConfirmVoidTicket(
+    event: React.FormEvent,
+    options?: {
+      forceReverseAbonos?: boolean;
+      useOverflowResolution?: boolean;
+    }
+  ) {
     event.preventDefault();
     if (!voidingTicket) return;
     if (voidReason.trim().length < 3) {
       setError('Escribe un motivo de cancelación (mínimo 3 caracteres).');
       return;
     }
+    const forceReverseAbonos = Boolean(options?.forceReverseAbonos || voidConfirmedForceAbonos);
+    const sendOverflowResolution = Boolean(options?.useOverflowResolution && voidOverflowWarning);
+
     setSubmittingVoid(true);
     setError(null);
-    if (!forceReverseAbonos) {
+    if (!forceReverseAbonos && !sendOverflowResolution) {
       setVoidLinkedWarning(null);
       setVoidExpectedAbonos(null);
+      setVoidOverflowWarning(null);
     }
     try {
-      await apiClient.voidTicket(
-        voidingTicket.id,
-        voidReason.trim(),
-        forceReverseAbonos,
-        forceReverseAbonos && voidExpectedAbonos
+      await apiClient.voidTicket(voidingTicket.id, voidReason.trim(), forceReverseAbonos, {
+        ...(forceReverseAbonos && voidExpectedAbonos
           ? {
               expected_abono_ids: voidExpectedAbonos.ids,
               expected_abonos_total: voidExpectedAbonos.total,
             }
-          : undefined
-      );
+          : {}),
+        ...(sendOverflowResolution
+          ? {
+              unallocated_resolution: voidUnallocatedResolution,
+              ...(voidUnallocatedResolution === 'refund'
+                ? { unallocated_refund_method: voidRefundMethod }
+                : {}),
+            }
+          : {}),
+      });
       setNotice(
         `Comprobante ${voidingTicket.folio} anulado correctamente (PDF sellado como CANCELADO, stock, saldo y bitácora actualizados).`
       );
-      setVoidingTicket(null);
-      setVoidReason('');
-      setVoidLinkedWarning(null);
-      setVoidExpectedAbonos(null);
+      resetVoidModalState();
       await Promise.all([loadCashData(), loadCatalogs()]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo anular el comprobante.';
@@ -909,7 +958,15 @@ export function BillingPage({
       const linkedTotal =
         typeof errData?.linkedAbonosTotal === 'number' ? errData.linkedAbonosTotal : null;
 
-      if (
+      if (errData?.hasUnallocatedCreditOverflow === true) {
+        if (forceReverseAbonos) {
+          setVoidConfirmedForceAbonos(true);
+        }
+        setVoidOverflowWarning({
+          message: msg,
+          excessAmount: Number(errData.excessAmount ?? 0),
+        });
+      } else if (
         (!forceReverseAbonos && (Boolean(errData?.hasLinkedAbonos) || /abono/i.test(msg))) ||
         (forceReverseAbonos && Boolean(errData?.abonosChanged))
       ) {
@@ -1128,6 +1185,11 @@ export function BillingPage({
                     {selectedPatient.saldo_pendiente > 0 && (
                       <span className="rounded-lg bg-red-100 px-2.5 py-1 text-xs font-bold text-red-800">
                         Adeudo previo: {formatMxn(selectedPatient.saldo_pendiente)}
+                      </span>
+                    )}
+                    {(selectedPatient.saldo_a_favor ?? 0) > 0 && (
+                      <span className="rounded-lg border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-xs font-extrabold text-emerald-900">
+                        Saldo a favor: {formatMxn(selectedPatient.saldo_a_favor ?? 0)} MXN
                       </span>
                     )}
                   </div>
@@ -1510,28 +1572,29 @@ export function BillingPage({
                 </div>
               )}
 
-              {/* Loyalty Reward Toggle (Admin-only; zeros ALL clinical services, keeps inventory products) */}
+              {/* Loyalty Reward Toggle (Admin-only; applies only when cart includes at least one clinical service) */}
               {isSelectedPatientLoyaltyEligible && (
                 <label
                   className={`flex items-center gap-2.5 rounded-2xl border p-3 ${
-                    isAdmin
+                    isAdmin && hasServiceInCart
                       ? 'cursor-pointer border-emerald-300 bg-emerald-50'
                       : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-80'
                   }`}
                 >
                   <input
                     type="checkbox"
-                    disabled={!isAdmin}
-                    checked={isAdmin && useLoyaltyReward}
+                    disabled={!isAdmin || !hasServiceInCart}
+                    checked={isAdmin && useLoyaltyReward && hasServiceInCart}
                     onChange={(e) => handleToggleLoyalty(e.target.checked)}
                     className="h-5 w-5 rounded border-emerald-400 text-emerald-700 disabled:opacity-50"
                   />
                   <AnimatedCheckmark size={20} />
                   <span className="text-xs font-bold text-emerald-900">
-                    Recompensa Lealtad {loyaltyThreshold}+1 disponible — Servicios en $0.00
-                    {isAdmin
-                      ? ' (productos de inventario se cobran normal)'
-                      : ' (Solo administradora puede canjear)'}
+                    {!isAdmin
+                      ? `Recompensa Lealtad ${loyaltyThreshold}+1 disponible — Servicios en $0.00 (Solo administradora puede canjear)`
+                      : !hasServiceInCart
+                        ? 'La recompensa de lealtad aplica solo al incluir un servicio clínico.'
+                        : `Recompensa Lealtad ${loyaltyThreshold}+1 disponible — Servicios en $0.00 (productos de inventario se cobran normal)`}
                   </span>
                 </label>
               )}
@@ -1685,22 +1748,24 @@ export function BillingPage({
                         parseMoneyInput(mixTarjeta) +
                         parseMoneyInput(mixTransferencia)
                     );
-                    const diff = round2(montoPagado - assigned);
+                    const diffCents = Math.round(montoPagado * 100) - Math.round(assigned * 100);
+                    const diff = diffCents / 100;
+                    const exactMatch = diffCents === 0;
                     return (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p
                           className={`text-[11px] font-bold ${
-                            Math.abs(diff) <= 0.05 ? 'text-emerald-700' : 'text-amber-800'
+                            exactMatch ? 'text-emerald-700' : 'text-amber-800'
                           }`}
                         >
                           Asignado: {formatMxn(assigned)} de {formatMxn(montoPagado)}
-                          {Math.abs(diff) > 0.05
+                          {!exactMatch
                             ? diff > 0
                               ? ` (faltan ${formatMxn(diff)})`
                               : ` (excede por ${formatMxn(Math.abs(diff))})`
                             : ' • Cuadra exacto'}
                         </p>
-                        {Math.abs(diff) > 0.05 && (
+                        {!exactMatch && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1900,7 +1965,11 @@ export function BillingPage({
           ) : (
             <>
               {/* Financial KPIs */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div
+                className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+                  (cashReport.devoluciones?.total ?? 0) > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+                }`}
+              >
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
                   <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                     <TrendingUp className="h-4 w-4" />
@@ -1913,6 +1982,21 @@ export function BillingPage({
                     {cashReport.tickets_count} cobro(s) • {cashReport.debt_payments_count} abono(s)
                   </p>
                 </div>
+
+                {(cashReport.devoluciones?.total ?? 0) > 0 && (
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4">
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-rose-800">
+                      <Ban className="h-4 w-4" />
+                      Devoluciones / cancelaciones
+                    </p>
+                    <p className="mt-1 text-2xl font-extrabold text-rose-900">
+                      -{formatMxn(cashReport.devoluciones?.total ?? 0)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-rose-800">
+                      Restadas del balance neto
+                    </p>
+                  </div>
+                )}
 
                 <div className="rounded-2xl border border-red-200 bg-red-50 p-4">
                   <p className="flex items-center gap-1.5 text-xs font-bold text-red-700">
@@ -1942,6 +2026,11 @@ export function BillingPage({
                   <p className="mt-1 text-[11px] text-slate-500">
                     Efectivo neto: {formatMxn(cashReport.balance_neto.efectivo)}
                   </p>
+                  {(cashReport.devoluciones?.total ?? 0) > 0 && (
+                    <p className="mt-0.5 text-[11px] font-semibold text-rose-700">
+                      Incluye -{formatMxn(cashReport.devoluciones?.total ?? 0)} en devoluciones
+                    </p>
+                  )}
                 </div>
 
                 <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
@@ -1962,6 +2051,11 @@ export function BillingPage({
                   <p className="mt-1 text-lg font-extrabold text-slate-900">
                     Ingresos: {formatMxn(cashReport.ingresos_totales.efectivo)}
                   </p>
+                  {(cashReport.devoluciones?.total ?? 0) > 0 && (
+                    <p className="text-xs font-semibold text-rose-700">
+                      Devoluciones: -{formatMxn(cashReport.devoluciones?.efectivo ?? 0)}
+                    </p>
+                  )}
                   <p className="text-xs text-red-700">
                     Gastos: -{formatMxn(cashReport.gastos.efectivo)}
                   </p>
@@ -1975,6 +2069,11 @@ export function BillingPage({
                   <p className="mt-1 text-lg font-extrabold text-slate-900">
                     Ingresos: {formatMxn(cashReport.ingresos_totales.tarjeta)}
                   </p>
+                  {(cashReport.devoluciones?.total ?? 0) > 0 && (
+                    <p className="text-xs font-semibold text-rose-700">
+                      Devoluciones: -{formatMxn(cashReport.devoluciones?.tarjeta ?? 0)}
+                    </p>
+                  )}
                   <p className="text-xs text-red-700">
                     Gastos: -{formatMxn(cashReport.gastos.tarjeta)}
                   </p>
@@ -1988,6 +2087,11 @@ export function BillingPage({
                   <p className="mt-1 text-lg font-extrabold text-slate-900">
                     Ingresos: {formatMxn(cashReport.ingresos_totales.transferencia)}
                   </p>
+                  {(cashReport.devoluciones?.total ?? 0) > 0 && (
+                    <p className="text-xs font-semibold text-rose-700">
+                      Devoluciones: -{formatMxn(cashReport.devoluciones?.transferencia ?? 0)}
+                    </p>
+                  )}
                   <p className="text-xs text-red-700">
                     Gastos: -{formatMxn(cashReport.gastos.transferencia)}
                   </p>
@@ -2617,7 +2721,10 @@ export function BillingPage({
               corte de caja, se devolverá el stock de productos vendidos, se ajustará el saldo y se
               registrará en la Bitácora.
             </p>
-            <form onSubmit={(e) => void handleConfirmVoidTicket(e, false)} className="mt-4 space-y-4">
+            <form
+              onSubmit={(e) => void handleConfirmVoidTicket(e, { forceReverseAbonos: false })}
+              className="mt-4 space-y-4"
+            >
               <div>
                 <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
                   Motivo de cancelación (obligatorio)
@@ -2634,14 +2741,14 @@ export function BillingPage({
                 />
               </div>
 
-              {voidLinkedWarning && (
+              {voidLinkedWarning && !voidOverflowWarning && (
                 <div className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950">
                   <p className="font-bold">⚠️ Abonos vinculados detectados</p>
                   <p className="mt-1">{voidLinkedWarning}</p>
                   <button
                     type="button"
                     disabled={submittingVoid}
-                    onClick={(e) => void handleConfirmVoidTicket(e, true)}
+                    onClick={(e) => void handleConfirmVoidTicket(e, { forceReverseAbonos: true })}
                     className="mt-2.5 min-h-[38px] w-full rounded-xl bg-amber-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-amber-800 disabled:opacity-50"
                   >
                     {submittingVoid
@@ -2651,20 +2758,105 @@ export function BillingPage({
                 </div>
               )}
 
+              {voidOverflowWarning && (
+                <div className="space-y-3 rounded-xl border border-amber-400 bg-amber-50 p-3.5 text-xs text-amber-950">
+                  <div>
+                    <p className="font-extrabold">
+                      ⚠️ Saldo excedente de abonos generales ({formatMxn(voidOverflowWarning.excessAmount)})
+                    </p>
+                    <p className="mt-1 leading-relaxed">{voidOverflowWarning.message}</p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
+                        voidUnallocatedResolution === 'credit'
+                          ? 'border-emerald-500 bg-white'
+                          : 'border-amber-200 bg-white/70'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="unallocated-resolution"
+                        checked={voidUnallocatedResolution === 'credit'}
+                        onChange={() => setVoidUnallocatedResolution('credit')}
+                        className="mt-0.5 accent-emerald-700"
+                      />
+                      <span className="font-bold text-slate-900">
+                        Guardar {formatMxn(voidOverflowWarning.excessAmount)} como saldo a favor del
+                        paciente
+                      </span>
+                    </label>
+
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
+                        voidUnallocatedResolution === 'refund'
+                          ? 'border-rose-500 bg-white'
+                          : 'border-amber-200 bg-white/70'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="unallocated-resolution"
+                        checked={voidUnallocatedResolution === 'refund'}
+                        onChange={() => setVoidUnallocatedResolution('refund')}
+                        className="mt-0.5 accent-rose-700"
+                      />
+                      <span className="font-bold text-slate-900">
+                        Registrar devolución en caja de {formatMxn(voidOverflowWarning.excessAmount)}
+                      </span>
+                    </label>
+
+                    {voidUnallocatedResolution === 'refund' && (
+                      <div className="rounded-xl border border-rose-200 bg-white p-2.5">
+                        <label className="mb-1 block text-[11px] font-bold uppercase text-slate-500">
+                          Método de devolución en caja
+                        </label>
+                        <select
+                          value={voidRefundMethod}
+                          onChange={(e) =>
+                            setVoidRefundMethod(e.target.value as SimplePaymentMethod)
+                          }
+                          className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900"
+                        >
+                          <option value="efectivo">Efectivo</option>
+                          <option value="tarjeta">Tarjeta</option>
+                          <option value="transferencia">Transferencia</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submittingVoid}
+                    onClick={(e) =>
+                      void handleConfirmVoidTicket(e, {
+                        forceReverseAbonos: voidConfirmedForceAbonos || Boolean(voidLinkedWarning),
+                        useOverflowResolution: true,
+                      })
+                    }
+                    className="min-h-[40px] w-full rounded-xl bg-red-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-red-800 disabled:opacity-50"
+                  >
+                    {submittingVoid
+                      ? 'Procesando anulación...'
+                      : voidUnallocatedResolution === 'credit'
+                        ? `Confirmar anulación y guardar ${formatMxn(voidOverflowWarning.excessAmount)} a favor`
+                        : `Confirmar anulación y devolver ${formatMxn(voidOverflowWarning.excessAmount)} (${voidRefundMethod})`}
+                  </button>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2.5">
                 <button
                   type="button"
                   disabled={submittingVoid}
-                  onClick={() => {
-                    setVoidingTicket(null);
-                    setVoidLinkedWarning(null);
-                    setVoidExpectedAbonos(null);
-                  }}
+                  onClick={resetVoidModalState}
                   className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
                 >
                   Cerrar
                 </button>
-                {!voidLinkedWarning && (
+                {!voidLinkedWarning && !voidOverflowWarning && (
                   <button
                     type="submit"
                     disabled={submittingVoid}

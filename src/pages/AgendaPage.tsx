@@ -871,7 +871,43 @@ export function AgendaPage({
                                       Consulta registrada
                                     </span>
                                   )}
+
+                                  {appt.sync_conflict === 1 && (
+                                    <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-100 px-2 py-0.5 text-[11px] font-extrabold text-amber-950">
+                                      <AlertTriangle className="h-3 w-3 text-amber-700" />
+                                      Conflicto de Confirmafy — recordatorios pausados
+                                    </span>
+                                  )}
                                 </div>
+
+                                {appt.sync_conflict === 1 && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                                    <p className="min-w-0 flex-1 leading-snug">
+                                      <strong className="font-extrabold">Revisión pendiente:</strong>{' '}
+                                      {appt.sync_conflict_reason ||
+                                        'Los datos recibidos de Confirmafy no coinciden con el paciente asignado.'}
+                                    </p>
+                                    {currentUser.role === 'podologa' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingAppt(appt);
+                                          setPresetPatient(null);
+                                          setPresetMotivo(undefined);
+                                          setModalOpen(true);
+                                        }}
+                                        className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-amber-700 px-3 text-[11px] font-extrabold text-white shadow-sm hover:bg-amber-800"
+                                      >
+                                        <Edit3 className="h-3 w-3" />
+                                        <span>Revisar y resolver</span>
+                                      </button>
+                                    ) : (
+                                      <span className="shrink-0 text-[11px] font-bold text-amber-800">
+                                        Requiere revisión de la podóloga
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
 
                                 {/* Clinical Safety Badges */}
                                 <div className="flex flex-wrap items-center gap-1.5">

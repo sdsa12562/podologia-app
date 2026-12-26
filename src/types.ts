@@ -54,6 +54,7 @@ export interface Patient {
   contador_lealtad: number;
   recompensa_disponible: number;
   saldo_pendiente: number;
+  saldo_a_favor?: number;
   archivado?: number;
   whatsapp_opt_out?: number;
   profile_version?: number;
@@ -394,6 +395,7 @@ export interface AppointmentPayload {
   estado: AppointmentStatus;
   motivo: string;
   notas: string;
+  resolve_conflict?: boolean;
 }
 
 export interface AppointmentSummaryCounts {
@@ -632,6 +634,7 @@ export interface CashRegisterReport {
   ingresos_tickets: PaymentBreakdown & { total: number; saldo_generado: number };
   ingresos_abonos: PaymentBreakdown & { total: number };
   ingresos_totales: PaymentBreakdown & { total: number };
+  devoluciones?: PaymentBreakdown & { total: number };
   gastos: PaymentBreakdown & { total: number };
   balance_neto: PaymentBreakdown & { total: number };
   adeudos_pendientes_totales: number;

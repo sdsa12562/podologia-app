@@ -466,7 +466,12 @@ export function PatientDetailPage({
     if (!patient) {
       return;
     }
-    const updated = await apiClient.updatePatient(patient.id, payload);
+    const prevOptOut = Boolean(patient.whatsapp_opt_out === 1);
+    const nextOptOut = Boolean(payload.whatsapp_opt_out);
+    let updated = await apiClient.updatePatient(patient.id, payload);
+    if (nextOptOut !== prevOptOut) {
+      updated = await apiClient.setPatientWhatsAppOptOut(patient.id, nextOptOut);
+    }
     setPatient(updated);
     setEditSection(null);
   }
@@ -616,15 +621,17 @@ export function PatientDetailPage({
     setError(null);
     try {
       const blob = await apiClient.fetchDocumentBlob(doc.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
       const safeName = doc.titulo.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '').trim() || `documento-${doc.id}`;
-      a.download = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      const filename = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success('Documento PDF guardado correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        toast.info('Documento PDF listo — elige dónde guardar el archivo.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo descargar el documento PDF.');
     } finally {
@@ -649,14 +656,15 @@ export function PatientDetailPage({
     setError(null);
     try {
       const blob = await apiClient.fetchPodogramaReportPdfBlob(report.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Mapa-Podal-${report.fecha}-${report.folio}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      const result = await saveDownloadedBlob(blob, `Mapa-Podal-${report.fecha}-${report.folio}.pdf`, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success('Mapa Podal PDF guardado correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        toast.info('Mapa Podal PDF listo — elige dónde guardar el archivo.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo descargar el PDF del Mapa Podal.');
     } finally {
@@ -695,15 +703,16 @@ export function PatientDetailPage({
     setError(null);
     try {
       const blob = await apiClient.fetchVisitCompletePdfBlob(visit.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Resumen-Consulta-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-      toast.success('Resumen completo de consulta (PDF con fotos y gráficos) descargado.');
+      const filename = `Resumen-Consulta-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success('Resumen completo de consulta (PDF) guardado correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        toast.info('Resumen completo de consulta (PDF) listo — elige dónde guardar el archivo.');
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -721,16 +730,18 @@ export function PatientDetailPage({
     setError(null);
     try {
       const blob = await apiClient.fetchVisitSummaryPdfBlob(visit.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Recomendaciones-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      const filename = `Recomendaciones-${visit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`;
+      const result = await saveDownloadedBlob(blob, filename, {
+        filterName: 'Documento PDF',
+        extensions: ['pdf'],
+      });
+      if (result.status === 'saved') {
+        toast.success('Hoja de Recomendaciones (PDF) guardada correctamente.');
+      } else if (result.status === 'handed_to_browser') {
+        toast.info('Hoja de Recomendaciones (PDF) lista — elige dónde guardar el archivo.');
+      }
 
-      if (alsoOpenWhatsApp) {
+      if (alsoOpenWhatsApp && result.status !== 'canceled') {
         const procLine =
           visit.procedimientos.length > 0
             ? `Procedimientos realizados: ${visit.procedimientos.join(', ')}. `
@@ -1123,6 +1134,11 @@ export function PatientDetailPage({
               <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900">
                 <RefreshCw className="h-3.5 w-3.5" />
                 Cada {patient.frecuencia_dias} días
+              </span>
+            )}
+            {(patient.saldo_a_favor ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-900">
+                Saldo a favor: {formatMxn(patient.saldo_a_favor ?? 0)} MXN
               </span>
             )}
             <button
