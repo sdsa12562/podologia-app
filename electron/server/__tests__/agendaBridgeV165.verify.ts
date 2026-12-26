@@ -417,7 +417,7 @@ async function runAgendaBridgeV165Verification(): Promise<void> {
       'A02: Conflicted appointment MUST be excluded from WhatsApp reminder queue'
     );
 
-    // Operator explicitly resolves via PUT -> sync_conflict clears to 0
+    // Operator explicitly resolves via PUT with resolve_conflict: true -> sync_conflict clears to 0
     const resolveA02 = await fetch(`${baseUrl}/api/appointments/${apptA02After.id}`, {
       method: 'PUT',
       headers: podHeaders,
@@ -427,6 +427,7 @@ async function runAgendaBridgeV165Verification(): Promise<void> {
         origen: 'confirmafy',
         estado: 'programada',
         motivo: 'Confirmada manualmente con Andrea',
+        resolve_conflict: true,
       }),
     });
     assert.strictEqual(resolveA02.status, 200);

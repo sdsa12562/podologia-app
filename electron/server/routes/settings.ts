@@ -9,6 +9,7 @@ import {
   getBackupsDir,
   getStorageStats,
   listLocalBackups,
+  normalizeBackupDirPath,
   restoreFromBackupZip,
 } from '../backup';
 import { getDb, getSetting, getUploadsDir, setSetting } from '../db';
@@ -432,7 +433,17 @@ router.put('/', (req, res) => {
         return;
       }
     }
+    const prevDirNorm = normalizeBackupDirPath(getSetting('auto_backup_dir', ''));
+    const nextDirNorm = normalizeBackupDirPath(dir);
     setSetting('auto_backup_dir', dir);
+    if (prevDirNorm !== nextDirNorm) {
+      // B05: Switching destination invalidates previous destination's same-day backup markers
+      setSetting('last_auto_backup_custom_dir', '');
+      setSetting('last_auto_backup_custom_date', '');
+      setSetting('last_auto_full_backup_custom_date', '');
+      setSetting('pending_custom_backup_mode', '');
+      setSetting('usb_backup_pending', '0');
+    }
     changed.push(dir ? `carpeta_auto=${dir}` : 'carpeta_auto=local');
   }
   if (typeof body.professional_signature_data_url === 'string') {

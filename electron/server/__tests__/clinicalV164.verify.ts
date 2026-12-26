@@ -205,7 +205,7 @@ async function runClinicalV164Verification(): Promise<void> {
     const signEmptyRes = await fetch(`${baseUrl}/api/visits/${emptyDraftId}/sign`, {
       method: 'POST',
       headers: podHeaders,
-      body: JSON.stringify({}),
+      body: JSON.stringify({ expected_revision: 1 }),
     });
     assert.strictEqual(signEmptyRes.status, 400, 'C01: Empty draft must not be signable (400)');
     console.log('[clinical-v164] PASS C01: Partial PUT preserves omitted fields, PATCH /appointment works, empty draft rejected on /sign.');

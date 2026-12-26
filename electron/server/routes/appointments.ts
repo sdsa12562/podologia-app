@@ -121,10 +121,15 @@ const APPOINTMENT_SELECT_SQL = `
     COALESCE(p.fuera_de_competencia, 0) AS fuera_de_competencia,
     COALESCE(p.es_vip, 0) AS es_vip,
     COALESCE(p.saldo_pendiente, 0) AS saldo_pendiente,
-    (SELECT v.id FROM visits v
-     WHERE v.appointment_id = a.id
-       AND (a.patient_id IS NULL OR v.patient_id = a.patient_id)
-     ORDER BY v.id DESC LIMIT 1) AS visit_id
+    CASE
+      WHEN COALESCE(a.sync_conflict, 0) = 1 THEN NULL
+      ELSE (
+        SELECT v.id FROM visits v
+        WHERE v.appointment_id = a.id
+          AND (a.patient_id IS NULL OR v.patient_id = a.patient_id)
+        ORDER BY v.id DESC LIMIT 1
+      )
+    END AS visit_id
   FROM appointments a
   LEFT JOIN patients p ON p.id = a.patient_id
 `;
@@ -520,7 +525,8 @@ router.post('/', (req, res) => {
 /**
  * PUT /api/appointments/:id
  * Updates an appointment (reschedule, change patient, origin, status, motivo, notas).
- * Also clears `sync_conflict` once operator explicitly resolves ownership validly (A01/A02).
+ * A02: Preserves omitted fields (partial PUT never clears patient_id/motivo/notas) and
+ * only clears `sync_conflict` when `resolve_conflict: true` is explicitly passed.
  */
 router.put('/:id', (req, res) => {
   if (req.user?.role !== 'podologa') {
@@ -538,7 +544,17 @@ router.put('/:id', (req, res) => {
 
   const db = getDb();
   const existing = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id) as
-    | { id: number; patient_id: number | null; fecha_hora: string; origen: string; estado: AppointmentStatus }
+    | {
+        id: number;
+        patient_id: number | null;
+        fecha_hora: string;
+        origen: string;
+        estado: AppointmentStatus;
+        motivo: string | null;
+        notas: string | null;
+        sync_conflict?: number;
+        sync_conflict_reason?: string | null;
+      }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró la cita solicitada.' });
@@ -546,8 +562,18 @@ router.put('/:id', (req, res) => {
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(body, k);
+
+  if (hasOwn('resolve_conflict') && typeof body.resolve_conflict !== 'boolean') {
+    res.status(400).json({
+      error: 'El parámetro resolve_conflict debe ser booleano (true o false).',
+    });
+    return;
+  }
+  const resolveConflict = body.resolve_conflict === true;
+
   let fecha_hora = existing.fecha_hora;
-  if (body.fecha_hora !== undefined && body.fecha_hora !== null && body.fecha_hora !== '') {
+  if (hasOwn('fecha_hora') && body.fecha_hora !== undefined && body.fecha_hora !== null && body.fecha_hora !== '') {
     const parsedFecha = normalizeFechaHora(body.fecha_hora);
     if (!parsedFecha) {
       res.status(400).json({
@@ -558,19 +584,23 @@ router.put('/:id', (req, res) => {
     fecha_hora = parsedFecha;
   }
 
-  let patient_id: number | null = null;
-  if (body.patient_id !== null && body.patient_id !== undefined && body.patient_id !== '') {
-    const parsedId = Number(body.patient_id);
-    if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      res.status(400).json({ error: 'El paciente seleccionado no es válido.' });
-      return;
+  let patient_id: number | null = existing.patient_id;
+  if (hasOwn('patient_id')) {
+    if (body.patient_id === null || body.patient_id === undefined || body.patient_id === '') {
+      patient_id = null;
+    } else {
+      const parsedId = Number(body.patient_id);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        res.status(400).json({ error: 'El paciente seleccionado no es válido.' });
+        return;
+      }
+      const exists = db.prepare('SELECT id FROM patients WHERE id = ?').get(parsedId);
+      if (!exists) {
+        res.status(404).json({ error: 'No se encontró el expediente del paciente seleccionado.' });
+        return;
+      }
+      patient_id = parsedId;
     }
-    const exists = db.prepare('SELECT id FROM patients WHERE id = ?').get(parsedId);
-    if (!exists) {
-      res.status(404).json({ error: 'No se encontró el expediente del paciente seleccionado.' });
-      return;
-    }
-    patient_id = parsedId;
   }
 
   // Prevent cross-patient reassignment if a clinical consultation is already linked to this appointment
@@ -588,16 +618,23 @@ router.put('/:id', (req, res) => {
   }
 
   const rawOrigin =
-    typeof body.origen === 'string' ? body.origen.trim().toLowerCase() : existing.origen;
+    hasOwn('origen') && typeof body.origen === 'string'
+      ? body.origen.trim().toLowerCase()
+      : existing.origen;
   const origen = VALID_ORIGINS.has(rawOrigin) ? rawOrigin : existing.origen;
 
-  const rawStatus = typeof body.estado === 'string' ? body.estado.trim() : existing.estado;
+  const rawStatus =
+    hasOwn('estado') && typeof body.estado === 'string' ? body.estado.trim() : existing.estado;
   const estado: AppointmentStatus = VALID_STATUSES.has(rawStatus as AppointmentStatus)
     ? (rawStatus as AppointmentStatus)
     : existing.estado;
 
-  const motivo = toNullableText(body.motivo);
-  const notas = toNullableText(body.notas);
+  const motivo = hasOwn('motivo') ? toNullableText(body.motivo) : existing.motivo;
+  const notas = hasOwn('notas') ? toNullableText(body.notas) : existing.notas;
+
+  const hadConflict = Number(existing.sync_conflict ?? 0) === 1;
+  const nextSyncConflict = resolveConflict ? 0 : hadConflict ? 1 : 0;
+  const nextSyncConflictReason = resolveConflict ? null : existing.sync_conflict_reason ?? null;
 
   db.prepare(
     `UPDATE appointments SET
@@ -607,19 +644,40 @@ router.put('/:id', (req, res) => {
       estado = @estado,
       motivo = @motivo,
       notas = @notas,
-      sync_conflict = 0,
-      sync_conflict_reason = NULL
+      sync_conflict = @sync_conflict,
+      sync_conflict_reason = @sync_conflict_reason
      WHERE id = @id`
-  ).run({ id, patient_id, fecha_hora, origen, estado, motivo, notas });
+  ).run({
+    id,
+    patient_id,
+    fecha_hora,
+    origen,
+    estado,
+    motivo,
+    notas,
+    sync_conflict: nextSyncConflict,
+    sync_conflict_reason: nextSyncConflictReason,
+  });
 
   const updatedAppt = getAppointmentById(id);
   logActivity({
     user: req.user,
     module: 'appointments',
-    action: 'update',
+    action: resolveConflict && hadConflict ? 'resolve_conflict' : 'update',
     entityType: 'appointment',
     entityId: id,
-    summary: `Actualizó cita #${id} (${fecha_hora}, estado: ${estado})`,
+    summary:
+      resolveConflict && hadConflict
+        ? `Resolvió conflicto de sincronización en cita #${id} (paciente: #${patient_id ?? 'sin asignar'}, ${fecha_hora})`
+        : `Actualizó cita #${id} (${fecha_hora}, estado: ${estado})`,
+    details:
+      resolveConflict && hadConflict
+        ? {
+            previous_conflict_reason: existing.sync_conflict_reason ?? null,
+            resolved_patient_id: patient_id,
+            fecha_hora,
+          }
+        : undefined,
   });
 
   res.json({ appointment: updatedAppt });
@@ -735,6 +793,7 @@ export interface ParsedConfirmafyEvent {
   phone: string | null;
   estado: AppointmentStatus;
   isSparseCancellation?: boolean;
+  isExplicitExclusion?: boolean;
 }
 
 function fetchTextFromUrl(urlStr: string, redirectsLeft = 4): Promise<string> {
@@ -1346,6 +1405,27 @@ export function parseIcsContent(
         estado,
       });
     }
+
+    // A05: Emit explicit EXDATE exclusion entries so previously imported occurrences on excluded dates
+    // are reconciled to 'cancelo' (overridden cleanly by Step 3 if a RECURRENCE-ID exists).
+    if (ev.uid && exdateSet.size > 0) {
+      const activeOccSet = new Set(occurrences);
+      for (const exFechaHora of exdateSet) {
+        if (activeOccSet.has(exFechaHora)) continue;
+        const compositeUid = `${ev.uid}::${exFechaHora}`;
+        if (!emittedByKey.has(`uid:${compositeUid}`)) {
+          pushOrReplace(`uid:${compositeUid}`, {
+            uid: compositeUid,
+            fecha_hora: exFechaHora,
+            summary: ev.summary,
+            description: ev.description,
+            phone,
+            estado: 'cancelo',
+            isExplicitExclusion: true,
+          });
+        }
+      }
+    }
   }
 
   // 3. `RECURRENCE-ID` overrides: replace ONLY the targeted occurrence `${uid}::${recurrenceIdIso}`
@@ -1618,6 +1698,8 @@ export function importConfirmafyEventsIntoDb(
       id: p.id,
       displayName: `${p.apellidos}, ${p.nombres}`,
       phone10,
+      apellidosNorm: normalizeSpanish(p.apellidos),
+      nombresNorm: normalizeSpanish(p.nombres),
       full1: normalizeSpanish(`${p.nombres} ${p.apellidos}`),
       full2: normalizeSpanish(`${p.apellidos} ${p.nombres}`),
     };
@@ -1638,12 +1720,36 @@ export function importConfirmafyEventsIntoDb(
   } {
     const normHay = normalizeSpanish(`${ev.summary} ${ev.description}`);
     const phoneMatches = ev.phone ? phoneToPatients.get(ev.phone) ?? [] : [];
+    const nameMatches = normalizedPatients.filter(
+      (np) => np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))
+    );
 
     if (ev.phone && phoneMatches.length === 1) {
-      return { patientId: phoneMatches[0].id, ambiguous: false, ambiguousReason: null };
+      const phonePatient = phoneMatches[0];
+      // A03: Detect contradictory phone vs. full-name evidence (phone -> Patient A, name -> Patient B)
+      const conflictingNames = nameMatches.filter((nm) => nm.id !== phonePatient.id);
+      if (conflictingNames.length > 0) {
+        const namesList = conflictingNames.map((c) => `#${c.id} ${c.displayName}`).join(', ');
+        return {
+          patientId: null,
+          ambiguous: true,
+          ambiguousReason: `Teléfono y nombre corresponden a expedientes distintos: teléfono (${ev.phone}) coincide con #${phonePatient.id} ${phonePatient.displayName}, pero el nombre coincide con ${namesList} — vincular manualmente`,
+        };
+      }
+      return { patientId: phonePatient.id, ambiguous: false, ambiguousReason: null };
     }
 
     if (ev.phone && phoneMatches.length > 1) {
+      const phoneIds = new Set(phoneMatches.map((p) => p.id));
+      const externalNameMatches = nameMatches.filter((nm) => !phoneIds.has(nm.id));
+      if (externalNameMatches.length > 0) {
+        const extList = externalNameMatches.map((c) => `#${c.id} ${c.displayName}`).join(', ');
+        return {
+          patientId: null,
+          ambiguous: true,
+          ambiguousReason: `Teléfono compartido (${ev.phone}) contradice nombre de otro expediente (${extList}) — vincular manualmente`,
+        };
+      }
       // Shared family phone: auto-match ONLY if exactly 1 family member matches by full name
       const familyNameMatches = phoneMatches.filter(
         (np) => np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))
@@ -1662,9 +1768,6 @@ export function importConfirmafyEventsIntoDb(
     }
 
     // No phone or phone had 0 matches: match by full name ONLY when strictly unique (length === 1)!
-    const nameMatches = normalizedPatients.filter(
-      (np) => np.full1.length >= 5 && (normHay.includes(np.full1) || normHay.includes(np.full2))
-    );
     if (nameMatches.length === 1) {
       return { patientId: nameMatches[0].id, ambiguous: false, ambiguousReason: null };
     }
@@ -1715,6 +1818,31 @@ export function importConfirmafyEventsIntoDb(
 
   const tx = db.transaction(() => {
     for (const ev of events) {
+      // A05: Reconcile explicit EXDATE exclusions against existing recurring bookings
+      // (cancels ONLY matching 'programada' occurrences on that exact excluded slot; preserves 'asistio'/'no_asistio' & moved overrides).
+      if (ev.isExplicitExclusion && ev.uid) {
+        const existingEx = db
+          .prepare(
+            `SELECT id, fecha_hora, estado
+             FROM appointments
+             WHERE external_uid = ?
+             LIMIT 1`
+          )
+          .get(ev.uid) as { id: number; fecha_hora: string; estado: AppointmentStatus } | undefined;
+
+        if (!existingEx) {
+          continue;
+        }
+        const validExFecha = normalizeFechaHora(ev.fecha_hora);
+        if (existingEx.estado === 'programada' && (!validExFecha || existingEx.fecha_hora === validExFecha)) {
+          db.prepare("UPDATE appointments SET estado = 'cancelo' WHERE id = ?").run(existingEx.id);
+          updated++;
+        } else {
+          skippedDuplicates++;
+        }
+        continue;
+      }
+
       // A07: Handle sparse UID cancellations (STATUS:CANCELLED without full DTSTART/SUMMARY)
       if (ev.isSparseCancellation && ev.uid) {
         const existingSparse = db
@@ -1813,7 +1941,8 @@ export function importConfirmafyEventsIntoDb(
       }
 
       if (existing) {
-        // A02: Hold changed-UID patient mismatches instead of overwriting under the old patient!
+        // A02: Hold changed-UID patient mismatches (different patient, ambiguous/contradictory, OR unknown name/phone!)
+        // instead of overwriting fecha_hora under the old patient!
         if (existing.patient_id !== null && patientId !== null && patientId !== existing.patient_id) {
           const incomingPat = normalizedPatients.find((p) => p.id === patientId);
           const existingPat = normalizedPatients.find((p) => p.id === existing!.patient_id);
@@ -1826,6 +1955,42 @@ export function importConfirmafyEventsIntoDb(
           conflicts++;
           warnings.push(reason);
           continue;
+        }
+
+        if (existing.patient_id !== null && patientId === null) {
+          const existingPat = normalizedPatients.find((p) => p.id === existing!.patient_id);
+          const incomingNormHay = normalizeSpanish(`${ev.summary} ${ev.description}`);
+          const hasConflictingPhone = Boolean(
+            ev.phone && (!existingPat?.phone10 || ev.phone !== existingPat.phone10)
+          );
+          const existingTokens = existingPat
+            ? [
+                existingPat.full1,
+                existingPat.full2,
+                existingPat.apellidosNorm,
+                existingPat.nombresNorm,
+              ].filter((t) => t.length >= 3)
+            : [];
+          const mentionsExistingPatient =
+            existingTokens.some((t) => incomingNormHay.includes(t)) ||
+            Boolean(ev.phone && existingPat?.phone10 && ev.phone === existingPat.phone10);
+          const summaryChanged =
+            Boolean(ev.summary.trim()) &&
+            normalizeSpanish(ev.summary) !== normalizeSpanish(existing.motivo ?? '');
+
+          if (ambiguous || hasConflictingPhone || (summaryChanged && !mentionsExistingPatient)) {
+            const reason = `Conflicto de identidad en sincronización (UID ${
+              ev.uid ?? 'sin UID'
+            }): la cita pertenecía a #${existing.patient_id} (${
+              existingPat?.displayName ?? 'Expediente'
+            }), pero Confirmafy reporta datos ${
+              ambiguous ? `ambiguos (${ambiguousReason})` : 'desconocidos o no coincidentes'
+            } para ${validFecha} ("${motivo}"). Se mantuvo el horario anterior en espera de revisión manual.`;
+            flagConflictStmt.run({ id: existing.id, reason });
+            conflicts++;
+            warnings.push(reason);
+            continue;
+          }
         }
 
         // A01: Before assigning patientId to an unassigned appointment, verify no linked visit belongs to another patient!

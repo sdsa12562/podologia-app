@@ -63,6 +63,7 @@ import { PodogramaEditor } from '../components/PodogramaEditor';
 import { SkeletonPatientDetail } from '../components/Skeletons';
 import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import { toast } from '../components/ToastProvider';
+import { generateIdempotencyKey } from '../components/visit/visitHelpers';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
 import { evaluateBloodPressure, evaluateGlucose } from '../components/visit/visitHelpers';
@@ -311,9 +312,15 @@ export function PatientDetailPage({
   const [abonoNote, setAbonoNote] = useState('');
   const [savingAbono, setSavingAbono] = useState(false);
   const [abonoError, setAbonoError] = useState<string | null>(null);
+  const abonoIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+
+  useEffect(() => {
+    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [patient?.id, abonoAmountInput, abonoMethod, abonoNote]);
 
   function openAbonoModal() {
     if (!patient || patient.saldo_pendiente <= 0) return;
+    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
     setAbonoAmountInput(patient.saldo_pendiente.toFixed(2));
     setAbonoMethod('efectivo');
     setAbonoNote('');
@@ -345,9 +352,14 @@ export function PatientDetailPage({
         monto,
         metodo_pago: abonoMethod,
         nota: abonoNote.trim() || undefined,
+        idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPatient((prev) => (prev ? { ...prev, saldo_pendiente: res.saldo_pendiente } : prev));
-      setDebtPayments((prev) => [res.payment, ...prev]);
+      setDebtPayments((prev) => {
+        if (prev.some((p) => p.id === res.payment.id)) return prev;
+        return [res.payment, ...prev];
+      });
       setAbonoModalOpen(false);
       setSuccessNotice(
         res.saldo_pendiente <= 0
@@ -522,7 +534,7 @@ export function PatientDetailPage({
     setError(null);
     try {
       const signed = await apiClient.signVisit(visit.id, {
-        expected_revision: visit.clinical_revision,
+        expected_revision: visit.clinical_revision ?? 1,
       });
       setVisits((prev) => prev.map((v) => (v.id === signed.id ? signed : v)));
       if (patient) {

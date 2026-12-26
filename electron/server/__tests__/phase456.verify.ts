@@ -451,6 +451,7 @@ async function runPhases456Verification(): Promise<void> {
         monto: 160,
         metodo_pago: 'efectivo',
         nota: 'Abono parcial en efectivo',
+        idempotency_key: 'phase456-abono-1',
       }),
     });
     assert.strictEqual(abonoRes.status, 201);
@@ -1411,11 +1412,20 @@ async function runPhases456Verification(): Promise<void> {
       409,
       'Voiding a ticket with linked abonos must warn (409) unless force_reverse_abonos is confirmed'
     );
+    const podVoidBlockedBody = (await podVoidBlockedRes.json()) as {
+      linkedAbonoIds: number[];
+      linkedAbonosTotal: number;
+    };
 
     const podVoidRes = await fetch(`${baseUrl}/api/billing/tickets/${tk1.id}/void`, {
       method: 'POST',
       headers: podHeaders,
-      body: JSON.stringify({ motivo: 'Error de captura en prueba', force_reverse_abonos: true }),
+      body: JSON.stringify({
+        motivo: 'Error de captura en prueba',
+        force_reverse_abonos: true,
+        expected_abono_ids: podVoidBlockedBody.linkedAbonoIds,
+        expected_abonos_total: podVoidBlockedBody.linkedAbonosTotal,
+      }),
     });
     assert.strictEqual(podVoidRes.status, 200);
     const voidedData = (await podVoidRes.json()) as {

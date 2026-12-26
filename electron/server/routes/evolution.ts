@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -412,12 +413,18 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
   const db = getDb();
   const visit = db
     .prepare(
-      `SELECT id, patient_id, fecha, referencia_medica
+      `SELECT id, patient_id, fecha, referencia_medica, referral_issuance_id
        FROM visits
        WHERE id = ? AND patient_id = ? AND ${COMPLETED_VISIT_CONDITION}`
     )
     .get(visitId, patientId) as
-    | { id: number; patient_id: number; fecha: string; referencia_medica: string | null }
+    | {
+        id: number;
+        patient_id: number;
+        fecha: string;
+        referencia_medica: string | null;
+        referral_issuance_id: string | null;
+      }
     | undefined;
 
   if (!visit) {
@@ -431,39 +438,49 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
     return;
   }
 
-  // C06: Scope referral follow-up to the normalized SHA-256 hash of the CURRENT referencia_medica,
-  // preserving prior closed outcomes under their own referral_version when referral text is amended.
+  // C06: Scope referral follow-up strictly by explicit referral_issuance_id so re-issuing identical
+  // referral text creates a separate follow-up lifecycle while preserving all prior closed outcomes.
   const currentHash = computeReferralTextHash(visit.referencia_medica);
   const referralSnapshot = visit.referencia_medica.trim();
+  let currentIssuanceId = visit.referral_issuance_id;
+  if (!currentIssuanceId) {
+    currentIssuanceId = crypto.randomUUID();
+    db.prepare('UPDATE visits SET referral_issuance_id = ? WHERE id = ?').run(
+      currentIssuanceId,
+      visitId
+    );
+  }
   const updatedAt = getLocalTimestamp();
 
-  const existingForCurrentText = db
+  const existingForIssuance = db
     .prepare(
       `SELECT id, referral_version FROM clinical_referral_followups
-       WHERE patient_id = ? AND visit_id = ? AND referral_text_hash = ?
+       WHERE patient_id = ? AND visit_id = ? AND referral_issuance_id = ?
        ORDER BY referral_version DESC LIMIT 1`
     )
-    .get(patientId, visitId, currentHash) as { id: number; referral_version: number } | undefined;
+    .get(patientId, visitId, currentIssuanceId) as { id: number; referral_version: number } | undefined;
 
   let savedId: number;
-  if (existingForCurrentText) {
+  if (existingForIssuance) {
     db.prepare(
       `UPDATE clinical_referral_followups
        SET status = @status,
            outcome_note = @outcome_note,
+           referral_text_hash = @referral_text_hash,
            referral_snapshot = @referral_snapshot,
            updated_by = @updated_by,
            updated_at = @updated_at
        WHERE id = @id`
     ).run({
-      id: existingForCurrentText.id,
+      id: existingForIssuance.id,
       status,
       outcome_note: outcomeNote,
+      referral_text_hash: currentHash,
       referral_snapshot: referralSnapshot,
       updated_by: req.user.id,
       updated_at: updatedAt,
     });
-    savedId = existingForCurrentText.id;
+    savedId = existingForIssuance.id;
   } else {
     const maxVerRow = db
       .prepare(
@@ -474,10 +491,10 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO clinical_referral_followups (
-           patient_id, visit_id, referral_version, referral_text_hash, referral_snapshot,
+           patient_id, visit_id, referral_version, referral_issuance_id, referral_text_hash, referral_snapshot,
            status, outcome_note, updated_by, updated_at
          ) VALUES (
-           @patient_id, @visit_id, @referral_version, @referral_text_hash, @referral_snapshot,
+           @patient_id, @visit_id, @referral_version, @referral_issuance_id, @referral_text_hash, @referral_snapshot,
            @status, @outcome_note, @updated_by, @updated_at
          )`
       )
@@ -485,6 +502,7 @@ router.post('/:id/evolution/referrals/:visitId', (req, res) => {
         patient_id: patientId,
         visit_id: visitId,
         referral_version: nextVersion,
+        referral_issuance_id: currentIssuanceId,
         referral_text_hash: currentHash,
         referral_snapshot: referralSnapshot,
         status,

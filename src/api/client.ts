@@ -171,7 +171,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     ) {
       setStoredToken(null);
     }
-    throw new ApiError(message, response.status);
+    const payloadObj =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined;
+    throw new ApiError(message, response.status, payloadObj);
   }
 
   return payload as T;
@@ -756,11 +758,15 @@ export const apiClient = {
     monto: number;
     metodo_pago: SimplePaymentMethod;
     nota?: string;
-  }): Promise<{ payment: DebtPayment; saldo_pendiente: number }> {
-    return request<{ payment: DebtPayment; saldo_pendiente: number }>('/api/billing/debt-payments', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    idempotency_key: string;
+  }): Promise<{ payment: DebtPayment; saldo_pendiente: number; idempotent_replay?: boolean }> {
+    return request<{ payment: DebtPayment; saldo_pendiente: number; idempotent_replay?: boolean }>(
+      '/api/billing/debt-payments',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
   },
 
   async listExpenses(
@@ -821,13 +827,26 @@ export const apiClient = {
   async voidTicket(
     ticketId: number,
     motivo: string,
-    forceReverseAbonos = false
+    forceReverseAbonos = false,
+    expectedAbonos?: {
+      expected_abono_ids?: number[];
+      expected_abonos_total?: number;
+    }
   ): Promise<{ ticket: Ticket; patient: Patient }> {
     return request<{ ticket: Ticket; patient: Patient }>(
       `/api/billing/tickets/${ticketId}/void`,
       {
         method: 'POST',
-        body: JSON.stringify({ motivo, force_reverse_abonos: forceReverseAbonos }),
+        body: JSON.stringify({
+          motivo,
+          force_reverse_abonos: forceReverseAbonos,
+          ...(expectedAbonos?.expected_abono_ids !== undefined
+            ? { expected_abono_ids: expectedAbonos.expected_abono_ids }
+            : {}),
+          ...(expectedAbonos?.expected_abonos_total !== undefined
+            ? { expected_abonos_total: expectedAbonos.expected_abonos_total }
+            : {}),
+        }),
       }
     );
   },

@@ -4,7 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
-import { COMPLETED_VISIT_CONDITION, completedVisitSql, getDb, getUploadsDir } from '../db';
+import {
+  COMPLETED_VISIT_CONDITION,
+  completedVisitSql,
+  computeReferralTextHash,
+  getDb,
+  getUploadsDir,
+} from '../db';
 import { assertVisitAcceptsPhotos, validateClinicalImageBuffer } from '../mediaValidation';
 import {
   generateVisitCompletePdfBuffer,
@@ -811,6 +817,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const estadoClinico: 'firmada' | 'borrador' = isPodologa ? 'firmada' : 'borrador';
   const signedBy = isPodologa ? createdBy : null;
   const signedAt = isPodologa ? createdAt : null;
+  const referralIssuanceId = referencia_medica ? crypto.randomUUID() : null;
 
   const createTx = db.transaction(() => {
     const info = db
@@ -819,6 +826,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
+          referral_issuance_id,
           pedigrafia, estudio_biomecanico, pie_diabetico_json,
           glucosa_capilar, presion_arterial, dolor_eva,
           lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm,
@@ -827,6 +835,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
+          @referral_issuance_id,
           @pedigrafia, @estudio_biomecanico, @pie_diabetico_json,
           @glucosa_capilar, @presion_arterial, @dolor_eva,
           @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm,
@@ -845,6 +854,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
         resena_paciente,
         recomendaciones,
         referencia_medica,
+        referral_issuance_id: referralIssuanceId,
         pedigrafia,
         estudio_biomecanico,
         pie_diabetico_json,
@@ -1054,6 +1064,16 @@ router.put('/visits/:visitId', (req, res) => {
   const amendedBy = requiresAmendment ? req.user.id : existing.amended_by ?? null;
   const appointmentReconciledDetails: { reverted_appointment_id?: number; marked_asistio_id?: number } = {};
 
+  // C06: Track unique referral issuance identity so amending A -> B -> A or explicitly re-issuing
+  // starts a fresh 'pendiente' referral cycle without colliding with closed historical outcomes.
+  const prevRefHash = computeReferralTextHash(existing.referencia_medica);
+  const nextRefHash = computeReferralTextHash(referencia_medica);
+  const nextReferralIssuanceId = !referencia_medica
+    ? null
+    : body.reissue_referral === true || nextRefHash !== prevRefHash
+      ? crypto.randomUUID()
+      : existing.referral_issuance_id || crypto.randomUUID();
+
   const updateTx = db.transaction(() => {
     if (requiresAmendment) {
       db.prepare(
@@ -1074,6 +1094,7 @@ router.put('/visits/:visitId', (req, res) => {
         resena_paciente = @resena_paciente,
         recomendaciones = @recomendaciones,
         referencia_medica = @referencia_medica,
+        referral_issuance_id = @referral_issuance_id,
         pedigrafia = @pedigrafia,
         estudio_biomecanico = @estudio_biomecanico,
         pie_diabetico_json = @pie_diabetico_json,
@@ -1099,6 +1120,7 @@ router.put('/visits/:visitId', (req, res) => {
       resena_paciente,
       recomendaciones,
       referencia_medica,
+      referral_issuance_id: nextReferralIssuanceId,
       pedigrafia,
       estudio_biomecanico,
       pie_diabetico_json,
@@ -1318,21 +1340,34 @@ router.post('/visits/:visitId/sign', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const currentRevision = Number(existing.clinical_revision ?? 1);
 
-  // C02: Optimistic concurrency check on clinical_revision when expected_revision is provided
+  // C02: Mandatory optimistic concurrency check on clinical_revision
   if (
-    body.expected_revision !== undefined &&
-    body.expected_revision !== null &&
-    body.expected_revision !== ''
+    body.expected_revision === undefined ||
+    body.expected_revision === null ||
+    body.expected_revision === ''
   ) {
-    const expectedRev = Number(body.expected_revision);
-    if (!Number.isInteger(expectedRev) || expectedRev !== currentRevision) {
-      res.status(409).json({
-        error:
-          'Este borrador fue modificado en otra ventana o pestaña antes de firmar. Recarga la consulta para revisar los datos guardados.',
-        current_revision: currentRevision,
-      });
-      return;
-    }
+    res.status(400).json({
+      error:
+        'Debes indicar expected_revision (número entero) para firmar la revisión exacta revisada del borrador.',
+      current_revision: currentRevision,
+    });
+    return;
+  }
+  const expectedRev = Number(body.expected_revision);
+  if (!Number.isInteger(expectedRev) || expectedRev < 1) {
+    res.status(400).json({
+      error: 'El parámetro expected_revision debe ser un número entero positivo.',
+      current_revision: currentRevision,
+    });
+    return;
+  }
+  if (expectedRev !== currentRevision) {
+    res.status(409).json({
+      error:
+        'Este borrador fue modificado en otra ventana o pestaña antes de firmar. Recarga la consulta para revisar los datos guardados.',
+      current_revision: currentRevision,
+    });
+    return;
   }
 
   const storedPodograma = parseStoredPodograma(existing.podograma_json);
@@ -1402,6 +1437,11 @@ router.post('/visits/:visitId/sign', (req, res) => {
   }
 
   const signedAt = getLocalTimestamp();
+  const nextSignReferralIssuanceId = !nextRef
+    ? null
+    : computeReferralTextHash(nextRef) !== computeReferralTextHash(existing.referencia_medica)
+      ? crypto.randomUUID()
+      : existing.referral_issuance_id || crypto.randomUUID();
 
   const signTx = db.transaction(() => {
     // Revalidate linked appointment ownership atomically inside the transaction
@@ -1423,28 +1463,56 @@ router.post('/visits/:visitId/sign', (req, res) => {
       }
     }
 
-    if (updatedClinicalFields) {
-      db.prepare(
-        `UPDATE visits
-         SET estado_clinico = 'firmada',
-             signed_by = ?,
-             signed_at = ?,
-             referencia_medica = ?,
-             pie_diabetico_json = ?
-         WHERE id = ?`
-      ).run(
-        req.user?.id ?? null,
-        signedAt,
-        nextRef,
-        pieObj ? JSON.stringify(pieObj) : existing.pie_diabetico_json,
-        visitId
-      );
-    } else {
-      db.prepare(
-        `UPDATE visits
-         SET estado_clinico = 'firmada', signed_by = ?, signed_at = ?
-         WHERE id = ?`
-      ).run(req.user?.id ?? null, signedAt, visitId);
+    const updateInfo = updatedClinicalFields
+      ? db
+          .prepare(
+            `UPDATE visits
+             SET estado_clinico = 'firmada',
+                 signed_by = ?,
+                 signed_at = ?,
+                 referencia_medica = ?,
+                 referral_issuance_id = ?,
+                 pie_diabetico_json = ?,
+                 clinical_revision = COALESCE(clinical_revision, 1) + 1
+             WHERE id = ?
+               AND COALESCE(estado_clinico, 'historica') = 'borrador'
+               AND COALESCE(anulada, 0) = 0
+               AND COALESCE(clinical_revision, 1) = ?`
+          )
+          .run(
+            req.user?.id ?? null,
+            signedAt,
+            nextRef,
+            nextSignReferralIssuanceId,
+            pieObj ? JSON.stringify(pieObj) : existing.pie_diabetico_json,
+            visitId,
+            expectedRev
+          )
+      : db
+          .prepare(
+            `UPDATE visits
+             SET estado_clinico = 'firmada',
+                 signed_by = ?,
+                 signed_at = ?,
+                 referral_issuance_id = ?,
+                 clinical_revision = COALESCE(clinical_revision, 1) + 1
+             WHERE id = ?
+               AND COALESCE(estado_clinico, 'historica') = 'borrador'
+               AND COALESCE(anulada, 0) = 0
+               AND COALESCE(clinical_revision, 1) = ?`
+          )
+          .run(req.user?.id ?? null, signedAt, nextSignReferralIssuanceId, visitId, expectedRev);
+
+    if (updateInfo.changes === 0) {
+      const fresh = db
+        .prepare('SELECT clinical_revision, estado_clinico FROM visits WHERE id = ?')
+        .get(visitId) as { clinical_revision?: number; estado_clinico?: string } | undefined;
+      const revConflictErr = new Error(
+        'Este borrador fue modificado o firmado simultáneamente en otra ventana. Recarga la consulta para verificar los cambios.'
+      ) as Error & { statusCode?: number; currentRevision?: number };
+      revConflictErr.statusCode = 409;
+      revConflictErr.currentRevision = Number(fresh?.clinical_revision ?? currentRevision);
+      throw revConflictErr;
     }
 
     const activeCnt = db
@@ -1471,13 +1539,16 @@ router.post('/visits/:visitId/sign', (req, res) => {
   try {
     signTx();
   } catch (err) {
-    const statusCode = (err as { statusCode?: number } | null)?.statusCode;
-    if (statusCode === 409) {
+    const typedErr = err as { statusCode?: number; currentRevision?: number } | null;
+    if (typedErr?.statusCode === 409) {
       res.status(409).json({
         error:
           err instanceof Error
             ? err.message
             : 'La cita vinculada ahora pertenece a otro paciente. Desvincula o reasigna la cita antes de firmar.',
+        ...(typedErr.currentRevision !== undefined
+          ? { current_revision: typedErr.currentRevision }
+          : {}),
       });
       return;
     }
@@ -2180,20 +2251,54 @@ export function buildVisitCompletePdfInput(visitId: number): {
     })
     .filter((x): x is { record: PhotoComparisonRecord; absPath: string } => x !== null);
 
-  // C09: Match ONLY this visit's own risk assessment, or fall back ONLY to standalone
-  // (visit_id IS NULL) same-day assessments — NEVER pull another visit's or voided visit's assessment!
-  const riskAssessment =
+  // C09: Match ONLY this visit's own risk assessment first; fall back to a standalone
+  // (visit_id IS NULL) same-day assessment ONLY when this is the sole non-voided visit on that date
+  // (so 2 same-day visits never claim the same ambiguous unlinked assessment), and label its scope clearly.
+  const directRiskAssessment =
     (db
       .prepare(
         `SELECT * FROM risk_assessments
-         WHERE (visit_id = ? AND patient_id = ?)
-            OR (patient_id = ? AND fecha = ? AND visit_id IS NULL)
-         ORDER BY CASE WHEN visit_id = ? THEN 0 ELSE 1 END, id DESC
+         WHERE visit_id = ? AND patient_id = ?
+         ORDER BY id DESC
          LIMIT 1`
       )
-      .get(visitId, patient.id, patient.id, visitRow.fecha, visitId) as
-      | VisitCompleteRiskAssessmentRow
-      | undefined) ?? null;
+      .get(visitId, patient.id) as VisitCompleteRiskAssessmentRow | undefined) ?? null;
+
+  let riskAssessment: VisitCompleteRiskAssessmentRow | null = directRiskAssessment;
+  let riskAssessmentScope: 'visit' | 'standalone_same_day' | null = directRiskAssessment
+    ? 'visit'
+    : null;
+  let unlinkedSameDayAssessmentsCount = 0;
+
+  if (!directRiskAssessment) {
+    const standaloneRows = db
+      .prepare(
+        `SELECT * FROM risk_assessments
+         WHERE patient_id = ? AND fecha = ? AND visit_id IS NULL
+         ORDER BY id DESC`
+      )
+      .all(patient.id, visitRow.fecha) as VisitCompleteRiskAssessmentRow[];
+
+    if (standaloneRows.length > 0) {
+      const sameDayVisitsCount = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM visits
+             WHERE patient_id = ? AND fecha = ? AND COALESCE(anulada, 0) = 0`
+          )
+          .get(patient.id, visitRow.fecha) as { cnt: number }
+      ).cnt;
+
+      if (sameDayVisitsCount === 1) {
+        riskAssessment = standaloneRows[0];
+        riskAssessmentScope = 'standalone_same_day';
+      } else {
+        riskAssessment = null;
+        riskAssessmentScope = null;
+        unlinkedSameDayAssessmentsCount = standaloneRows.length;
+      }
+    }
+  }
 
   // F08: Fetch ALL active linked tickets ordered chronologically (not just LIMIT 1)
   const tkRows = db
@@ -2247,6 +2352,8 @@ export function buildVisitCompletePdfInput(visitId: number): {
       photos,
       comparisons,
       riskAssessment,
+      riskAssessmentScope,
+      unlinkedSameDayAssessmentsCount,
       linkedTicket: linkedTickets[0] ?? null,
       linkedTickets,
       linkedTicketsSummary,

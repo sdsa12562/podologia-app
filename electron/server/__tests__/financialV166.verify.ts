@@ -144,6 +144,7 @@ async function runFinancialV166Verification(): Promise<void> {
         ticket_id: tkF01A.id,
         monto: 90,
         metodo_pago: 'efectivo',
+        idempotency_key: 'f01-over-abono',
       }),
     });
     assert.strictEqual(overAbonoRes.status, 400, 'F01: Abono exceeding linked ticket remaining balance must return 400');
@@ -169,6 +170,7 @@ async function runFinancialV166Verification(): Promise<void> {
         ticket_id: tkF01A.id,
         monto: 10,
         metodo_pago: 'efectivo',
+        idempotency_key: 'f01-cancelled-abono',
       }),
     });
     assert.strictEqual(cancelledAbonoRes.status, 409, 'F01: Abono against cancelled ticket must be rejected with 409');
@@ -201,6 +203,7 @@ async function runFinancialV166Verification(): Promise<void> {
         monto: 60,
         metodo_pago: 'efectivo',
         nota: 'Abono general sin ticket',
+        idempotency_key: 'f02-gen-abono-1',
       }),
     });
     assert.strictEqual(genAbono1.status, 201);
@@ -263,6 +266,7 @@ async function runFinancialV166Verification(): Promise<void> {
         ticket_id: null,
         monto: 60,
         metodo_pago: 'tarjeta',
+        idempotency_key: 'f02-refund-abono-1',
       }),
     });
     const refundDate = '2026-03-20';
@@ -375,6 +379,7 @@ async function runFinancialV166Verification(): Promise<void> {
       body: JSON.stringify({
         motivo: 'Prueba reconfirmación desactualizada',
         force_reverse_abonos: true,
+        expected_abono_ids: [dp1Json.payment.id],
         expected_abonos_total: 10,
       }),
     });
@@ -425,6 +430,7 @@ async function runFinancialV166Verification(): Promise<void> {
         fecha: day2,
         monto: 20,
         metodo_pago: 'efectivo',
+        idempotency_key: 'f05-day2-abono',
       }),
     });
     assert.strictEqual(abDay2Res.status, 201);
@@ -437,6 +443,8 @@ async function runFinancialV166Verification(): Promise<void> {
       body: JSON.stringify({
         motivo: 'Devolución en Día 3',
         force_reverse_abonos: true,
+        expected_abono_ids: [abDay2.id],
+        expected_abonos_total: 20,
         fecha_cancelacion: day3,
       }),
     });

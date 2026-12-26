@@ -107,6 +107,8 @@ export interface VisitCompletePdfInput {
   photos: VisitCompletePdfPhotoItem[];
   comparisons: VisitCompletePdfComparisonItem[];
   riskAssessment: VisitCompleteRiskAssessmentRow | null;
+  riskAssessmentScope?: 'visit' | 'standalone_same_day' | null;
+  unlinkedSameDayAssessmentsCount?: number;
   linkedTicket: VisitCompletePdfTicketInfo | null;
   linkedTickets?: VisitCompletePdfTicketInfo[];
   linkedTicketsSummary?: VisitCompletePdfTicketsSummary;
@@ -471,10 +473,15 @@ export function generateVisitCompletePdfBuffer(input: VisitCompletePdfInput): Pr
       }
     }
 
-    // 7. Factor de Riesgo (if recorded for this visit/date)
+    // 7. Factor de Riesgo (C09: distinguish visit-linked vs standalone same-day scope)
     if (input.riskAssessment) {
       const ra = input.riskAssessment;
-      drawSectionHeading(`Factor de Riesgo (${ra.fecha})`);
+      const isStandaloneSameDay = input.riskAssessmentScope === 'standalone_same_day';
+      drawSectionHeading(
+        isStandaloneSameDay
+          ? `Evaluación de Factor de Riesgo independiente del mismo día (${ra.fecha})`
+          : `Factor de Riesgo (${ra.fecha})`
+      );
       ensureSpace(48);
       const statusText =
         ra.sensibilidad_conservada === 1

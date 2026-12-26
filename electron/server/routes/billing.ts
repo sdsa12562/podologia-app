@@ -1386,14 +1386,23 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
         });
       }
 
-      // F04: Reconfirmation guard when operator passed expected_abono_ids or expected_abonos_total
-      if (forceReverseAbonos) {
+      // F04: When reversing linked abonos, REQUIRE both expected_abono_ids AND expected_abonos_total
+      // so bare { force_reverse_abonos: true } can NEVER blindly reverse newly added abonos!
+      if (forceReverseAbonos && linkedAbonos.length > 0) {
+        if (expectedAbonoIds === null || expectedAbonosTotalCents === null) {
+          throw makeHttpErr(400, {
+            error:
+              'Para revertir abonos vinculados debes enviar expected_abono_ids y expected_abonos_total confirmados desde el aviso previo.',
+            hasLinkedAbonos: true,
+            linkedAbonosCount: linkedAbonos.length,
+            linkedAbonosTotal,
+            linkedAbonoIds,
+          });
+        }
         const idsMismatch =
-          expectedAbonoIds !== null &&
-          (expectedAbonoIds.length !== linkedAbonoIds.length ||
-            expectedAbonoIds.some((idVal, idx) => idVal !== linkedAbonoIds[idx]));
-        const totalMismatch =
-          expectedAbonosTotalCents !== null && expectedAbonosTotalCents !== linkedAbonosCents;
+          expectedAbonoIds.length !== linkedAbonoIds.length ||
+          expectedAbonoIds.some((idVal, idx) => idVal !== linkedAbonoIds[idx]);
+        const totalMismatch = expectedAbonosTotalCents !== linkedAbonosCents;
         if (idsMismatch || totalMismatch) {
           throw makeHttpErr(409, {
             error:
@@ -1602,89 +1611,118 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
         );
         const nextSaldoCents = Math.max(0, dbAmountToCents(pat.saldo_pendiente) - ticketUnpaidCents);
 
-        // F10: Recompute active loyalty cleanly from active non-cancelled tickets
+        const hasServiceItem = items.some((it) => it.item_tipo === 'servicio');
         let nextLoyalty = pat.contador_lealtad;
         let nextReward = pat.recompensa_disponible;
 
-        const newerActiveRedemption = db
-          .prepare(
-            `SELECT id FROM tickets
-             WHERE patient_id = ? AND id > ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'
-             LIMIT 1`
-          )
-          .get(pat.id, ticketId) as { id: number } | undefined;
+        // F10: Product-only tickets (no service item & no reward redemption) NEVER touch loyalty stamps!
+        // Also, tracked 0-delta service tickets (already capped at threshold when issued) NEVER wipe an earned reward!
+        const isProductOnlyVoid = ticket.uso_recompensa_lealtad !== 1 && !hasServiceItem;
+        const isZeroDeltaTrackedServiceVoid =
+          ticket.uso_recompensa_lealtad !== 1 &&
+          hasServiceItem &&
+          ticket.loyalty_prev_counter !== null &&
+          ticket.loyalty_prev_counter !== undefined &&
+          Number(ticket.loyalty_delta ?? 0) === 0;
 
-        if (!newerActiveRedemption) {
-          const lastActiveRedemption = db
+        if (!isProductOnlyVoid && !isZeroDeltaTrackedServiceVoid) {
+          const newerActiveRedemption = db
             .prepare(
-              `SELECT COALESCE(MAX(id), 0) AS max_id
-               FROM tickets
-               WHERE patient_id = ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'`
+              `SELECT id FROM tickets
+               WHERE patient_id = ? AND id > ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'
+               LIMIT 1`
             )
-            .get(pat.id) as { max_id: number };
-          const afterId = Number(lastActiveRedemption.max_id || 0);
+            .get(pat.id, ticketId) as { id: number } | undefined;
 
-          const activePaidSinceRedemptionRow = db
-            .prepare(
-              `SELECT COUNT(*) AS cnt
-               FROM tickets t
-               WHERE t.patient_id = ?
-                 AND t.id > ?
-                 AND COALESCE(t.estado, 'activo') != 'cancelado'
-                 AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
-                 AND t.total > 0
-                 AND EXISTS (
-                   SELECT 1 FROM ticket_items ti
-                   WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
-                 )`
-            )
-            .get(pat.id, afterId) as { cnt: number };
-          const activePaidSinceRedemption = Number(activePaidSinceRedemptionRow.cnt || 0);
-
-          if (ticket.uso_recompensa_lealtad === 1) {
-            const restoredBase =
-              ticket.loyalty_prev_counter !== null && ticket.loyalty_prev_counter !== undefined
-                ? Number(ticket.loyalty_prev_counter)
-                : loyaltyThreshold;
-            const restoredReward =
-              ticket.loyalty_prev_reward !== null && ticket.loyalty_prev_reward !== undefined
-                ? Number(ticket.loyalty_prev_reward)
-                : 1;
-            const activeAfterVoidedRedemptionRow = db
+          if (!newerActiveRedemption) {
+            const lastActiveRedemption = db
               .prepare(
-                `SELECT COUNT(*) AS cnt
-                 FROM tickets t
-                 WHERE t.patient_id = ?
-                   AND t.id > ?
-                   AND COALESCE(t.estado, 'activo') != 'cancelado'
-                   AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
-                   AND t.total > 0
-                   AND EXISTS (
-                     SELECT 1 FROM ticket_items ti
-                     WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
-                   )`
+                `SELECT COALESCE(MAX(id), 0) AS max_id
+                 FROM tickets
+                 WHERE patient_id = ? AND uso_recompensa_lealtad = 1 AND COALESCE(estado, 'activo') != 'cancelado'`
               )
-              .get(pat.id, ticketId) as { cnt: number };
-            nextLoyalty = Math.min(
-              loyaltyThreshold,
-              restoredBase + Number(activeAfterVoidedRedemptionRow.cnt || 0)
-            );
-            nextReward = nextLoyalty >= loyaltyThreshold || restoredReward >= 1 ? 1 : 0;
-          } else {
-            let baseLegacyStamps = 0;
-            if (afterId === 0) {
-              const firstTracked = db
+              .get(pat.id) as { max_id: number };
+            const afterId = Number(lastActiveRedemption.max_id || 0);
+
+            if (ticket.uso_recompensa_lealtad === 1) {
+              const restoredBase =
+                ticket.loyalty_prev_counter !== null && ticket.loyalty_prev_counter !== undefined
+                  ? Number(ticket.loyalty_prev_counter)
+                  : loyaltyThreshold;
+              const restoredReward =
+                ticket.loyalty_prev_reward !== null && ticket.loyalty_prev_reward !== undefined
+                  ? Number(ticket.loyalty_prev_reward)
+                  : 1;
+              const activeAfterVoidedRedemptionRow = db
                 .prepare(
-                  `SELECT loyalty_prev_counter
-                   FROM tickets
-                   WHERE patient_id = ? AND loyalty_prev_counter IS NOT NULL
-                   ORDER BY id ASC LIMIT 1`
+                  `SELECT COUNT(*) AS cnt
+                   FROM tickets t
+                   WHERE t.patient_id = ?
+                     AND t.id > ?
+                     AND COALESCE(t.estado, 'activo') != 'cancelado'
+                     AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                     AND t.total > 0
+                     AND EXISTS (
+                       SELECT 1 FROM ticket_items ti
+                       WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                     )`
                 )
-                .get(pat.id) as { loyalty_prev_counter: number } | undefined;
-              baseLegacyStamps = firstTracked ? Number(firstTracked.loyalty_prev_counter || 0) : 0;
+                .get(pat.id, ticketId) as { cnt: number };
+              nextLoyalty = Math.min(
+                loyaltyThreshold,
+                restoredBase + Number(activeAfterVoidedRedemptionRow.cnt || 0)
+              );
+              nextReward = nextLoyalty >= loyaltyThreshold || restoredReward >= 1 ? 1 : 0;
+            } else if (
+              ticket.loyalty_prev_counter === null ||
+              ticket.loyalty_prev_counter === undefined
+            ) {
+              // Legacy pre-v1.6.6 service ticket (untracked): decrement safely by 1 without double-counting cutoff baseline
+              if (ticket.total > 0) {
+                nextLoyalty = Math.max(0, pat.contador_lealtad - 1);
+                if (nextLoyalty < loyaltyThreshold) {
+                  nextReward = 0;
+                }
+              }
+            } else {
+              // Tracked service ticket with loyalty_delta > 0:
+              // Count ONLY active paid service tickets >= baselineStartId (firstTracked.id when no redemption)
+              // so pre-cutoff legacy tickets already folded into baseLegacyStamps are NEVER double-counted!
+              let baseLegacyStamps = 0;
+              let minCountedIdExclusive = afterId;
+              if (afterId === 0) {
+                const firstTracked = db
+                  .prepare(
+                    `SELECT id, loyalty_prev_counter
+                     FROM tickets
+                     WHERE patient_id = ? AND loyalty_prev_counter IS NOT NULL
+                     ORDER BY id ASC LIMIT 1`
+                  )
+                  .get(pat.id) as { id: number; loyalty_prev_counter: number } | undefined;
+                if (firstTracked) {
+                  baseLegacyStamps = Number(firstTracked.loyalty_prev_counter || 0);
+                  minCountedIdExclusive = firstTracked.id - 1;
+                }
+              }
+              const activePaidSinceBaselineRow = db
+                .prepare(
+                  `SELECT COUNT(*) AS cnt
+                   FROM tickets t
+                   WHERE t.patient_id = ?
+                     AND t.id > ?
+                     AND COALESCE(t.estado, 'activo') != 'cancelado'
+                     AND COALESCE(t.uso_recompensa_lealtad, 0) = 0
+                     AND t.total > 0
+                     AND EXISTS (
+                       SELECT 1 FROM ticket_items ti
+                       WHERE ti.ticket_id = t.id AND ti.item_tipo = 'servicio'
+                     )`
+                )
+                .get(pat.id, minCountedIdExclusive) as { cnt: number };
+              const activePaidSinceBaseline = Number(activePaidSinceBaselineRow.cnt || 0);
+              nextLoyalty = Math.min(loyaltyThreshold, baseLegacyStamps + activePaidSinceBaseline);
+              nextReward = nextLoyalty >= loyaltyThreshold ? 1 : 0;
             }
-            nextLoyalty = Math.min(loyaltyThreshold, baseLegacyStamps + activePaidSinceRedemption);
-            nextReward = nextLoyalty >= loyaltyThreshold ? 1 : 0;
           }
         }
 
@@ -2004,19 +2042,19 @@ router.post('/debt-payments', (req, res) => {
   const db = getDb();
   const body = (req.body ?? {}) as Record<string, unknown>;
 
-  let idempotencyKey: string | null = null;
-  if (body.idempotency_key !== undefined && body.idempotency_key !== null && body.idempotency_key !== '') {
-    if (typeof body.idempotency_key !== 'string') {
-      res.status(400).json({ error: 'La clave de idempotencia no es válida.' });
-      return;
-    }
-    const trimmedKey = body.idempotency_key.trim();
-    if (trimmedKey.length > 128) {
-      res.status(400).json({ error: 'La clave de idempotencia excede el límite de 128 caracteres.' });
-      return;
-    }
-    idempotencyKey = trimmedKey.length > 0 ? trimmedKey : null;
+  // F03: Mandatory non-empty string idempotency_key on POST /api/billing/debt-payments
+  if (typeof body.idempotency_key !== 'string' || body.idempotency_key.trim().length === 0) {
+    res.status(400).json({
+      error: 'Debes incluir una clave de idempotencia (idempotency_key) para registrar el abono.',
+    });
+    return;
   }
+  const trimmedKey = body.idempotency_key.trim();
+  if (trimmedKey.length > 128) {
+    res.status(400).json({ error: 'La clave de idempotencia excede el límite de 128 caracteres.' });
+    return;
+  }
+  const idempotencyKey: string = trimmedKey;
 
   const patientId = Number(body.patient_id);
   if (!Number.isInteger(patientId) || patientId <= 0) {

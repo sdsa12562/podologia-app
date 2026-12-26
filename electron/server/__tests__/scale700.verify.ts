@@ -229,6 +229,7 @@ async function runScale700AndV108Verification(): Promise<void> {
         monto: 100,
         metodo_pago: 'efectivo',
         nota: 'Abono de prueba',
+        idempotency_key: 'scale700-abono-1',
       }),
     });
     assert.strictEqual(abonoRes.status, 201);
@@ -244,16 +245,22 @@ async function runScale700AndV108Verification(): Promise<void> {
       hasLinkedAbonos?: boolean;
       linkedAbonosCount?: number;
       linkedAbonosTotal?: number;
+      linkedAbonoIds?: number[];
     };
     assert.strictEqual(voidBlockedBody.hasLinkedAbonos, true);
     assert.strictEqual(voidBlockedBody.linkedAbonosCount, 1);
     assert.strictEqual(voidBlockedBody.linkedAbonosTotal, 100);
 
-    // Now void WITH force_reverse_abonos: true -> must 200, zero saldo_pendiente, and restamp PDF
+    // Now void WITH force_reverse_abonos: true + expected abonos snapshot -> must 200, zero saldo_pendiente, and restamp PDF
     const voidOkRes = await fetch(`${baseUrl}/api/billing/tickets/${createdTk.ticket.id}/void`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ motivo: 'Error de prueba confirmado', force_reverse_abonos: true }),
+      body: JSON.stringify({
+        motivo: 'Error de prueba confirmado',
+        force_reverse_abonos: true,
+        expected_abono_ids: voidBlockedBody.linkedAbonoIds ?? [],
+        expected_abonos_total: voidBlockedBody.linkedAbonosTotal ?? 0,
+      }),
     });
     assert.strictEqual(voidOkRes.status, 200);
     const voidOkBody = (await voidOkRes.json()) as {

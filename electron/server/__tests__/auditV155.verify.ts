@@ -106,6 +106,7 @@ async function runAuditV155Verification(): Promise<void> {
     const signConflictRes = await fetch(`${baseUrl}/api/visits/${draftLinked.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
+      body: JSON.stringify({ expected_revision: 1 }),
     });
     assert.strictEqual(
       signConflictRes.status,
@@ -140,9 +141,13 @@ async function runAuditV155Verification(): Promise<void> {
       }),
     });
     assert.strictEqual(unlinkRes.status, 200);
+    const { visit: unlinkedDraft } = (await unlinkRes.json()) as {
+      visit: { clinical_revision: number };
+    };
     const signAfterUnlink = await fetch(`${baseUrl}/api/visits/${draftLinked.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
+      body: JSON.stringify({ expected_revision: unlinkedDraft.clinical_revision }),
     });
     assert.strictEqual(signAfterUnlink.status, 200);
     const { visit: signedDraftVisit } = (await signAfterUnlink.json()) as {
@@ -646,6 +651,7 @@ async function runAuditV155Verification(): Promise<void> {
     const blockedSignPodUlcer = await fetch(`${baseUrl}/api/visits/${draftPodUlcer.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
+      body: JSON.stringify({ expected_revision: 1 }),
     });
     assert.strictEqual(
       blockedSignPodUlcer.status,
@@ -656,7 +662,10 @@ async function runAuditV155Verification(): Promise<void> {
     const okSignPodUlcer = await fetch(`${baseUrl}/api/visits/${draftPodUlcer.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
-      body: JSON.stringify({ referencia_medica: 'Referencia urgente a angiología' }),
+      body: JSON.stringify({
+        expected_revision: 1,
+        referencia_medica: 'Referencia urgente a angiología',
+      }),
     });
     assert.strictEqual(okSignPodUlcer.status, 200);
     const okSignPodUlcerJson = (await okSignPodUlcer.json()) as {

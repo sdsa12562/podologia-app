@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiClient } from '../api/client';
+import { ApiError, apiClient } from '../api/client';
 import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { SkeletonKpiGrid, SkeletonTableRows } from '../components/Skeletons';
 import { toast } from '../components/ToastProvider';
@@ -326,6 +326,10 @@ export function BillingPage({
   const [voidingTicket, setVoidingTicket] = useState<Ticket | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [voidLinkedWarning, setVoidLinkedWarning] = useState<string | null>(null);
+  const [voidExpectedAbonos, setVoidExpectedAbonos] = useState<{
+    ids: number[];
+    total: number;
+  } | null>(null);
   const [submittingVoid, setSubmittingVoid] = useState(false);
   const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<Expense | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
@@ -849,6 +853,11 @@ export function BillingPage({
     }
   }
 
+  const abonoIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  useEffect(() => {
+    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [payingPatient?.id, abonoMonto, abonoMetodo, abonoNota]);
+
   async function handleConfirmVoidTicket(event: React.FormEvent, forceReverseAbonos = false) {
     event.preventDefault();
     if (!voidingTicket) return;
@@ -860,20 +869,47 @@ export function BillingPage({
     setError(null);
     if (!forceReverseAbonos) {
       setVoidLinkedWarning(null);
+      setVoidExpectedAbonos(null);
     }
     try {
-      await apiClient.voidTicket(voidingTicket.id, voidReason.trim(), forceReverseAbonos);
+      await apiClient.voidTicket(
+        voidingTicket.id,
+        voidReason.trim(),
+        forceReverseAbonos,
+        forceReverseAbonos && voidExpectedAbonos
+          ? {
+              expected_abono_ids: voidExpectedAbonos.ids,
+              expected_abonos_total: voidExpectedAbonos.total,
+            }
+          : undefined
+      );
       setNotice(
         `Comprobante ${voidingTicket.folio} anulado correctamente (PDF sellado como CANCELADO, stock, saldo y bitácora actualizados).`
       );
       setVoidingTicket(null);
       setVoidReason('');
       setVoidLinkedWarning(null);
+      setVoidExpectedAbonos(null);
       await Promise.all([loadCashData(), loadCatalogs()]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo anular el comprobante.';
-      if (!forceReverseAbonos && /abono/i.test(msg)) {
+      const errData = err instanceof ApiError ? err.data : undefined;
+      const linkedIds = Array.isArray(errData?.linkedAbonoIds)
+        ? (errData.linkedAbonoIds as unknown[])
+            .map((id) => Number(id))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : null;
+      const linkedTotal =
+        typeof errData?.linkedAbonosTotal === 'number' ? errData.linkedAbonosTotal : null;
+
+      if (
+        (!forceReverseAbonos && (Boolean(errData?.hasLinkedAbonos) || /abono/i.test(msg))) ||
+        (forceReverseAbonos && Boolean(errData?.abonosChanged))
+      ) {
         setVoidLinkedWarning(msg);
+        if (linkedIds && linkedTotal !== null) {
+          setVoidExpectedAbonos({ ids: linkedIds, total: linkedTotal });
+        }
       } else {
         setError(msg);
       }
@@ -894,7 +930,9 @@ export function BillingPage({
         monto: Number(abonoMonto),
         metodo_pago: abonoMetodo,
         nota: abonoNota.trim() || undefined,
+        idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPayingPatient(null);
       setAbonoMonto('');
       setAbonoNota('');
@@ -2620,6 +2658,7 @@ export function BillingPage({
                   onClick={() => {
                     setVoidingTicket(null);
                     setVoidLinkedWarning(null);
+                    setVoidExpectedAbonos(null);
                   }}
                   className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
                 >

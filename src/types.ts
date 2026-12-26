@@ -47,6 +47,8 @@ export interface Patient {
   es_recurrente: number;
   frecuencia_dias: number;
   es_vip: number;
+  vip_manual?: number;
+  vip_review_needed?: number;
   precio_congelado_vip: number | null;
   consultas_completadas: number;
   contador_lealtad: number;

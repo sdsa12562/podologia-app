@@ -72,6 +72,7 @@ export interface RestoreBackupOptions {
   allowDbOnlyFallback?: boolean;
   allowPartialMedia?: boolean;
   _testFailAfterSwap?: () => void;
+  _testFailUploadsRollback?: () => void;
   _testFailDuringCleanup?: () => void;
   _testFailStageCleanup?: (stageDir: string) => void;
   _testFailStaleLeftoverCleanup?: (name: string) => void;
@@ -641,12 +642,20 @@ function computeShouldBeDbOnly(mode: string, lastFullDate: string): boolean {
 }
 
 /**
- * B05: Runs automatic daily backup with independent tracking for local vs custom/USB destinations.
- * - If `auto_backup_dir` (USB/synced folder) is unavailable, falls back to local `backups/`,
- *   marks `usb_backup_pending = '1'` + `pending_custom_backup_mode`, and does NOT advance
- *   `last_auto_backup_custom_date` or `last_auto_full_backup_custom_date`.
- * - When `auto_backup_dir` becomes available later the same day, executes the pending external
- *   backup (preserving due `'full'` mode) and clears the pending flag.
+ * B05: Normalizes a custom backup destination path for reliable equality checks across runs
+ * (case-insensitive on Windows).
+ */
+export function normalizeBackupDirPath(rawDir: string): string {
+  const trimmed = rawDir.trim();
+  if (!trimmed) return '';
+  const resolved = path.resolve(trimmed);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * B05: Runs automatic daily backup with independent tracking for local vs custom/USB destinations,
+ * keyed by normalized custom destination path so switching USB drives/folders same day immediately
+ * creates a verified full backup at the new path.
  */
 export async function runAutoDailyBackupIfNeeded(
   dataDir = getDataDir()
@@ -669,9 +678,16 @@ export async function runAutoDailyBackupIfNeeded(
     const customDir = getSetting('auto_backup_dir', '').trim();
 
     if (customDir) {
-      const lastCustomDate = getSetting('last_auto_backup_custom_date', '');
-      const pendingMode = getSetting('pending_custom_backup_mode', '');
-      const customNeedsBackup = lastCustomDate !== date || pendingMode !== '';
+      const normalizedCustomDir = normalizeBackupDirPath(customDir);
+      const lastCustomDir = getSetting('last_auto_backup_custom_dir', '');
+      const destinationChanged = normalizedCustomDir !== lastCustomDir;
+
+      const lastCustomDate = destinationChanged ? '' : getSetting('last_auto_backup_custom_date', '');
+      const lastCustomFullDate = destinationChanged
+        ? ''
+        : getSetting('last_auto_full_backup_custom_date', '');
+      const pendingMode = destinationChanged ? '' : getSetting('pending_custom_backup_mode', '');
+      const customNeedsBackup = destinationChanged || lastCustomDate !== date || pendingMode !== '';
 
       if (!customNeedsBackup) {
         return null;
@@ -691,7 +707,6 @@ export async function runAutoDailyBackupIfNeeded(
         );
       }
 
-      const lastCustomFullDate = getSetting('last_auto_full_backup_custom_date', '');
       const dueCustomDbOnly =
         pendingMode === 'full'
           ? false
@@ -708,6 +723,7 @@ export async function runAutoDailyBackupIfNeeded(
           dbOnly: dueCustomDbOnly,
         });
 
+        setSetting('last_auto_backup_custom_dir', normalizedCustomDir);
         setSetting('last_auto_backup_custom_date', date);
         setSetting('last_auto_backup_date', date);
         if (!dueCustomDbOnly) {
@@ -1177,6 +1193,10 @@ export async function restoreFromBackupZip(
       hasUploads: shouldReplaceUploads,
       bakDbName,
       bakUploadsName,
+      dbMovedToBak: false,
+      uploadsMovedToBak: false,
+      dbRestored: false,
+      uploadsRestored: false,
       stage: 'swapping',
     };
 
@@ -1197,14 +1217,19 @@ export async function restoreFromBackupZip(
         }
       }
 
-      // 3. Move live files to exact paired .restore-bak-<restoreId> (atomic rename on same volume)
+      // 3. Move live files to exact paired .restore-bak-<restoreId> (atomic rename on same volume),
+      // persisting phase flags in restore-journal.json after each move for crash/lock-resilient recovery.
       if (fs.existsSync(liveDbPath)) {
         fs.renameSync(liveDbPath, bakDbPath);
         movedDb = true;
+        journalRecord.dbMovedToBak = true;
+        writeRestoreJournalAtomic(dataDir, journalRecord);
       }
       if (hasLiveUploadsToBackup && bakUploads) {
         fs.renameSync(liveUploads, bakUploads);
         movedUploads = true;
+        journalRecord.uploadsMovedToBak = true;
+        writeRestoreJournalAtomic(dataDir, journalRecord);
       }
 
       // 4. Copy staged files into place
@@ -1235,7 +1260,7 @@ export async function restoreFromBackupZip(
       writeRestoreJournalAtomic(dataDir, { ...journalRecord, stage: 'committed' });
       committed = true;
     } catch (swapErr) {
-      // Automatic rollback to original live data on ANY swap/init failure
+      // Automatic phase-tracked rollback to original live data on ANY swap/init failure
       console.error('[backup] Restore swap failed; rolling back to original live data:', swapErr);
       try {
         closeDb();
@@ -1252,24 +1277,48 @@ export async function restoreFromBackupZip(
           }
         }
       }
+      journalRecord.stage = 'rolling_back';
+      try {
+        writeRestoreJournalAtomic(dataDir, journalRecord);
+      } catch {
+        // ignore
+      }
       let rollbackOk = true;
       if (movedDb) {
         try {
           if (fs.existsSync(liveDbPath)) fs.rmSync(liveDbPath, { force: true });
-          if (fs.existsSync(bakDbPath)) fs.renameSync(bakDbPath, liveDbPath);
+          if (fs.existsSync(bakDbPath)) {
+            fs.copyFileSync(bakDbPath, liveDbPath);
+            journalRecord.dbRestored = true;
+            writeRestoreJournalAtomic(dataDir, journalRecord);
+            try {
+              fs.rmSync(bakDbPath, { force: true });
+            } catch {
+              // non-fatal
+            }
+          }
         } catch (rbErr) {
           rollbackOk = false;
           console.error('[backup] Failed rolling back podologia.db:', rbErr);
         }
+      } else {
+        journalRecord.dbRestored = true;
       }
       if (movedUploads && bakUploads) {
         try {
+          if (options?._testFailUploadsRollback) {
+            options._testFailUploadsRollback();
+          }
           if (fs.existsSync(liveUploads)) fs.rmSync(liveUploads, { recursive: true, force: true });
           if (fs.existsSync(bakUploads)) fs.renameSync(bakUploads, liveUploads);
+          journalRecord.uploadsRestored = true;
+          writeRestoreJournalAtomic(dataDir, journalRecord);
         } catch (rbErr) {
           rollbackOk = false;
           console.error('[backup] Failed rolling back uploads/:', rbErr);
         }
+      } else {
+        journalRecord.uploadsRestored = true;
       }
       // Remove journal only if in-process rollback succeeded cleanly
       if (rollbackOk && fs.existsSync(journalPath)) {

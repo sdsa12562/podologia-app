@@ -1001,6 +1001,8 @@ export async function runWhatsAppQueueNow(
   held: number;
   failed: number;
   skippedByLock: number;
+  skippedByPause?: number;
+  stoppedByPause?: boolean;
   paused?: boolean;
   error?: string;
 }> {
@@ -1038,6 +1040,8 @@ export async function runWhatsAppQueueNow(
   let held = 0;
   let failed = 0;
   let skippedByLock = 0;
+  let skippedByPause = 0;
+  let stoppedByPause = false;
 
   try {
     const runNow = options?.now ?? new Date();
@@ -1049,11 +1053,24 @@ export async function runWhatsAppQueueNow(
     const toSend = queue.filter((c) => c.will_send_today);
     const db = getDb();
 
-    for (const item of toSend) {
+    for (let idx = 0; idx < toSend.length; idx++) {
+      const item = toSend[idx];
+
+      // W04: Re-check global bot pause at the top of EVERY iteration so pausing mid-run halts remaining sends immediately
+      const liveConfig = getWhatsAppBotConfig();
+      if (!liveConfig.enabled) {
+        skippedByPause = toSend.length - idx;
+        stoppedByPause = true;
+        break;
+      }
+
       // W01 #1: Live pre-send recheck of patient eligibility, consent & exact phone number
       const freshPatient = db
         .prepare(
-          `SELECT id, apellidos, nombres, telefono,
+          `SELECT id, apellidos, nombres, telefono, fecha_registro,
+                  COALESCE(tiene_diabetes, 0) AS tiene_diabetes,
+                  COALESCE(contador_lealtad, 0) AS contador_lealtad,
+                  COALESCE(recompensa_disponible, 0) AS recompensa_disponible,
                   COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out,
                   COALESCE(archivado, 0) AS archivado,
                   COALESCE(fuera_de_competencia, 0) AS fuera_de_competencia
@@ -1067,6 +1084,10 @@ export async function runWhatsAppQueueNow(
             apellidos: string;
             nombres: string;
             telefono: string | null;
+            fecha_registro: string;
+            tiene_diabetes: number;
+            contador_lealtad: number;
+            recompensa_disponible: number;
             whatsapp_opt_out: number;
             archivado: number;
             fuera_de_competencia: number;
@@ -1089,7 +1110,7 @@ export async function runWhatsAppQueueNow(
         continue;
       }
 
-      // W01 #2 & #3: Live pre-send appointment state recheck
+      // W01 #2 & #3: Live pre-send rule-specific eligibility & appointment state recheck
       if (item.rule_type === 'appointment_24h') {
         const apptId = item.appointment_id;
         if (!apptId) {
@@ -1138,6 +1159,53 @@ export async function runWhatsAppQueueNow(
         if (newUpcomingAppt) {
           skippedByLock++;
           continue;
+        }
+
+        // Rule-specific live re-evaluation immediately prior to send
+        if (item.rule_type === 'loyalty') {
+          const liveLoyaltyThreshold = Math.max(
+            2,
+            Math.min(20, Number(getSetting('loyalty_threshold', '6')) || 6)
+          );
+          const stillHasReward =
+            freshPatient.recompensa_disponible >= 1 ||
+            freshPatient.contador_lealtad >= liveLoyaltyThreshold;
+          if (!stillHasReward) {
+            skippedByLock++;
+            continue;
+          }
+        } else if (item.rule_type === 'diabetes' || item.rule_type === 'inactive') {
+          const visitStats = db
+            .prepare(
+              `SELECT COUNT(*) AS cnt, MAX(v.fecha) AS last_visit_date
+               FROM visits v
+               WHERE v.patient_id = ? AND ${completedVisitSql('v')}`
+            )
+            .get(item.patient_id) as { cnt: number; last_visit_date: string | null };
+          if (liveConfig.require_visit && Number(visitStats.cnt ?? 0) < 1) {
+            skippedByLock++;
+            continue;
+          }
+          const refDate = visitStats.last_visit_date || freshPatient.fecha_registro;
+          const liveDaysSince = daysBetweenIso(refDate, todayIso);
+          if (item.rule_type === 'diabetes') {
+            if (
+              freshPatient.tiene_diabetes !== 1 ||
+              liveDaysSince < liveConfig.diabetes_days ||
+              liveDaysSince > 540
+            ) {
+              skippedByLock++;
+              continue;
+            }
+          } else {
+            if (
+              liveDaysSince < 90 ||
+              (liveConfig.inactive_scope === 'all_1y' && liveDaysSince > 365)
+            ) {
+              skippedByLock++;
+              continue;
+            }
+          }
         }
       }
 
@@ -1230,11 +1298,17 @@ export async function runWhatsAppQueueNow(
         action: options?.manual ? 'whatsapp_queue_manual' : 'whatsapp_queue_auto',
         summary: `WhatsApp Bot (${options?.manual ? 'manual' : 'automático'}): ${sent} enviado(s)${
           held > 0 ? `, ${held} en revisión (Meta)` : ''
-        }, ${failed} con error`,
+        }, ${failed} con error${stoppedByPause ? ` (detenido por pausa: ${skippedByPause} omitido(s))` : ''}`,
       });
     }
 
-    return { sent, held, failed, skippedByLock };
+    return {
+      sent,
+      held,
+      failed,
+      skippedByLock,
+      ...(stoppedByPause ? { skippedByPause, stoppedByPause: true } : {}),
+    };
   } finally {
     isSendingQueue = false;
   }

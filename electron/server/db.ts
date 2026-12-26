@@ -35,11 +35,10 @@ export function validRiskAssessmentConditionSql(raAlias = 'ra', visitAlias = 'v'
  * C06: Normalized SHA-256 fingerprint of a medical referral text so referral follow-up rows
  * are scoped to the specific referral text version and automatically reopen if the referral is amended.
  */
-export function computeReferralTextHash(text: string): string {
-  return crypto
-    .createHash('sha256')
-    .update(text.trim().replace(/\s+/g, ' ').toLowerCase())
-    .digest('hex');
+export function computeReferralTextHash(text: string | null | undefined): string {
+  const normalized = (text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!normalized) return '';
+  return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
 /**
@@ -138,6 +137,7 @@ CREATE TABLE IF NOT EXISTS patients (
   es_recurrente INTEGER DEFAULT 0,
   frecuencia_dias INTEGER DEFAULT 30,
   es_vip INTEGER DEFAULT 0,
+  vip_review_needed INTEGER NOT NULL DEFAULT 0,
   precio_congelado_vip REAL,
   consultas_completadas INTEGER DEFAULT 0,
   contador_lealtad INTEGER DEFAULT 0,
@@ -476,6 +476,7 @@ CREATE TABLE IF NOT EXISTS clinical_referral_followups (
   patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
   visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
   referral_version INTEGER NOT NULL DEFAULT 1,
+  referral_issuance_id TEXT,
   referral_text_hash TEXT,
   referral_snapshot TEXT,
   status TEXT CHECK(status IN ('pendiente', 'atendida', 'cerrada')) NOT NULL DEFAULT 'pendiente',
@@ -546,6 +547,9 @@ CREATE INDEX IF NOT EXISTS idx_podograma_resolutions_patient
   ON podograma_finding_resolutions (patient_id, foot, view);
 CREATE INDEX IF NOT EXISTS idx_referral_followups_patient
   ON clinical_referral_followups (patient_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_referral_followups_issuance
+  ON clinical_referral_followups (patient_id, visit_id, referral_issuance_id)
+  WHERE referral_issuance_id IS NOT NULL;
 `;
 
 export function getDataDir(): string {
@@ -577,7 +581,11 @@ export interface RestoreJournalRecord {
   hasUploads: boolean;
   bakDbName: string;
   bakUploadsName: string | null;
-  stage: 'swapping' | 'committed';
+  dbMovedToBak?: boolean;
+  uploadsMovedToBak?: boolean;
+  dbRestored?: boolean;
+  uploadsRestored?: boolean;
+  stage: 'swapping' | 'rolling_back' | 'committed';
 }
 
 export class RestoreGenerationMismatchError extends Error {
@@ -679,7 +687,10 @@ function removeLiveDbFiles(dataDir: string): void {
  * mismatched DB and uploads generations — throws RestoreGenerationMismatchError leaving all
  * candidates untouched on disk.
  */
-export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
+export function recoverInterruptedRestoreIfNeeded(
+  dataDir: string,
+  options?: { _testFailUploadsRollback?: () => void }
+): {
   recoveredDbFrom: string | null;
   recoveredUploadsFrom: string | null;
   viaJournal: boolean;
@@ -698,7 +709,8 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
   const journalPath = path.join(dataDir, RESTORE_JOURNAL_FILENAME);
 
   // =========================================================================
-  // B01: Durable Restore Journal recovery (runs EVEN IF podologia.db is non-empty)
+  // B01: Phase-tracked, repeatable, lock-resilient Durable Restore Journal recovery
+  // (runs EVEN IF podologia.db is non-empty, e.g. crash mid-uploads copy or 2nd startup after upload lock)
   // =========================================================================
   if (fs.existsSync(journalPath)) {
     let journal: RestoreJournalRecord | null = null;
@@ -714,7 +726,6 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
     }
 
     if (journal && journal.stage === 'committed') {
-      // Already committed cleanly before process exit — safe to remove journal
       try {
         fs.rmSync(journalPath, { force: true });
       } catch {
@@ -731,56 +742,121 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
 
     const safeBakDbName = path.basename(journal.bakDbName);
     const bakDbPath = path.join(dataDir, safeBakDbName);
-    if (!verifySqliteQuickCheck(bakDbPath)) {
-      throw new Error(
-        `Se detectó una restauración interrumpida (${journal.restoreId}), pero el respaldo previo "${safeBakDbName}" no existe o está dañado. No se modificó ningún archivo.`
-      );
-    }
-
     const safeBakUploadsName = journal.bakUploadsName ? path.basename(journal.bakUploadsName) : null;
     const bakUploadsPath = safeBakUploadsName ? path.join(dataDir, safeBakUploadsName) : null;
 
-    if (journal.hasUploads && safeBakUploadsName && bakUploadsPath && !fs.existsSync(bakUploadsPath)) {
-      throw new Error(
-        `Se detectó una restauración interrumpida (${journal.restoreId}), pero falta la carpeta de respaldo previo "${safeBakUploadsName}". No se modificó ningún archivo.`
-      );
+    // Infer legacy flags when recovering a pre-v1.6.9 journal without explicit boolean phase fields
+    const dbMovedToBak =
+      journal.dbMovedToBak !== undefined ? Boolean(journal.dbMovedToBak) : fs.existsSync(bakDbPath);
+    const uploadsMovedToBak =
+      journal.uploadsMovedToBak !== undefined
+        ? Boolean(journal.uploadsMovedToBak)
+        : Boolean(bakUploadsPath && fs.existsSync(bakUploadsPath));
+    let dbRestored = Boolean(journal.dbRestored);
+    let uploadsRestored = Boolean(journal.uploadsRestored);
+
+    const persistJournalState = () => {
+      writeRestoreJournalAtomic(dataDir, {
+        ...journal!,
+        dbMovedToBak,
+        uploadsMovedToBak,
+        dbRestored,
+        uploadsRestored,
+        stage: 'rolling_back',
+      });
+    };
+
+    // Transition into rolling_back immediately before any filesystem mutation
+    persistJournalState();
+
+    // Phase 1: Roll back podologia.db ONLY if it was moved to bak and has not yet been restored
+    if (!dbRestored) {
+      if (dbMovedToBak) {
+        if (!verifySqliteQuickCheck(bakDbPath)) {
+          throw new Error(
+            `Se detectó una restauración interrumpida (${journal.restoreId}), pero el respaldo previo "${safeBakDbName}" no existe o está dañado. No se modificó ningún archivo.`
+          );
+        }
+        removeLiveDbFiles(dataDir);
+        fs.copyFileSync(bakDbPath, liveDbPath);
+        if (!verifySqliteQuickCheck(liveDbPath)) {
+          throw new Error(
+            `La verificación posterior a la recuperación de podologia.db desde "${safeBakDbName}" falló.`
+          );
+        }
+        dbRestored = true;
+        result.recoveredDbFrom = safeBakDbName;
+        // Persist dbRestored=true immediately so a subsequent lock during uploads rollback
+        // NEVER forces startup #2 to fail looking for an already-moved bakDbName!
+        persistJournalState();
+        try {
+          fs.rmSync(bakDbPath, { force: true });
+        } catch {
+          // non-fatal cleanup; liveDbPath is verified & dbRestored=true is persisted
+        }
+      } else {
+        // Interrupted before live DB was moved to bak -> verify live DB is still intact (or fresh)
+        if (fs.existsSync(liveDbPath) && fs.statSync(liveDbPath).size > 0 && !verifySqliteQuickCheck(liveDbPath)) {
+          throw new Error(
+            `Se detectó una restauración interrumpida (${journal.restoreId}) antes de respaldar podologia.db y el archivo actual está dañado.`
+          );
+        }
+        dbRestored = true;
+        persistJournalState();
+      }
+    } else {
+      // Second startup resuming after DB was already restored on startup #1
+      if (!verifySqliteQuickCheck(liveDbPath)) {
+        throw new Error(
+          `El diario indica que podologia.db ya había sido restaurada (${journal.restoreId}), pero el archivo actual no pasó quick_check.`
+        );
+      }
     }
 
-    // Roll back partial live DB -> exact journaled bakDbName
-    removeLiveDbFiles(dataDir);
-    try {
-      fs.renameSync(bakDbPath, liveDbPath);
-    } catch {
-      fs.copyFileSync(bakDbPath, liveDbPath);
-    }
-
-    if (!verifySqliteQuickCheck(liveDbPath)) {
-      throw new Error(
-        `La verificación posterior a la recuperación de podologia.db desde "${safeBakDbName}" falló.`
-      );
-    }
-    result.recoveredDbFrom = safeBakDbName;
-
-    // Roll back partial live uploads -> exact journaled bakUploadsName (when applicable)
-    if (safeBakUploadsName && bakUploadsPath && fs.existsSync(bakUploadsPath)) {
+    // Phase 2: Roll back uploads/ ONLY if uploads were moved to bak and not yet restored
+    const needsUploadsRollback = Boolean(
+      journal.hasUploads && uploadsMovedToBak && safeBakUploadsName && bakUploadsPath
+    );
+    if (needsUploadsRollback && !uploadsRestored) {
+      if (!fs.existsSync(bakUploadsPath!)) {
+        throw new Error(
+          `Se detectó una restauración interrumpida (${journal.restoreId}), pero falta la carpeta de respaldo previo "${safeBakUploadsName}".`
+        );
+      }
+      if (options?._testFailUploadsRollback) {
+        options._testFailUploadsRollback();
+      }
       if (fs.existsSync(liveUploads)) {
         fs.rmSync(liveUploads, { recursive: true, force: true });
       }
-      fs.renameSync(bakUploadsPath, liveUploads);
+      fs.renameSync(bakUploadsPath!, liveUploads);
+      uploadsRestored = true;
       result.recoveredUploadsFrom = safeBakUploadsName;
+      persistJournalState();
+    } else if (!needsUploadsRollback) {
+      uploadsRestored = true;
     }
 
     result.viaJournal = true;
 
-    // Remove journal ONLY after rollback and verification succeeded
-    try {
-      fs.rmSync(journalPath, { force: true });
-    } catch (rmErr) {
-      console.warn('[db] Non-fatal warning removing restore-journal.json after rollback:', rmErr);
+    // Phase 3: Delete journal ONLY after BOTH dbRestored AND (when applicable) uploadsRestored succeeded!
+    if (dbRestored && (!needsUploadsRollback || uploadsRestored)) {
+      try {
+        fs.rmSync(journalPath, { force: true });
+      } catch (rmErr) {
+        console.warn('[db] Non-fatal warning removing restore-journal.json after rollback:', rmErr);
+      }
+      if (fs.existsSync(bakDbPath)) {
+        try {
+          fs.rmSync(bakDbPath, { force: true });
+        } catch {
+          // non-fatal
+        }
+      }
     }
 
     console.warn(
-      `[db] Journal recovery rolled back interrupted restore (${journal.restoreId}): db=${result.recoveredDbFrom}, uploads=${result.recoveredUploadsFrom ?? 'n/a'}`
+      `[db] Journal recovery rolled back interrupted restore (${journal.restoreId}): db=${result.recoveredDbFrom ?? 'already-restored'}, uploads=${result.recoveredUploadsFrom ?? 'n/a'}`
     );
     return result;
   }
@@ -908,7 +984,7 @@ export function recoverInterruptedRestoreIfNeeded(dataDir: string): {
  */
 export function initDb(
   dataDir: string,
-  options?: { skipStartupRecovery?: boolean }
+  options?: { skipStartupRecovery?: boolean; _testFailUploadsRollback?: () => void }
 ): Database.Database {
   if (dbInstance) {
     return dbInstance;
@@ -917,7 +993,9 @@ export function initDb(
   fs.mkdirSync(dataDir, { recursive: true });
   const startupRecovery = options?.skipStartupRecovery
     ? { recoveredDbFrom: null, recoveredUploadsFrom: null, viaJournal: false }
-    : recoverInterruptedRestoreIfNeeded(dataDir);
+    : recoverInterruptedRestoreIfNeeded(dataDir, {
+        _testFailUploadsRollback: options?._testFailUploadsRollback,
+      });
   fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
 
   const dbPath = path.join(dataDir, 'podologia.db');
@@ -1011,6 +1089,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   }
   if (!colNames.has('vip_manual')) {
     db.exec('ALTER TABLE patients ADD COLUMN vip_manual INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('vip_review_needed')) {
+    db.exec('ALTER TABLE patients ADD COLUMN vip_review_needed INTEGER NOT NULL DEFAULT 0');
   }
   if (!colNames.has('profile_version')) {
     db.exec('ALTER TABLE patients ADD COLUMN profile_version INTEGER NOT NULL DEFAULT 1');
@@ -1220,6 +1301,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('clinical_revision')) {
     db.exec('ALTER TABLE visits ADD COLUMN clinical_revision INTEGER NOT NULL DEFAULT 1');
   }
+  if (!visitColNames.has('referral_issuance_id')) {
+    db.exec('ALTER TABLE visits ADD COLUMN referral_issuance_id TEXT');
+  }
 
   // Reconcile any legacy pre-v1.5.3 rows that were previously stamped as 'firmada' without a signer
   // or given a fabricated 12:00:00 timestamp so legacy records honestly show as 'historica' (date-only).
@@ -1348,8 +1432,68 @@ function ensureSchemaMigrations(db: Database.Database): void {
     backfillHashTx();
   }
 
-  // C03: One-time backfill assigning persistent lesion_id to legacy podograma markers lacking lesion_id
-  // and remapping legacy podograma_finding_resolutions rows to match the persisted lesion:<id> key.
+  // C06 (v1.6.9): Explicit referral_issuance_id on visits and clinical_referral_followups
+  // so re-issuing identical referral text after closing an older referral starts a brand-new pending cycle
+  // while preserving every prior closed outcome.
+  const refColsAfter = db
+    .prepare('PRAGMA table_info(clinical_referral_followups)')
+    .all() as { name: string }[];
+  const refColNamesAfter = new Set(refColsAfter.map((c) => c.name));
+  if (!refColNamesAfter.has('referral_issuance_id')) {
+    db.exec('ALTER TABLE clinical_referral_followups ADD COLUMN referral_issuance_id TEXT');
+  }
+
+  const visitsMissingIssuance = db
+    .prepare(
+      `SELECT id, referencia_medica FROM visits
+       WHERE referral_issuance_id IS NULL
+         AND referencia_medica IS NOT NULL
+         AND TRIM(referencia_medica) != ''`
+    )
+    .all() as Array<{ id: number; referencia_medica: string }>;
+  const followupsMissingIssuance = db
+    .prepare(
+      `SELECT id, visit_id, referral_version, referral_text_hash, referral_snapshot
+       FROM clinical_referral_followups
+       WHERE referral_issuance_id IS NULL`
+    )
+    .all() as Array<{
+    id: number;
+    visit_id: number;
+    referral_version: number;
+    referral_text_hash: string | null;
+    referral_snapshot: string | null;
+  }>;
+
+  if (visitsMissingIssuance.length > 0 || followupsMissingIssuance.length > 0) {
+    const updVisitIss = db.prepare('UPDATE visits SET referral_issuance_id = ? WHERE id = ?');
+    const updFupIss = db.prepare(
+      'UPDATE clinical_referral_followups SET referral_issuance_id = ? WHERE id = ?'
+    );
+    const backfillIssTx = db.transaction(() => {
+      for (const v of visitsMissingIssuance) {
+        const h = computeReferralTextHash(v.referencia_medica).slice(0, 12);
+        updVisitIss.run(`legacy-v${v.id}-${h}`, v.id);
+      }
+      const seenKeys = new Set<string>();
+      for (const f of followupsMissingIssuance) {
+        const h =
+          (f.referral_text_hash && f.referral_text_hash.slice(0, 12)) ||
+          (f.referral_snapshot ? computeReferralTextHash(f.referral_snapshot).slice(0, 12) : `ver${f.referral_version}`);
+        let candidate = `legacy-v${f.visit_id}-${h}`;
+        if (seenKeys.has(`${f.visit_id}|${candidate}`)) {
+          candidate = `legacy-v${f.visit_id}-${h}-v${f.referral_version}`;
+        }
+        seenKeys.add(`${f.visit_id}|${candidate}`);
+        updFupIss.run(candidate, f.id);
+      }
+    });
+    backfillIssTx();
+  }
+
+  // C03: One-time backfill assigning persistent lesion_id to legacy podograma markers lacking lesion_id,
+  // processing COMPLETED visits FIRST so an older unsigned draft can NEVER steal slot 1 from a completed visit,
+  // and remapping BOTH podograma_finding_resolutions.finding_key AND visit_photos.finding_key atomically.
   const lesionFlag = db
     .prepare("SELECT value FROM app_settings WHERE key = 'migration_v164_lesion_ids_done'")
     .get() as { value: string } | undefined;
@@ -1363,17 +1507,23 @@ function ensureSchemaMigrations(db: Database.Database): void {
 
       const updateVisitPod = db.prepare('UPDATE visits SET podograma_json = ? WHERE id = ?');
       const selectRes = db.prepare(
-        'SELECT id, finding_key FROM podograma_finding_resolutions WHERE patient_id = ?'
+        'SELECT id, finding_key, source_visit_id, foot, view, zone, finding_type FROM podograma_finding_resolutions WHERE patient_id = ?'
       );
       const updateResKey = db.prepare(
         'UPDATE OR IGNORE podograma_finding_resolutions SET finding_key = ? WHERE id = ?'
       );
+      const selectPhotos = db.prepare(
+        "SELECT id, visit_id, finding_key FROM visit_photos WHERE patient_id = ? AND finding_key IS NOT NULL AND TRIM(finding_key) != '' AND finding_key NOT LIKE 'lesion:%'"
+      );
+      const updatePhotoKey = db.prepare('UPDATE visit_photos SET finding_key = ? WHERE id = ?');
 
-      for (const pid of patientIds) {
-        const visits = db
-          .prepare('SELECT id, fecha, podograma_json FROM visits WHERE patient_id = ? ORDER BY fecha ASC, id ASC')
-          .all(pid) as Array<{ id: number; fecha: string; podograma_json: string | null }>;
-
+      const assignForVisitList = (
+        pid: number,
+        visitList: Array<{ id: number; fecha: string; podograma_json: string | null }>,
+        recordLegacyMaps: boolean,
+        legacyKeyToLesionKey: Map<string, string>,
+        visitMarkerMap: Map<string, string[]>
+      ) => {
         const knownClusters: Array<{
           lesionId: string;
           legacyKey: string;
@@ -1385,9 +1535,8 @@ function ensureSchemaMigrations(db: Database.Database): void {
           y: number;
         }> = [];
         const slotCounters = new Map<string, number>();
-        const legacyKeyToLesionKey = new Map<string, string>();
 
-        for (const v of visits) {
+        for (const v of visitList) {
           if (!v.podograma_json) continue;
           let parsed: { markers?: Array<Record<string, unknown>>; observaciones?: string } | null = null;
           try {
@@ -1417,75 +1566,156 @@ function ensureSchemaMigrations(db: Database.Database): void {
 
             const existingLesionId =
               typeof m.lesion_id === 'string' && m.lesion_id.trim() ? m.lesion_id.trim() : null;
+            let resolvedLesionId: string;
             if (existingLesionId) {
+              resolvedLesionId = existingLesionId;
               claimedInVisit.add(existingLesionId);
-              continue;
-            }
-
-            // Spatial match against earlier known legacy clusters within <= 10%
-            let matchedCluster: (typeof knownClusters)[number] | null = null;
-            let bestDist = Infinity;
-            for (const c of knownClusters) {
-              if (
-                c.foot === foot &&
-                c.view === view &&
-                c.zoneNorm === zoneNorm &&
-                c.type === type &&
-                !claimedInVisit.has(c.lesionId)
-              ) {
-                const dist = Math.hypot(c.x - x, c.y - y);
-                if (dist <= 10 && dist < bestDist) {
-                  bestDist = dist;
-                  matchedCluster = c;
+            } else {
+              // Spatial match against earlier known legacy clusters within <= 10%
+              let matchedCluster: (typeof knownClusters)[number] | null = null;
+              let bestDist = Infinity;
+              for (const c of knownClusters) {
+                if (
+                  c.foot === foot &&
+                  c.view === view &&
+                  c.zoneNorm === zoneNorm &&
+                  c.type === type &&
+                  !claimedInVisit.has(c.lesionId)
+                ) {
+                  const dist = Math.hypot(c.x - x, c.y - y);
+                  if (dist <= 10 && dist < bestDist) {
+                    bestDist = dist;
+                    matchedCluster = c;
+                  }
                 }
+              }
+
+              if (matchedCluster) {
+                resolvedLesionId = matchedCluster.lesionId;
+                m.lesion_id = resolvedLesionId;
+                matchedCluster.x = x;
+                matchedCluster.y = y;
+                claimedInVisit.add(resolvedLesionId);
+                changed = true;
+              } else {
+                const slot = (slotCounters.get(baseLegacy) ?? 0) + 1;
+                slotCounters.set(baseLegacy, slot);
+                const legacyKey = slot === 1 ? baseLegacy : `${baseLegacy}#${slot}`;
+                const digest = crypto
+                  .createHash('sha1')
+                  .update(`${pid}|${v.id}|${idx}|${baseLegacy}|${x.toFixed(1)},${y.toFixed(1)}`)
+                  .digest('hex')
+                  .slice(0, 10);
+                resolvedLesionId = `leg-${v.id}-${digest}`;
+                m.lesion_id = resolvedLesionId;
+                claimedInVisit.add(resolvedLesionId);
+                knownClusters.push({
+                  lesionId: resolvedLesionId,
+                  legacyKey,
+                  foot,
+                  view,
+                  zoneNorm,
+                  type,
+                  x,
+                  y,
+                });
+                if (recordLegacyMaps) {
+                  legacyKeyToLesionKey.set(legacyKey, `lesion:${resolvedLesionId}`);
+                }
+                changed = true;
               }
             }
 
-            if (matchedCluster) {
-              m.lesion_id = matchedCluster.lesionId;
-              matchedCluster.x = x;
-              matchedCluster.y = y;
-              claimedInVisit.add(matchedCluster.lesionId);
-              changed = true;
-            } else {
-              const slot = (slotCounters.get(baseLegacy) ?? 0) + 1;
-              slotCounters.set(baseLegacy, slot);
-              const legacyKey = slot === 1 ? baseLegacy : `${baseLegacy}#${slot}`;
-              const digest = crypto
-                .createHash('sha1')
-                .update(`${pid}|${v.id}|${idx}|${baseLegacy}|${x.toFixed(1)},${y.toFixed(1)}`)
-                .digest('hex')
-                .slice(0, 10);
-              const newLesionId = `leg-${v.id}-${digest}`;
-              m.lesion_id = newLesionId;
-              claimedInVisit.add(newLesionId);
-              knownClusters.push({
-                lesionId: newLesionId,
-                legacyKey,
-                foot,
-                view,
-                zoneNorm,
-                type,
-                x,
-                y,
-              });
-              legacyKeyToLesionKey.set(legacyKey, `lesion:${newLesionId}`);
-              changed = true;
-            }
+            const vmKey = `${v.id}|${baseLegacy}`;
+            const list = visitMarkerMap.get(vmKey) ?? [];
+            list.push(`lesion:${resolvedLesionId}`);
+            visitMarkerMap.set(vmKey, list);
           }
 
           if (changed) {
             updateVisitPod.run(JSON.stringify(parsed), v.id);
           }
         }
+      };
 
-        if (legacyKeyToLesionKey.size > 0) {
-          const resRows = selectRes.all(pid) as Array<{ id: number; finding_key: string }>;
-          for (const rr of resRows) {
-            const mapped = legacyKeyToLesionKey.get(rr.finding_key);
-            if (mapped) {
-              updateResKey.run(mapped, rr.id);
+      for (const pid of patientIds) {
+        const legacyKeyToLesionKey = new Map<string, string>();
+        const visitMarkerMap = new Map<string, string[]>();
+
+        // 1) Completed visits FIRST — never let an older draft steal slot 1!
+        const completedVisits = db
+          .prepare(
+            `SELECT id, fecha, podograma_json FROM visits
+             WHERE patient_id = ? AND ${COMPLETED_VISIT_CONDITION}
+             ORDER BY fecha ASC, id ASC`
+          )
+          .all(pid) as Array<{ id: number; fecha: string; podograma_json: string | null }>;
+        assignForVisitList(pid, completedVisits, true, legacyKeyToLesionKey, visitMarkerMap);
+
+        // 2) Draft/void visits AFTER completed visits, without polluting completed-visit legacy slot map
+        const nonCompletedVisits = db
+          .prepare(
+            `SELECT id, fecha, podograma_json FROM visits
+             WHERE patient_id = ? AND NOT (${COMPLETED_VISIT_CONDITION})
+             ORDER BY fecha ASC, id ASC`
+          )
+          .all(pid) as Array<{ id: number; fecha: string; podograma_json: string | null }>;
+        assignForVisitList(pid, nonCompletedVisits, false, legacyKeyToLesionKey, visitMarkerMap);
+
+        // 3) Remap podograma_finding_resolutions (preferring source_visit_id match, then legacyKey map)
+        const resRows = selectRes.all(pid) as Array<{
+          id: number;
+          finding_key: string;
+          source_visit_id: number | null;
+          foot: string;
+          view: string;
+          zone: string;
+          finding_type: string;
+        }>;
+        for (const rr of resRows) {
+          if (rr.finding_key.startsWith('lesion:')) continue;
+          let mapped: string | undefined;
+          if (rr.source_visit_id) {
+            const zoneNorm = rr.zone.trim().replace(/\s+/g, ' ').toLowerCase();
+            const candidates = visitMarkerMap.get(
+              `${rr.source_visit_id}|${rr.foot}|${rr.view}|${zoneNorm}|${rr.finding_type}`
+            );
+            if (candidates && candidates.length === 1) {
+              mapped = candidates[0];
             }
+          }
+          if (!mapped) {
+            mapped = legacyKeyToLesionKey.get(rr.finding_key);
+          }
+          if (mapped) {
+            updateResKey.run(mapped, rr.id);
+          }
+        }
+
+        // 4) Remap visit_photos.finding_key in the same transaction
+        const photoRows = selectPhotos.all(pid) as Array<{
+          id: number;
+          visit_id: number;
+          finding_key: string;
+        }>;
+        for (const ph of photoRows) {
+          const slotMatch = /^(.*)#(\d+)$/.exec(ph.finding_key);
+          const baseKey = slotMatch ? slotMatch[1] : ph.finding_key;
+          const slotIdx = slotMatch ? Math.max(0, Number(slotMatch[2]) - 1) : 0;
+          const visitCandidates = visitMarkerMap.get(`${ph.visit_id}|${baseKey}`);
+          let mapped: string | undefined;
+          if (visitCandidates && visitCandidates.length > 0) {
+            if (!slotMatch && visitCandidates.length === 1) {
+              mapped = visitCandidates[0];
+            } else if (slotMatch && visitCandidates[slotIdx]) {
+              mapped = visitCandidates[slotIdx];
+            }
+          }
+          if (!mapped) {
+            mapped = legacyKeyToLesionKey.get(ph.finding_key);
+          }
+          if (mapped) {
+            updatePhotoKey.run(mapped, ph.id);
           }
         }
       }
@@ -1495,6 +1725,158 @@ function ensureSchemaMigrations(db: Database.Database): void {
       ).run();
     });
     backfillLesionTx();
+  }
+
+  // C03 (v1.6.9): Non-destructive idempotent repair migration for already-upgraded v1.6.4-v1.6.8 DBs:
+  // 1) Remaps any visit_photos still holding a legacy (non-"lesion:") finding_key against their own visit's markers.
+  // 2) Repairs podograma_finding_resolutions whose finding_key was stolen by an older draft when source_visit_id is a completed visit.
+  const repairV169Flag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v169_lesion_photo_repair_done'")
+    .get() as { value: string } | undefined;
+  if (!repairV169Flag || repairV169Flag.value !== '1') {
+    const repairTx = db.transaction(() => {
+      const parseMarkers = (jsonStr: string | null) => {
+        if (!jsonStr) return [] as Array<{ foot: string; view: string; zoneNorm: string; type: string; lesionId: string }>;
+        try {
+          const parsed = JSON.parse(jsonStr) as { markers?: Array<Record<string, unknown>> };
+          if (!Array.isArray(parsed.markers)) return [];
+          const out: Array<{ foot: string; view: string; zoneNorm: string; type: string; lesionId: string }> = [];
+          for (const m of parsed.markers) {
+            if (!m || typeof m !== 'object') continue;
+            const lid = typeof m.lesion_id === 'string' && m.lesion_id.trim() ? m.lesion_id.trim() : '';
+            if (!lid) continue;
+            out.push({
+              foot: String(m.foot || ''),
+              view: String(m.view || ''),
+              zoneNorm: String(m.zone || 'Zona marcada').trim().replace(/\s+/g, ' ').toLowerCase(),
+              type: String(m.type || ''),
+              lesionId: lid,
+            });
+          }
+          return out;
+        } catch {
+          return [];
+        }
+      };
+
+      const visitCache = new Map<
+        number,
+        { completed: boolean; markers: ReturnType<typeof parseMarkers> }
+      >();
+      const getVisitMarkers = (visitId: number) => {
+        const cached = visitCache.get(visitId);
+        if (cached) return cached;
+        const row = db
+          .prepare(
+            `SELECT podograma_json, (${COMPLETED_VISIT_CONDITION}) AS is_completed
+             FROM visits WHERE id = ?`
+          )
+          .get(visitId) as { podograma_json: string | null; is_completed: number } | undefined;
+        const entry = {
+          completed: Boolean(row && row.is_completed === 1),
+          markers: parseMarkers(row?.podograma_json ?? null),
+        };
+        visitCache.set(visitId, entry);
+        return entry;
+      };
+
+      const ambiguousPhotoIds: number[] = [];
+
+      // Step 1: Repair legacy visit_photos.finding_key rows
+      const legacyPhotos = db
+        .prepare(
+          `SELECT id, visit_id, finding_key FROM visit_photos
+           WHERE finding_key IS NOT NULL AND TRIM(finding_key) != '' AND finding_key NOT LIKE 'lesion:%'`
+        )
+        .all() as Array<{ id: number; visit_id: number; finding_key: string }>;
+      const updPhoto = db.prepare('UPDATE visit_photos SET finding_key = ? WHERE id = ?');
+
+      for (const ph of legacyPhotos) {
+        const slotMatch = /^(.*)#(\d+)$/.exec(ph.finding_key);
+        const baseKey = slotMatch ? slotMatch[1] : ph.finding_key;
+        const slotIdx = slotMatch ? Math.max(0, Number(slotMatch[2]) - 1) : 0;
+        const parts = baseKey.split('|');
+        if (parts.length !== 4) continue;
+        const [foot, view, zoneNorm, type] = parts;
+        const { markers } = getVisitMarkers(ph.visit_id);
+        const matches = markers.filter(
+          (m) => m.foot === foot && m.view === view && m.zoneNorm === zoneNorm && m.type === type
+        );
+        if (!slotMatch && matches.length === 1) {
+          updPhoto.run(`lesion:${matches[0].lesionId}`, ph.id);
+        } else if (slotMatch && matches[slotIdx]) {
+          updPhoto.run(`lesion:${matches[slotIdx].lesionId}`, ph.id);
+        } else if (matches.length > 1) {
+          ambiguousPhotoIds.push(ph.id);
+        }
+      }
+
+      // Step 2: Repair podograma_finding_resolutions whose finding_key was stolen by a draft
+      const resRows = db
+        .prepare(
+          `SELECT id, patient_id, finding_key, foot, view, zone, finding_type, source_visit_id
+           FROM podograma_finding_resolutions
+           WHERE source_visit_id IS NOT NULL`
+        )
+        .all() as Array<{
+        id: number;
+        patient_id: number;
+        finding_key: string;
+        foot: string;
+        view: string;
+        zone: string;
+        finding_type: string;
+        source_visit_id: number;
+      }>;
+      const updRes = db.prepare(
+        'UPDATE OR IGNORE podograma_finding_resolutions SET finding_key = ? WHERE id = ?'
+      );
+      const updVisitPhotoByOldKey = db.prepare(
+        'UPDATE visit_photos SET finding_key = ? WHERE visit_id = ? AND finding_key = ?'
+      );
+
+      for (const rr of resRows) {
+        const info = getVisitMarkers(rr.source_visit_id);
+        if (!info.completed) continue;
+        const currentLid = rr.finding_key.startsWith('lesion:') ? rr.finding_key.slice(7) : null;
+        if (currentLid && info.markers.some((m) => m.lesionId === currentLid)) {
+          continue; // Already properly attached to this completed visit's lesion!
+        }
+        const zoneNorm = rr.zone.trim().replace(/\s+/g, ' ').toLowerCase();
+        const matches = info.markers.filter(
+          (m) =>
+            m.foot === rr.foot &&
+            m.view === rr.view &&
+            m.zoneNorm === zoneNorm &&
+            m.type === rr.finding_type
+        );
+        if (matches.length === 1) {
+          const repairedKey = `lesion:${matches[0].lesionId}`;
+          updRes.run(repairedKey, rr.id);
+          updVisitPhotoByOldKey.run(repairedKey, rr.source_visit_id, rr.finding_key);
+        }
+      }
+
+      if (ambiguousPhotoIds.length > 0) {
+        db.prepare(
+          `INSERT INTO activity_logs (
+            user_id, username, user_name, user_role,
+            module, action, entity_type, entity_id, summary, details_json
+          ) VALUES (
+            NULL, 'system', 'Sistema', NULL,
+            'visits', 'migration_v169_ambiguous_photo_links', 'migration', NULL, ?, ?
+          )`
+        ).run(
+          `Reparación v1.6.9: ${ambiguousPhotoIds.length} foto(s) con vínculo de lesión ambiguo se conservaron intactas para revisión clínica.`,
+          JSON.stringify({ ambiguousPhotoIds })
+        );
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v169_lesion_photo_repair_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    repairTx();
   }
 
   // One-time v1.5.5 reconciliation for pre-v1.5.4 unsigned draft side effects:
@@ -1625,9 +2007,23 @@ function ensureSchemaMigrations(db: Database.Database): void {
     reconcileTx();
   }
 
-  // F11 (v1.6.6): One-time migration preserving legacy manually-granted VIPs on upgraded DBs:
-  // Any patient with es_vip = 1 and vip_manual = 0 who does NOT qualify via current-year Auto-VIP
-  // is promoted to vip_manual = 1 so separating manual VIP from dynamic Auto-VIP never drops real manual VIPs.
+  // F10 (v1.6.9): Record loyalty tracking cutoff ticket ID once for upgraded DBs so legacy pre-cutoff tickets
+  // are never double-counted alongside baseLegacyStamps.
+  const loyaltyCutoffRow = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'loyalty_tracking_cutoff_ticket_id'")
+    .get() as { value: string } | undefined;
+  if (!loyaltyCutoffRow) {
+    const maxLegacyTk = db
+      .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM tickets WHERE loyalty_prev_counter IS NULL')
+      .get() as { max_id: number };
+    db.prepare(
+      "INSERT INTO app_settings (key, value) VALUES ('loyalty_tracking_cutoff_ticket_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(String(maxLegacyTk?.max_id ?? 0));
+  }
+
+  // F11 (v1.6.9): Stop silently promoting ambiguous legacy auto-VIP rows (es_vip=1, vip_manual=0)
+  // to permanent vip_manual=1! Promote ONLY when positive manual evidence exists (precio_congelado_vip IS NOT NULL
+  // or admin VIP audit log); flag ambiguous rows with vip_review_needed = 1 + audit notice for clinician review.
   const vipBackfillFlag = db
     .prepare("SELECT value FROM app_settings WHERE key = 'migration_v166_vip_manual_backfill_done'")
     .get() as { value: string } | undefined;
@@ -1644,16 +2040,64 @@ function ensureSchemaMigrations(db: Database.Database): void {
     )}-${String(oneYearAgo.getDate()).padStart(2, '0')}`;
 
     const backfillVipTx = db.transaction(() => {
+      // 1) Promote ONLY rows with positive manual VIP evidence (precio_congelado_vip or admin VIP log)
       db.prepare(
         `UPDATE patients
-         SET vip_manual = 1
+         SET vip_manual = 1, vip_review_needed = 0
          WHERE es_vip = 1
            AND COALESCE(vip_manual, 0) = 0
-           AND NOT (
-             (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')}) >= @oneYearAgoIso
-             AND (SELECT COUNT(*) FROM visits v WHERE v.patient_id = patients.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) >= 3
+           AND (
+             precio_congelado_vip IS NOT NULL
+             OR EXISTS (
+               SELECT 1 FROM activity_logs al
+               WHERE al.module = 'patients'
+                 AND al.entity_id = patients.id
+                 AND al.action IN ('create', 'update')
+                 AND al.user_role = 'podologa'
+                 AND (al.details_json LIKE '%"es_vip":1%' OR al.details_json LIKE '%"es_vip":true%')
+             )
            )`
-      ).run({ oneYearAgoIso, yearStartIso, yearEndIso });
+      ).run();
+
+      // 2) Flag ambiguous legacy es_vip=1, vip_manual=0 rows that do NOT currently qualify via Auto-VIP
+      const ambiguousRows = db
+        .prepare(
+          `SELECT p.id, p.apellidos, p.nombres
+           FROM patients p
+           WHERE p.es_vip = 1
+             AND COALESCE(p.vip_manual, 0) = 0
+             AND NOT (
+               (SELECT MAX(v.fecha) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')}) >= @oneYearAgoIso
+               AND (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id AND ${completedVisitSql('v')} AND v.fecha >= @yearStartIso AND v.fecha <= @yearEndIso) >= 3
+             )`
+        )
+        .all({ oneYearAgoIso, yearStartIso, yearEndIso }) as Array<{
+        id: number;
+        apellidos: string;
+        nombres: string;
+      }>;
+
+      if (ambiguousRows.length > 0) {
+        const markReview = db.prepare('UPDATE patients SET vip_review_needed = 1 WHERE id = ?');
+        for (const r of ambiguousRows) {
+          markReview.run(r.id);
+        }
+        db.prepare(
+          `INSERT INTO activity_logs (
+            user_id, username, user_name, user_role,
+            module, action, entity_type, entity_id, summary, details_json
+          ) VALUES (
+            NULL, 'system', 'Sistema', NULL,
+            'patients', 'migration_v169_vip_review', 'migration', NULL, ?, ?
+          )`
+        ).run(
+          `Revisión VIP v1.6.9: ${ambiguousRows.length} expediente(s) legado(s) con VIP sin confirmación manual requieren revisión de la podóloga.`,
+          JSON.stringify({
+            patientIds: ambiguousRows.map((r) => r.id),
+            patients: ambiguousRows,
+          })
+        );
+      }
 
       db.prepare(
         "INSERT INTO app_settings (key, value) VALUES ('migration_v166_vip_manual_backfill_done', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
@@ -1752,6 +2196,7 @@ function seedDefaultSettings(db: Database.Database): void {
     ['last_auto_full_backup_local_date', ''],
     ['last_auto_backup_custom_date', ''],
     ['last_auto_full_backup_custom_date', ''],
+    ['last_auto_backup_custom_dir', ''],
     ['usb_backup_pending', '0'],
     ['pending_custom_backup_mode', ''],
     ['professional_signature_data_url', ''],

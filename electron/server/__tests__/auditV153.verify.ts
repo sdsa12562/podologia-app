@@ -190,6 +190,7 @@ async function runAuditV153Verification(): Promise<void> {
         fecha: isoDaysAgo(0),
         monto: 100,
         metodo_pago: 'efectivo',
+        idempotency_key: 'audit153-bad-debt-1',
       }),
     });
     assert.strictEqual(badDebtPay.status, 400, 'Debt payment referencing another patient ticket_id must return 400');
@@ -654,6 +655,7 @@ async function runAuditV153Verification(): Promise<void> {
     const podSignRes = await fetch(`${baseUrl}/api/visits/${draftV.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
+      body: JSON.stringify({ expected_revision: 1 }),
     });
     assert.strictEqual(podSignRes.status, 200);
     const { visit: signedV } = (await podSignRes.json()) as {

@@ -141,6 +141,7 @@ export interface EvolutionZoneSummary {
 
 export interface EvolutionReferralOutcomeHistory {
   referral_version: number;
+  referral_issuance_id?: string | null;
   referral_snapshot: string | null;
   status: ReferralFollowupStatus;
   outcome_note: string | null;
@@ -153,6 +154,7 @@ export interface EvolutionReferralItem {
   visit_id: number;
   fecha: string;
   referencia_medica: string;
+  referral_issuance_id?: string | null;
   status: ReferralFollowupStatus;
   outcome_note: string | null;
   updated_by: number | null;
@@ -379,6 +381,7 @@ interface ReferralFollowupDbRow {
   patient_id: number;
   visit_id: number;
   referral_version: number;
+  referral_issuance_id: string | null;
   referral_text_hash: string | null;
   referral_snapshot: string | null;
   status: ReferralFollowupStatus;
@@ -1034,14 +1037,18 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
     const refText = v.referencia_medica?.trim();
     if (!refText) continue;
     const currentHash = computeReferralTextHash(refText);
+    const currentIssuanceId = v.referral_issuance_id ?? null;
     const visitFollowups = followupsByVisit.get(v.id) ?? [];
-    const matchingRow = visitFollowups.find(
-      (f) => f.referral_text_hash && f.referral_text_hash === currentHash
-    );
+    // C06: Match strictly by explicit referral_issuance_id when set (so re-issuing identical text
+    // starts a fresh 'pendiente' cycle while keeping ALL prior closed outcomes in previous_outcomes[]).
+    const matchingRow = currentIssuanceId
+      ? visitFollowups.find((f) => f.referral_issuance_id === currentIssuanceId)
+      : visitFollowups.find((f) => f.referral_text_hash && f.referral_text_hash === currentHash);
     const priorOutcomes: EvolutionReferralOutcomeHistory[] = visitFollowups
       .filter((f) => f !== matchingRow)
       .map((f) => ({
         referral_version: f.referral_version,
+        referral_issuance_id: f.referral_issuance_id ?? null,
         referral_snapshot: f.referral_snapshot ?? null,
         status: f.status,
         outcome_note: f.outcome_note ?? null,
@@ -1054,6 +1061,7 @@ export function buildPatientEvolution(patientId: number): PatientEvolutionPayloa
       visit_id: v.id,
       fecha: v.fecha,
       referencia_medica: refText,
+      referral_issuance_id: currentIssuanceId,
       status: matchingRow?.status ?? 'pendiente',
       outcome_note: matchingRow?.outcome_note ?? null,
       updated_by: matchingRow?.updated_by ?? null,

@@ -59,6 +59,7 @@ export interface PatientRecord {
   frecuencia_dias: number;
   es_vip: number;
   vip_manual?: number;
+  vip_review_needed?: number;
   precio_congelado_vip: number | null;
   consultas_completadas: number;
   contador_lealtad: number;
@@ -219,6 +220,7 @@ export interface VisitRecord {
   anulada_at?: string | null;
   anulada_by?: number | null;
   clinical_revision?: number;
+  referral_issuance_id?: string | null;
 }
 
 export interface VisitWithDetails extends VisitRecord {

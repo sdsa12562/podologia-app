@@ -802,44 +802,38 @@ router.put('/:id', (req, res) => {
   const db = getDb();
   const existing = db
     .prepare(
-      `SELECT id, es_vip, COALESCE(vip_manual, 0) AS vip_manual, precio_congelado_vip,
-              saldo_pendiente, COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out,
-              COALESCE(profile_version, 1) AS profile_version
-       FROM patients WHERE id = ?`
+      `SELECT * FROM patients WHERE id = ?`
     )
-    .get(id) as
-    | {
-        id: number;
-        es_vip: number;
-        vip_manual: number;
-        precio_congelado_vip: number | null;
-        saldo_pendiente: number;
-        whatsapp_opt_out: number;
-        profile_version: number;
-      }
-    | undefined;
+    .get(id) as PatientRecord | undefined;
   if (!existing) {
     res.status(404).json({ error: 'No se encontró el expediente del paciente.' });
     return;
   }
 
   const rawBody = (req.body ?? {}) as Record<string, unknown>;
+  const currentVersion = Number(existing.profile_version ?? 1);
 
-  // C07: Optimistic concurrency guard on profile_version when expected_version is supplied
+  // C07: Mandatory integer expected_version on PUT /api/patients/:id (prevents stale overwrites of allergies/alerts)
   if (
-    rawBody.expected_version !== undefined &&
-    rawBody.expected_version !== null &&
-    rawBody.expected_version !== ''
+    rawBody.expected_version === undefined ||
+    rawBody.expected_version === null ||
+    rawBody.expected_version === '' ||
+    typeof rawBody.expected_version === 'boolean'
   ) {
-    const expectedVersion = Number(rawBody.expected_version);
-    if (!Number.isInteger(expectedVersion) || expectedVersion !== existing.profile_version) {
-      res.status(409).json({
-        error:
-          'Este expediente fue modificado recientemente en otra vista o ventana. Recarga el perfil antes de guardar cambios.',
-        current_version: existing.profile_version,
-      });
-      return;
-    }
+    res.status(400).json({
+      error:
+        'Debes incluir expected_version (versión actual del expediente) para guardar cambios de forma segura.',
+      current_version: currentVersion,
+    });
+    return;
+  }
+  const expectedVersion = Number(rawBody.expected_version);
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    res.status(400).json({
+      error: 'El parámetro expected_version debe ser un número entero positivo.',
+      current_version: currentVersion,
+    });
+    return;
   }
 
   const { data, error } = parseAndValidatePatient(rawBody);
@@ -848,15 +842,77 @@ router.put('/:id', (req, res) => {
     return;
   }
 
+  const computeConflictingFields = (latest: PatientRecord): string[] => {
+    const watched: Array<keyof PatientRecord> = [
+      'apellidos',
+      'nombres',
+      'telefono',
+      'domicilio',
+      'estado_civil',
+      'religion',
+      'sexo',
+      'fecha_nacimiento',
+      'edad',
+      'ocupacion',
+      'peso_kg',
+      'estatura_cm',
+      'numero_calzado',
+      'responsable_nombre',
+      'responsable_telefono',
+      'responsable_parentesco',
+      'tiene_diabetes',
+      'diabetes_detalle',
+      'tiene_hipertension',
+      'hipertension_detalle',
+      'tiene_leucemia',
+      'leucemia_detalle',
+      'toma_anticoagulantes',
+      'anticoagulantes_detalle',
+      'alergias_medicamentos',
+      'operaciones',
+      'fracturas',
+      'otros_padecimientos',
+      'antecedentes_familiares',
+      'fuera_de_competencia',
+      'alerta_clinica_nota',
+      'es_recurrente',
+      'frecuencia_dias',
+      'es_vip',
+      'precio_congelado_vip',
+    ];
+    const diff: string[] = [];
+    for (const k of watched) {
+      const latestVal = latest[k] ?? null;
+      const incomingVal = (data as unknown as Record<string, unknown>)[k as string] ?? null;
+      if (String(latestVal ?? '') !== String(incomingVal ?? '')) {
+        diff.push(String(k));
+      }
+    }
+    return diff;
+  };
+
+  if (expectedVersion !== currentVersion) {
+    res.status(409).json({
+      error:
+        'Este expediente fue modificado recientemente en otra vista o ventana. Recarga el perfil antes de guardar cambios.',
+      current_version: currentVersion,
+      conflicting_fields: computeConflictingFields(existing),
+    });
+    return;
+  }
+
   // C07: Protect billing-owned saldo_pendiente and consent-owned whatsapp_opt_out
   // from stale routine demographic profile saves!
   data.saldo_pendiente = existing.saldo_pendiente;
-  data.whatsapp_opt_out = existing.whatsapp_opt_out;
+  data.whatsapp_opt_out = existing.whatsapp_opt_out ?? 0;
 
-  let nextVipManual = existing.vip_manual;
+  let nextVipManual = Number(existing.vip_manual ?? 0);
   if (rawBody.vip_manual !== undefined) {
     nextVipManual = toBooleanInt(rawBody.vip_manual);
-  } else if (data.es_vip === 1 && existing.es_vip !== 1) {
+  } else if (
+    data.es_vip === 1 &&
+    (existing.es_vip !== 1 || Number(existing.vip_review_needed ?? 0) === 1)
+  ) {
     nextVipManual = 1;
   } else if (data.es_vip === 0) {
     nextVipManual = 0;
@@ -881,7 +937,7 @@ router.put('/:id', (req, res) => {
       : 0;
   data.es_vip = nextVipManual === 1 || isAutoVipNow === 1 ? 1 : 0;
 
-  db.prepare(
+  const updateInfo = db.prepare(
     `UPDATE patients SET
       apellidos = @apellidos,
       nombres = @nombres,
@@ -920,10 +976,30 @@ router.put('/:id', (req, res) => {
       frecuencia_dias = @frecuencia_dias,
       es_vip = @es_vip,
       vip_manual = @vip_manual,
+      vip_review_needed = 0,
       precio_congelado_vip = @precio_congelado_vip,
       profile_version = COALESCE(profile_version, 1) + 1
-    WHERE id = @id`
-  ).run({ ...data, telefono_digits: normalizePhoneDigits(data.telefono), vip_manual: nextVipManual, id });
+    WHERE id = @id AND COALESCE(profile_version, 1) = @expected_version`
+  ).run({
+    ...data,
+    telefono_digits: normalizePhoneDigits(data.telefono),
+    vip_manual: nextVipManual,
+    expected_version: expectedVersion,
+    id,
+  });
+
+  if (updateInfo.changes === 0) {
+    const latest = db.prepare('SELECT * FROM patients WHERE id = ?').get(id) as
+      | PatientRecord
+      | undefined;
+    res.status(409).json({
+      error:
+        'Este expediente fue modificado recientemente en otra vista o ventana. Recarga el perfil antes de guardar cambios.',
+      current_version: Number(latest?.profile_version ?? currentVersion),
+      conflicting_fields: latest ? computeConflictingFields(latest) : [],
+    });
+    return;
+  }
 
   const cutoffs = getDateCutoffs();
   const updatedRow = db

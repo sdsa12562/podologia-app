@@ -334,6 +334,7 @@ async function runAuditV154Verification(): Promise<void> {
       const signRes = await fetch(`${baseUrl}/api/visits/${did}/sign`, {
         method: 'POST',
         headers: podHeaders,
+        body: JSON.stringify({ expected_revision: 1 }),
       });
       assert.strictEqual(signRes.status, 200);
     }
@@ -553,6 +554,7 @@ async function runAuditV154Verification(): Promise<void> {
     const blockedSign = await fetch(`${baseUrl}/api/visits/${ischDraft.id}/sign`, {
       method: 'POST',
       headers: podHeaders,
+      body: JSON.stringify({ expected_revision: 1 }),
     });
     assert.strictEqual(blockedSign.status, 400, 'Signing ischemic draft without disposition must return 400');
 
@@ -560,6 +562,7 @@ async function runAuditV154Verification(): Promise<void> {
       method: 'POST',
       headers: podHeaders,
       body: JSON.stringify({
+        expected_revision: 1,
         disposicion_clinica: 'Derivación urgente a angiología el mismo día',
       }),
     });
