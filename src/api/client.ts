@@ -670,13 +670,31 @@ export const apiClient = {
     await request(`/api/billing/services/${id}`, { method: 'DELETE' });
   },
 
-  async listTickets(params: { from?: string; to?: string; patient_id?: number } = {}): Promise<Ticket[]> {
+  async listTickets(
+    params: {
+      from?: string;
+      to?: string;
+      patient_id?: number;
+      estado?: 'activo' | 'cancelado' | 'all';
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<Ticket[]> {
     const sp = new URLSearchParams();
     if (params.from) sp.set('from', params.from);
     if (params.to) sp.set('to', params.to);
     if (params.patient_id) sp.set('patient_id', String(params.patient_id));
+    if (params.estado) sp.set('estado', params.estado);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
-    const data = await request<{ tickets: Ticket[] }>(`/api/billing/tickets${qs ? `?${qs}` : ''}`);
+    const data = await request<{
+      tickets: Ticket[];
+      total: number;
+      limit: number;
+      offset: number;
+      has_more: boolean;
+    }>(`/api/billing/tickets${qs ? `?${qs}` : ''}`);
     return data.tickets;
   },
 
@@ -703,15 +721,31 @@ export const apiClient = {
     return fetchAuthenticatedBlob(`/api/billing/tickets/${ticketId}/pdf`);
   },
 
-  async listDebtPayments(params: { from?: string; to?: string; patient_id?: number } = {}): Promise<DebtPayment[]> {
+  async listDebtPayments(
+    params: {
+      from?: string;
+      to?: string;
+      patient_id?: number;
+      estado?: 'activo' | 'revertido' | 'all';
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<DebtPayment[]> {
     const sp = new URLSearchParams();
     if (params.from) sp.set('from', params.from);
     if (params.to) sp.set('to', params.to);
     if (params.patient_id) sp.set('patient_id', String(params.patient_id));
+    if (params.estado) sp.set('estado', params.estado);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
-    const data = await request<{ payments: DebtPayment[] }>(
-      `/api/billing/debt-payments${qs ? `?${qs}` : ''}`
-    );
+    const data = await request<{
+      payments: DebtPayment[];
+      total: number;
+      limit: number;
+      offset: number;
+      has_more: boolean;
+    }>(`/api/billing/debt-payments${qs ? `?${qs}` : ''}`);
     return data.payments;
   },
 
@@ -729,14 +763,22 @@ export const apiClient = {
     });
   },
 
-  async listExpenses(params: { from?: string; to?: string } = {}): Promise<Expense[]> {
+  async listExpenses(
+    params: { from?: string; to?: string; limit?: number; offset?: number } = {}
+  ): Promise<Expense[]> {
     const sp = new URLSearchParams();
     if (params.from) sp.set('from', params.from);
     if (params.to) sp.set('to', params.to);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
-    const data = await request<{ expenses: Expense[] }>(
-      `/api/billing/expenses${qs ? `?${qs}` : ''}`
-    );
+    const data = await request<{
+      expenses: Expense[];
+      total: number;
+      limit: number;
+      offset: number;
+      has_more: boolean;
+    }>(`/api/billing/expenses${qs ? `?${qs}` : ''}`);
     return data.expenses;
   },
 

@@ -564,49 +564,103 @@ function normalizeVisitClinicalState(raw: string | null | undefined): 'firmada' 
   return 'firmada';
 }
 
-function hydrateVisit(visitRow: JoinedVisitRow): VisitWithDetails {
+const HYDRATE_CHUNK_SIZE = 400;
+
+/**
+ * P01: Batch-hydrates visit child rows (visit_photos, photo_comparisons, visit_amendments)
+ * in constant O(1) SQL queries per chunk instead of 3 queries per visit.
+ */
+function hydrateVisitsBatch(visitRows: JoinedVisitRow[]): VisitWithDetails[] {
+  if (visitRows.length === 0) {
+    return [];
+  }
+
   const db = getDb();
-  const photos = db
-    .prepare(
-      `SELECT *
-       FROM visit_photos
-       WHERE visit_id = ? AND patient_id = ?
-       ORDER BY
-         CASE momento WHEN 'antes' THEN 1 WHEN 'despues' THEN 2 ELSE 3 END ASC,
-         id ASC`
-    )
-    .all(visitRow.id, visitRow.patient_id) as VisitPhotoRecord[];
+  const visitPatientById = new Map<number, number>();
+  const visitIds: number[] = [];
+  for (const row of visitRows) {
+    if (!visitPatientById.has(row.id)) {
+      visitPatientById.set(row.id, row.patient_id);
+      visitIds.push(row.id);
+    }
+  }
 
-  const comparisons = db
-    .prepare('SELECT * FROM photo_comparisons WHERE visit_id = ? AND patient_id = ? ORDER BY id DESC')
-    .all(visitRow.id, visitRow.patient_id) as PhotoComparisonRecord[];
+  const photosByVisitId = new Map<number, VisitPhotoRecord[]>();
+  const comparisonsByVisitId = new Map<number, PhotoComparisonRecord[]>();
+  const amendmentsByVisitId = new Map<number, VisitAmendmentRecord[]>();
 
-  const amendments = db
-    .prepare(
-      `SELECT va.*, u.nombre_completo AS amended_by_name
-       FROM visit_amendments va
-       LEFT JOIN users u ON u.id = va.amended_by
-       WHERE va.visit_id = ?
-       ORDER BY va.id DESC`
-    )
-    .all(visitRow.id) as VisitAmendmentRecord[];
+  for (let start = 0; start < visitIds.length; start += HYDRATE_CHUNK_SIZE) {
+    const chunk = visitIds.slice(start, start + HYDRATE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
 
-  return {
+    const photoRows = db
+      .prepare(
+        `SELECT *
+         FROM visit_photos
+         WHERE visit_id IN (${placeholders})
+         ORDER BY
+           CASE momento WHEN 'antes' THEN 1 WHEN 'despues' THEN 2 ELSE 3 END ASC,
+           id ASC`
+      )
+      .all(...chunk) as VisitPhotoRecord[];
+    for (const p of photoRows) {
+      if (visitPatientById.get(p.visit_id) !== p.patient_id) continue;
+      const list = photosByVisitId.get(p.visit_id);
+      if (list) list.push(p);
+      else photosByVisitId.set(p.visit_id, [p]);
+    }
+
+    const compRows = db
+      .prepare(
+        `SELECT *
+         FROM photo_comparisons
+         WHERE visit_id IN (${placeholders})
+         ORDER BY id DESC`
+      )
+      .all(...chunk) as PhotoComparisonRecord[];
+    for (const c of compRows) {
+      if (visitPatientById.get(c.visit_id) !== c.patient_id) continue;
+      const list = comparisonsByVisitId.get(c.visit_id);
+      if (list) list.push(c);
+      else comparisonsByVisitId.set(c.visit_id, [c]);
+    }
+
+    const amendRows = db
+      .prepare(
+        `SELECT va.*, u.nombre_completo AS amended_by_name
+         FROM visit_amendments va
+         LEFT JOIN users u ON u.id = va.amended_by
+         WHERE va.visit_id IN (${placeholders})
+         ORDER BY va.id DESC`
+      )
+      .all(...chunk) as VisitAmendmentRecord[];
+    for (const a of amendRows) {
+      const list = amendmentsByVisitId.get(a.visit_id);
+      if (list) list.push(a);
+      else amendmentsByVisitId.set(a.visit_id, [a]);
+    }
+  }
+
+  return visitRows.map((visitRow) => ({
     ...visitRow,
     created_by_name: visitRow.created_by_name ?? null,
     created_by_role: visitRow.created_by_role ?? null,
     signed_by_name: visitRow.signed_by_name ?? null,
     amended_by_name: visitRow.amended_by_name ?? null,
     anulada_by_name: visitRow.anulada_by_name ?? null,
-    amendments,
+    amendments: amendmentsByVisitId.get(visitRow.id) ?? [],
     estado_clinico: normalizeVisitClinicalState(visitRow.estado_clinico),
     anulada: visitRow.anulada ? 1 : 0,
     procedimientos: parseStoredProcedures(visitRow.procedimientos_json),
     podograma: parseStoredPodograma(visitRow.podograma_json),
     pie_diabetico: parseStoredDiabeticAssessment(visitRow.pie_diabetico_json),
-    photos,
-    comparisons,
-  };
+    photos: photosByVisitId.get(visitRow.id) ?? [],
+    comparisons: comparisonsByVisitId.get(visitRow.id) ?? [],
+  }));
+}
+
+function hydrateVisit(visitRow: JoinedVisitRow): VisitWithDetails {
+  return hydrateVisitsBatch([visitRow])[0];
 }
 
 function getVisitById(visitId: number): VisitWithDetails | null {
@@ -650,7 +704,7 @@ router.get('/patients/:patientId/visits', (req, res) => {
     )
     .all(patientId) as JoinedVisitRow[];
 
-  const visits = rows.map(hydrateVisit);
+  const visits = hydrateVisitsBatch(rows);
   res.json({ visits });
 });
 

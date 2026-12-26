@@ -57,6 +57,17 @@ export function normalizeSpanish(value: unknown): string {
 }
 
 /**
+ * P03: Normalizes phone numbers by stripping all non-digit characters so
+ * punctuation ("555.555.5511", "(555) 555-5511") and country prefixes search consistently.
+ */
+export function normalizePhoneDigits(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.replace(/\D/g, '');
+}
+
+/**
  * Hashes a password with a per-user random salt using Node's built-in scrypt.
  */
 export function hashPassword(password: string): string {
@@ -98,6 +109,7 @@ CREATE TABLE IF NOT EXISTS patients (
   nombres TEXT NOT NULL,
   fecha_registro TEXT NOT NULL,
   telefono TEXT,
+  telefono_digits TEXT,
   domicilio TEXT,
   estado_civil TEXT,
   religion TEXT,
@@ -478,6 +490,8 @@ const PERFORMANCE_INDEXES_SQL = `
 -- Secondary performance indexes for 700+ patients / multi-year clinical scale
 CREATE INDEX IF NOT EXISTS idx_patients_archivado
   ON patients (archivado);
+CREATE INDEX IF NOT EXISTS idx_patients_telefono_digits
+  ON patients (telefono_digits);
 CREATE INDEX IF NOT EXISTS idx_risk_assessments_patient_fecha
   ON risk_assessments (patient_id, fecha DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_orthotic_orders_patient
@@ -914,9 +928,12 @@ export function initDb(
   db.pragma('foreign_keys = ON');
   db.pragma('synchronous = NORMAL');
 
-  // Custom deterministic function for instant Spanish accent-insensitive search
+  // Custom deterministic functions for instant Spanish accent-insensitive & normalized-phone search
   db.function('normalize_es', { deterministic: true }, (input: unknown) =>
     normalizeSpanish(input)
+  );
+  db.function('normalize_phone', { deterministic: true }, (input: unknown) =>
+    normalizePhoneDigits(input)
   );
 
   try {
@@ -1001,6 +1018,13 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!colNames.has('saldo_a_favor')) {
     db.exec('ALTER TABLE patients ADD COLUMN saldo_a_favor REAL NOT NULL DEFAULT 0');
   }
+  if (!colNames.has('telefono_digits')) {
+    db.exec('ALTER TABLE patients ADD COLUMN telefono_digits TEXT');
+  }
+  // P03: Keep telefono_digits backfilled in sync with normalize_phone(telefono)
+  db.exec(
+    "UPDATE patients SET telefono_digits = normalize_phone(telefono) WHERE telefono_digits IS NULL OR telefono_digits != normalize_phone(telefono)"
+  );
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
   const userColNames = new Set(userCols.map((c) => c.name));

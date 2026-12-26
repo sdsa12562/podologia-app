@@ -1,10 +1,11 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { logActivity } from '../audit';
 import { requireAuth } from '../auth';
 import {
   COMPLETED_VISIT_CONDITION,
   completedVisitSql,
   getDb,
+  normalizePhoneDigits,
   normalizeSpanish,
   validRiskAssessmentConditionSql,
 } from '../db';
@@ -371,17 +372,23 @@ router.get('/', (req, res) => {
 
   if (rawQuery.length > 0) {
     const normalized = normalizeSpanish(rawQuery);
-    const digitsOnly = rawQuery.replace(/\D/g, '');
+    const digitsOnly = normalizePhoneDigits(rawQuery);
     params.qLike = `%${normalized}%`;
 
     if (digitsOnly.length >= 2) {
       params.phoneLike = `%${digitsOnly}%`;
+      const phoneExpr = "COALESCE(p.telefono_digits, normalize_phone(p.telefono))";
+      let phonePredicate = `${phoneExpr} LIKE @phoneLike`;
+      if (digitsOnly.length >= 10) {
+        params.phoneTailLike = `%${digitsOnly.slice(-10)}%`;
+        phonePredicate = `(${phoneExpr} LIKE @phoneLike OR ${phoneExpr} LIKE @phoneTailLike)`;
+      }
       whereClauses.push(`(
         normalize_es(p.apellidos) LIKE @qLike
         OR normalize_es(p.nombres) LIKE @qLike
         OR normalize_es(p.apellidos || ' ' || p.nombres) LIKE @qLike
         OR normalize_es(p.nombres || ' ' || p.apellidos) LIKE @qLike
-        OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(p.telefono, ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE @phoneLike
+        OR ${phonePredicate}
       )`);
     } else {
       whereClauses.push(`(
@@ -486,9 +493,10 @@ router.get('/', (req, res) => {
 
 /**
  * Duplicate detection for Nuevo Paciente & OCR quick-create (~700 paper folders migration).
- * Checks normalized Spanish full name and phone digits (>= 7 digits).
+ * P03: Uses unified normalized phone digits (including Mexican +52/521 & punctuation handling)
+ * alongside normalized Spanish full name. Exposed at both /check-duplicate and /duplicates.
  */
-router.get('/check-duplicate', (req, res) => {
+const handleDuplicateCheck: RequestHandler = (req, res) => {
   const apellidos = typeof req.query.apellidos === 'string' ? req.query.apellidos.trim() : '';
   const nombres = typeof req.query.nombres === 'string' ? req.query.nombres.trim() : '';
   const telefono = typeof req.query.telefono === 'string' ? req.query.telefono.trim() : '';
@@ -497,7 +505,7 @@ router.get('/check-duplicate', (req, res) => {
   const normAp = normalizeSpanish(apellidos);
   const normNom = normalizeSpanish(nombres);
   const normFull = `${normAp} ${normNom}`.trim();
-  const phoneDigits = telefono.replace(/\D/g, '');
+  const phoneDigits = normalizePhoneDigits(telefono);
 
   if (normFull.length < 3 && phoneDigits.length < 7) {
     res.json({ duplicates: [] });
@@ -506,12 +514,13 @@ router.get('/check-duplicate', (req, res) => {
 
   const db = getDb();
   const allRows = db
-    .prepare('SELECT id, apellidos, nombres, telefono, fecha_registro FROM patients')
+    .prepare('SELECT id, apellidos, nombres, telefono, telefono_digits, fecha_registro FROM patients')
     .all() as {
     id: number;
     apellidos: string;
     nombres: string;
     telefono: string | null;
+    telefono_digits: string | null;
     fecha_registro: string;
   }[];
 
@@ -531,7 +540,10 @@ router.get('/check-duplicate', (req, res) => {
     const rNom = normalizeSpanish(row.nombres);
     const rFull = `${rAp} ${rNom}`.trim();
     const rReverse = `${rNom} ${rAp}`.trim();
-    const rDigits = (row.telefono || '').replace(/\D/g, '');
+    const rDigits =
+      row.telefono_digits && row.telefono_digits.length > 0
+        ? row.telefono_digits
+        : normalizePhoneDigits(row.telefono);
 
     let nameMatch = false;
     if (normAp.length >= 2 && normNom.length >= 2) {
@@ -550,14 +562,21 @@ router.get('/check-duplicate', (req, res) => {
 
     if (nameMatch || phoneMatch) {
       duplicates.push({
-        ...row,
+        id: row.id,
+        apellidos: row.apellidos,
+        nombres: row.nombres,
+        telefono: row.telefono,
+        fecha_registro: row.fecha_registro,
         matchReason: nameMatch && phoneMatch ? 'ambos' : nameMatch ? 'nombre' : 'telefono',
       });
     }
   }
 
-  res.json({ duplicates: duplicates.slice(0, 6) });
-});
+  res.json({ duplicates: duplicates.slice(0, 12) });
+};
+
+router.get('/check-duplicate', handleDuplicateCheck);
+router.get('/duplicates', handleDuplicateCheck);
 
 router.get('/:id/full-chart-pdf', async (req, res, next) => {
   try {
@@ -716,7 +735,7 @@ router.post('/', (req, res) => {
   const result = db
     .prepare(
       `INSERT INTO patients (
-        apellidos, nombres, fecha_registro, telefono, domicilio,
+        apellidos, nombres, fecha_registro, telefono, telefono_digits, domicilio,
         estado_civil, religion, sexo, edad, fecha_nacimiento, ocupacion,
         peso_kg, estatura_cm, numero_calzado,
         responsable_nombre, responsable_telefono, responsable_parentesco,
@@ -727,7 +746,7 @@ router.post('/', (req, res) => {
         es_recurrente, frecuencia_dias, es_vip, vip_manual, precio_congelado_vip,
         saldo_pendiente, whatsapp_opt_out
       ) VALUES (
-        @apellidos, @nombres, @fecha_registro, @telefono, @domicilio,
+        @apellidos, @nombres, @fecha_registro, @telefono, @telefono_digits, @domicilio,
         @estado_civil, @religion, @sexo, @edad, @fecha_nacimiento, @ocupacion,
         @peso_kg, @estatura_cm, @numero_calzado,
         @responsable_nombre, @responsable_telefono, @responsable_parentesco,
@@ -739,7 +758,7 @@ router.post('/', (req, res) => {
         @saldo_pendiente, @whatsapp_opt_out
       )`
     )
-    .run({ ...data, vip_manual: vipManual });
+    .run({ ...data, telefono_digits: normalizePhoneDigits(data.telefono), vip_manual: vipManual });
 
   const createdRow = db
     .prepare('SELECT * FROM patients WHERE id = ?')
@@ -868,6 +887,7 @@ router.put('/:id', (req, res) => {
       nombres = @nombres,
       fecha_registro = @fecha_registro,
       telefono = @telefono,
+      telefono_digits = @telefono_digits,
       domicilio = @domicilio,
       estado_civil = @estado_civil,
       religion = @religion,
@@ -903,7 +923,7 @@ router.put('/:id', (req, res) => {
       precio_congelado_vip = @precio_congelado_vip,
       profile_version = COALESCE(profile_version, 1) + 1
     WHERE id = @id`
-  ).run({ ...data, vip_manual: nextVipManual, id });
+  ).run({ ...data, telefono_digits: normalizePhoneDigits(data.telefono), vip_manual: nextVipManual, id });
 
   const cutoffs = getDateCutoffs();
   const updatedRow = db
@@ -1153,10 +1173,10 @@ router.post('/import-csv', (req, res) => {
 
   const insertStmt = db.prepare(`
     INSERT INTO patients (
-      apellidos, nombres, fecha_registro, telefono, domicilio, sexo, edad,
+      apellidos, nombres, fecha_registro, telefono, telefono_digits, domicilio, sexo, edad,
       tiene_diabetes, alergias_medicamentos, alerta_clinica_nota
     ) VALUES (
-      @apellidos, @nombres, @fecha_registro, @telefono, @domicilio, @sexo, @edad,
+      @apellidos, @nombres, @fecha_registro, @telefono, @telefono_digits, @domicilio, @sexo, @edad,
       @tiene_diabetes, @alergias_medicamentos, @alerta_clinica_nota
     )
   `);
@@ -1199,6 +1219,7 @@ router.post('/import-csv', (req, res) => {
         nombres,
         fecha_registro: todayIso,
         telefono: telClean || null,
+        telefono_digits: normalizePhoneDigits(telClean),
         domicilio: typeof r.domicilio === 'string' && r.domicilio.trim() ? r.domicilio.trim() : null,
         sexo: typeof r.sexo === 'string' && r.sexo.trim() ? r.sexo.trim() : null,
         edad,

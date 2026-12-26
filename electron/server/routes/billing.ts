@@ -183,27 +183,70 @@ function parseBreakdown(
   };
 }
 
-function hydrateTicket(
-  row: TicketRecord & {
-    patient_apellidos: string;
-    patient_nombres: string;
-    created_by_name?: string | null;
-    cancelado_by_name?: string | null;
-  }
-): TicketWithDetails {
-  const db = getDb();
-  const items = db
-    .prepare('SELECT * FROM ticket_items WHERE ticket_id = ? ORDER BY id ASC')
-    .all(row.id) as TicketItemRecord[];
+type JoinedTicketRow = TicketRecord & {
+  patient_apellidos: string;
+  patient_nombres: string;
+  created_by_name?: string | null;
+  cancelado_by_name?: string | null;
+};
 
-  return {
+const TICKET_HYDRATE_CHUNK_SIZE = 400;
+
+/**
+ * P01: Batch-hydrates ticket_items for a list of tickets in constant O(1) SQL queries per chunk
+ * instead of issuing 1 SELECT per ticket.
+ */
+function hydrateTicketsBatch(rows: JoinedTicketRow[]): TicketWithDetails[] {
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const db = getDb();
+  const ticketIds = Array.from(new Set(rows.map((r) => r.id)));
+  const itemsByTicketId = new Map<number, TicketItemRecord[]>();
+
+  for (let start = 0; start < ticketIds.length; start += TICKET_HYDRATE_CHUNK_SIZE) {
+    const chunk = ticketIds.slice(start, start + TICKET_HYDRATE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const itemRows = db
+      .prepare(
+        `SELECT *
+         FROM ticket_items
+         WHERE ticket_id IN (${placeholders})
+         ORDER BY ticket_id ASC, id ASC`
+      )
+      .all(...chunk) as TicketItemRecord[];
+    for (const item of itemRows) {
+      const list = itemsByTicketId.get(item.ticket_id);
+      if (list) list.push(item);
+      else itemsByTicketId.set(item.ticket_id, [item]);
+    }
+  }
+
+  return rows.map((row) => ({
     ...row,
     estado: row.estado === 'cancelado' ? 'cancelado' : 'activo',
     created_by_name: row.created_by_name ?? null,
     cancelado_by_name: row.cancelado_by_name ?? null,
     desglose_pago: parseBreakdown(row.desglose_pago_json, row.metodo_pago, row.monto_pagado),
-    items,
-  };
+    items: itemsByTicketId.get(row.id) ?? [],
+  }));
+}
+
+function hydrateTicket(row: JoinedTicketRow): TicketWithDetails {
+  return hydrateTicketsBatch([row])[0];
+}
+
+function parsePaginationParams(
+  query: Record<string, unknown>,
+  defaultLimit: number
+): { limit: number; offset: number } {
+  const rawLimit = typeof query.limit === 'string' ? Number(query.limit) : NaN;
+  const rawOffset = typeof query.offset === 'string' ? Number(query.offset) : NaN;
+  const limit =
+    Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(500, rawLimit) : defaultLimit;
+  const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  return { limit, offset };
 }
 
 function csvCell(val: unknown): string {
@@ -386,6 +429,8 @@ router.get('/tickets', (req, res) => {
   const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
   const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
   const patientIdRaw = typeof req.query.patient_id === 'string' ? Number(req.query.patient_id) : NaN;
+  const rawEstado = typeof req.query.estado === 'string' ? req.query.estado.trim().toLowerCase() : 'all';
+  const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, 150);
 
   const clauses: string[] = [];
   const params: Record<string, unknown> = {};
@@ -402,8 +447,18 @@ router.get('/tickets', (req, res) => {
     params.patientId = patientIdRaw;
     clauses.push('t.patient_id = @patientId');
   }
+  if (rawEstado === 'activo') {
+    clauses.push("COALESCE(t.estado, 'activo') != 'cancelado'");
+  } else if (rawEstado === 'cancelado') {
+    clauses.push("t.estado = 'cancelado'");
+  }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM tickets t ${whereSql}`)
+    .get(params) as { total: number };
+  const total = Number(countRow?.total ?? 0);
+
   const rows = db
     .prepare(
       `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
@@ -414,16 +469,18 @@ router.get('/tickets', (req, res) => {
        LEFT JOIN users cu ON cu.id = t.cancelado_by
        ${whereSql}
        ORDER BY t.fecha DESC, t.id DESC
-       LIMIT 150`
+       LIMIT @limit OFFSET @offset`
     )
-    .all(params) as (TicketRecord & {
-    patient_apellidos: string;
-    patient_nombres: string;
-    created_by_name?: string | null;
-    cancelado_by_name?: string | null;
-  })[];
+    .all({ ...params, limit, offset }) as JoinedTicketRow[];
 
-  res.json({ tickets: rows.map(hydrateTicket) });
+  const tickets = hydrateTicketsBatch(rows);
+  res.json({
+    tickets,
+    total,
+    limit,
+    offset,
+    has_more: offset + tickets.length < total,
+  });
 });
 
 router.post('/tickets', async (req, res, next) => {
@@ -1894,6 +1951,8 @@ router.get('/debt-payments', (req, res) => {
   const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
   const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
   const patientIdRaw = typeof req.query.patient_id === 'string' ? Number(req.query.patient_id) : NaN;
+  const rawEstado = typeof req.query.estado === 'string' ? req.query.estado.trim().toLowerCase() : 'all';
+  const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, 150);
 
   const clauses: string[] = [];
   const params: Record<string, unknown> = {};
@@ -1909,8 +1968,18 @@ router.get('/debt-payments', (req, res) => {
     params.patientId = patientIdRaw;
     clauses.push('d.patient_id = @patientId');
   }
+  if (rawEstado === 'activo') {
+    clauses.push("COALESCE(d.estado, 'activo') = 'activo'");
+  } else if (rawEstado === 'revertido') {
+    clauses.push("d.estado = 'revertido'");
+  }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM debt_payments d ${whereSql}`)
+    .get(params) as { total: number };
+  const total = Number(countRow?.total ?? 0);
+
   const payments = db
     .prepare(
       `SELECT d.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres
@@ -1918,11 +1987,17 @@ router.get('/debt-payments', (req, res) => {
        INNER JOIN patients p ON p.id = d.patient_id
        ${whereSql}
        ORDER BY d.fecha DESC, d.id DESC
-       LIMIT 150`
+       LIMIT @limit OFFSET @offset`
     )
-    .all(params) as DebtPaymentRecord[];
+    .all({ ...params, limit, offset }) as DebtPaymentRecord[];
 
-  res.json({ payments });
+  res.json({
+    payments,
+    total,
+    limit,
+    offset,
+    has_more: offset + payments.length < total,
+  });
 });
 
 router.post('/debt-payments', (req, res) => {
@@ -2214,6 +2289,7 @@ router.get('/expenses', (req, res) => {
   const db = getDb();
   const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : '';
   const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : '';
+  const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, 200);
 
   const clauses: string[] = [];
   const params: Record<string, unknown> = {};
@@ -2227,11 +2303,22 @@ router.get('/expenses', (req, res) => {
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const expenses = db
-    .prepare(`SELECT * FROM expenses ${whereSql} ORDER BY fecha DESC, id DESC LIMIT 200`)
-    .all(params) as ExpenseRecord[];
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM expenses ${whereSql}`)
+    .get(params) as { total: number };
+  const total = Number(countRow?.total ?? 0);
 
-  res.json({ expenses });
+  const expenses = db
+    .prepare(`SELECT * FROM expenses ${whereSql} ORDER BY fecha DESC, id DESC LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit, offset }) as ExpenseRecord[];
+
+  res.json({
+    expenses,
+    total,
+    limit,
+    offset,
+    has_more: offset + expenses.length < total,
+  });
 });
 
 router.post('/expenses', (req, res) => {
@@ -2521,7 +2608,7 @@ function computeCashRegisterData(from: string, to: string) {
 
   return {
     summary,
-    tickets: allTicketRows.map(hydrateTicket),
+    tickets: hydrateTicketsBatch(allTicketRows),
     debtPayments: debtRows,
     refunds,
     expenses: expenseRows,

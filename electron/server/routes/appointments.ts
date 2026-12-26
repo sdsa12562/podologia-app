@@ -184,6 +184,18 @@ router.get('/', (req, res) => {
 
   if (rawQuery) {
     params.qLike = `%${normalizeSpanish(rawQuery)}%`;
+    const digitsOnly = rawQuery.replace(/\D/g, '');
+    let phoneClause = "COALESCE(p.telefono, '') LIKE @qLike";
+    if (digitsOnly.length >= 2) {
+      params.phoneLike = `%${digitsOnly}%`;
+      if (digitsOnly.length >= 10) {
+        params.phoneTailLike = `%${digitsOnly.slice(-10)}%`;
+        phoneClause =
+          "(normalize_phone(COALESCE(p.telefono, '')) LIKE @phoneLike OR normalize_phone(COALESCE(p.telefono, '')) LIKE @phoneTailLike)";
+      } else {
+        phoneClause = "normalize_phone(COALESCE(p.telefono, '')) LIKE @phoneLike";
+      }
+    }
     baseClauses.push(`(
       normalize_es(COALESCE(p.apellidos, '')) LIKE @qLike
       OR normalize_es(COALESCE(p.nombres, '')) LIKE @qLike
@@ -191,7 +203,7 @@ router.get('/', (req, res) => {
       OR normalize_es(COALESCE(a.motivo, '')) LIKE @qLike
       OR normalize_es(COALESCE(a.notas, '')) LIKE @qLike
       OR normalize_es(COALESCE(a.external_notes, '')) LIKE @qLike
-      OR COALESCE(p.telefono, '') LIKE @qLike
+      OR ${phoneClause}
     )`);
   }
 
