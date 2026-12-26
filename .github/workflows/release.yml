@@ -84,7 +84,11 @@ jobs:
             'test:retest169',
             'test:closure1610',
             'test:closure1611',
-            'test:victory1612'
+            'test:victory1612',
+            'test:ui1613',
+            'test:windows1614',
+            'test:frontend1615',
+            'test:stabilize1616'
           )
           foreach ($s in $suites) {
             Write-Host "=== Running npm run $s ==="

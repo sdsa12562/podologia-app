@@ -7,6 +7,7 @@ export type WhatsAppInactiveScope = 'vip_recurrent' | 'all_1y';
 
 export interface WhatsAppBotConfig {
   enabled: boolean;
+  paused_by_restore?: boolean;
   phone_number_id: string;
   has_api_token: boolean;
   language: string;
@@ -90,8 +91,13 @@ const COST_ESTIMATE_MXN: Record<WhatsAppRuleType, number> = {
   inactive: 0.85,
 };
 
-const GRAPH_API_VERSION = 'v21.0';
+const GRAPH_API_VERSION = 'v25.0';
 let isSendingQueue = false;
+let isSchedulerSuspended = false;
+
+export function setWhatsAppSchedulerSuspended(suspended: boolean): void {
+  isSchedulerSuspended = suspended;
+}
 
 function getLocalTodayIso(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
@@ -180,6 +186,7 @@ export function getWhatsAppBotConfig(): WhatsAppBotConfig {
 
   return {
     enabled: getSetting('whatsapp_bot_enabled', '0') === '1',
+    paused_by_restore: getSetting('whatsapp_bot_paused_by_restore', '0') === '1',
     phone_number_id: getSetting('whatsapp_phone_number_id', '').trim(),
     has_api_token: getSetting('whatsapp_api_token', '').trim().length > 0,
     language: getSetting('whatsapp_language', 'es_MX').trim() || 'es_MX',
@@ -226,6 +233,9 @@ export function updateWhatsAppBotConfig(body: Record<string, unknown>): {
   };
 
   setBool('enabled', 'whatsapp_bot_enabled', 'bot_activo');
+  if (body.enabled === true || body.enabled === '1' || body.enabled === 1) {
+    setSetting('whatsapp_bot_paused_by_restore', '0');
+  }
   setStr('phone_number_id', 'whatsapp_phone_number_id', 'phone_number_id', 80);
   if (typeof body.api_token === 'string') {
     const trimmed = body.api_token.trim();
@@ -1006,6 +1016,16 @@ export async function runWhatsAppQueueNow(
   paused?: boolean;
   error?: string;
 }> {
+  if (isSchedulerSuspended) {
+    return {
+      sent: 0,
+      held: 0,
+      failed: 0,
+      skippedByLock: 0,
+      paused: true,
+      error: 'El bot de WhatsApp está suspendido temporalmente durante una restauración.',
+    };
+  }
   if (isSendingQueue) {
     return { sent: 0, held: 0, failed: 0, skippedByLock: 0, error: 'Ya hay un envío en curso.' };
   }
@@ -1056,9 +1076,55 @@ export async function runWhatsAppQueueNow(
     for (let idx = 0; idx < toSend.length; idx++) {
       const item = toSend[idx];
 
-      // W04: Re-check global bot pause at the top of EVERY iteration so pausing mid-run halts remaining sends immediately
+      // W04 + v1.6.16 #7: Re-check global bot pause, specific rule flag, and live daily/monthly caps
+      // before EVERY single message in the batch so mid-batch changes take effect immediately.
+      if (isSchedulerSuspended) {
+        skippedByPause = toSend.length - idx;
+        stoppedByPause = true;
+        break;
+      }
       const liveConfig = getWhatsAppBotConfig();
       if (!liveConfig.enabled) {
+        skippedByPause = toSend.length - idx;
+        stoppedByPause = true;
+        break;
+      }
+
+      const ruleStillEnabled =
+        item.rule_type === 'inactive'
+          ? liveConfig.rule_inactive
+          : item.rule_type === 'diabetes'
+            ? liveConfig.rule_diabetes
+            : item.rule_type === 'loyalty'
+              ? liveConfig.rule_loyalty
+              : item.rule_type === 'appointment_24h'
+                ? liveConfig.rule_appointment
+                : false;
+      if (!ruleStillEnabled) {
+        skippedByLock++;
+        continue;
+      }
+
+      const liveTodayCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM whatsapp_logs
+           WHERE status IN ('sent', 'held', 'pending', 'delivered')
+             AND rule_type != 'test'
+             AND substr(sent_at, 1, 10) = ?`
+        )
+        .get(todayIso) as { cnt: number };
+      const liveMonthCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM whatsapp_logs
+           WHERE status IN ('sent', 'held', 'pending', 'delivered')
+             AND rule_type != 'test'
+             AND substr(sent_at, 1, 7) = ?`
+        )
+        .get(todayIso.slice(0, 7)) as { cnt: number };
+      if (
+        Number(liveTodayCountRow?.cnt ?? 0) >= liveConfig.daily_cap ||
+        Number(liveMonthCountRow?.cnt ?? 0) >= liveConfig.monthly_cap
+      ) {
         skippedByPause = toSend.length - idx;
         stoppedByPause = true;
         break;
@@ -1320,6 +1386,7 @@ export async function runWhatsAppQueueNow(
  */
 export async function runScheduledWhatsAppBotIfNeeded(now = new Date()): Promise<void> {
   try {
+    if (isSchedulerSuspended) return;
     const config = getWhatsAppBotConfig();
     if (!config.enabled) return;
     if (!config.phone_number_id || !getSetting('whatsapp_api_token', '').trim()) return;

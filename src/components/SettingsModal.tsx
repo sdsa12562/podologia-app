@@ -46,6 +46,7 @@ import type {
   AccentColor,
   AppSettings,
   BackupFileInfo,
+  BackupInspectResult,
   DefaultStartPage,
   LoginBgMode,
   PdfStyle,
@@ -248,6 +249,9 @@ export function SettingsModal({
     label: string;
     filename?: string;
     zipPath?: string;
+    inspecting?: boolean;
+    inspectInfo?: BackupInspectResult | null;
+    inspectError?: string | null;
   } | null>(null);
   const [restoring, setRestoring] = useState(false);
 
@@ -288,7 +292,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.6.15');
+  const [appVersion, setAppVersion] = useState<string>('1.6.16');
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
@@ -1093,6 +1097,41 @@ export function SettingsModal({
     }
   }
 
+  async function openRestoreConfirm(target: {
+    label: string;
+    filename?: string;
+    zipPath?: string;
+  }) {
+    if (!isAdmin) return;
+    setPendingRestore({
+      ...target,
+      inspecting: true,
+      inspectInfo: null,
+      inspectError: null,
+    });
+    try {
+      const info = await apiClient.inspectBackup({
+        filename: target.filename,
+        zipPath: target.zipPath,
+      });
+      setPendingRestore((curr) =>
+        curr && curr.label === target.label
+          ? { ...curr, inspecting: false, inspectInfo: info, inspectError: null }
+          : curr
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo inspeccionar el archivo .zip seleccionado.';
+      setPendingRestore((curr) =>
+        curr && curr.label === target.label
+          ? { ...curr, inspecting: false, inspectInfo: null, inspectError: msg }
+          : curr
+      );
+    }
+  }
+
   async function handlePickExternalRestoreFile() {
     if (!isAdmin) return;
     setFeedback(null);
@@ -1105,14 +1144,14 @@ export function SettingsModal({
     }
     const zipPath = await window.podologiaAPI.selectRestoreFile();
     if (!zipPath) return;
-    setPendingRestore({
+    void openRestoreConfirm({
       label: zipPath,
       zipPath,
     });
   }
 
   async function handleConfirmRestore() {
-    if (!pendingRestore || !isAdmin) return;
+    if (!pendingRestore || !isAdmin || pendingRestore.inspecting || pendingRestore.inspectError) return;
     setRestoring(true);
     setFeedback(null);
     try {
@@ -1130,7 +1169,7 @@ export function SettingsModal({
           : '';
       setFeedback({
         type: 'success',
-        text: `Respaldo restaurado correctamente. Se guardó copia de seguridad previa: ${res.safetyBackupFilename}${warningsSuffix}`,
+        text: `Respaldo restaurado correctamente. El Bot de WhatsApp quedó pausado por seguridad (exclusiones y registros recientes conservados). Copia previa: ${res.safetyBackupFilename}${warningsSuffix}`,
       });
       onDataRestored();
     } catch (err) {
@@ -2267,14 +2306,16 @@ export function SettingsModal({
                   <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
                   <span>Actualizar</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleOpenDataFolder()}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-800 px-4 text-xs font-bold text-white hover:bg-slate-900"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  <span>Abrir en Explorador</span>
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenDataFolder()}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-800 px-4 text-xs font-bold text-white hover:bg-slate-900"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    <span>Abrir en Explorador</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2352,45 +2393,45 @@ export function SettingsModal({
               </div>
             </div>
 
-            {/* 1-click Backup Actions */}
-            <div className="mb-4 flex flex-wrap gap-3">
-              <button
-                type="button"
-                disabled={creatingBackup}
-                onClick={() => void handleCreateBackupNow(true)}
-                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
-              >
-                <Download className="h-5 w-5" />
-                <span>
-                  {creatingBackup
-                    ? 'Generando respaldo .zip...'
-                    : 'Crear respaldo ahora (Carpeta / USB)'}
-                </span>
-              </button>
+            {/* 1-click Backup Actions (Admin-only: prevents bulk PHI/DB exfiltration by assistant) */}
+            {isAdmin ? (
+              <div className="mb-4 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={creatingBackup}
+                  onClick={() => void handleCreateBackupNow(true)}
+                  className="inline-flex min-h-[50px] items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <Download className="h-5 w-5" />
+                  <span>
+                    {creatingBackup
+                      ? 'Generando respaldo .zip...'
+                      : 'Crear respaldo ahora (Carpeta / USB)'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={creatingBackup}
-                onClick={() => void handleCreateBackupNow(false)}
-                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-bold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-60"
-              >
-                <Database className="h-4 w-4" />
-                <span>Respaldo rápido en carpeta local</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={creatingBackup}
+                  onClick={() => void handleCreateBackupNow(false)}
+                  className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-bold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-60"
+                >
+                  <Database className="h-4 w-4" />
+                  <span>Respaldo rápido en carpeta local</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={downloadingDb}
-                onClick={() => void handleDownloadRawDatabase()}
-                className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition hover:bg-slate-100 disabled:opacity-60"
-              >
-                <Download className="h-4 w-4" />
-                <span>
-                  {downloadingDb ? 'Descargando .db...' : 'Descargar base de datos (.db)'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={downloadingDb}
+                  onClick={() => void handleDownloadRawDatabase()}
+                  className="inline-flex min-h-[50px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition hover:bg-slate-100 disabled:opacity-60"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>
+                    {downloadingDb ? 'Descargando .db...' : 'Descargar base de datos (.db)'}
+                  </span>
+                </button>
 
-              {isAdmin && (
                 <button
                   type="button"
                   disabled={restoring}
@@ -2400,8 +2441,16 @@ export function SettingsModal({
                   <Upload className="h-4 w-4" />
                   <span>Restaurar desde archivo .zip / USB</span>
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs font-semibold text-amber-950">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  Solo la podóloga (administradora) puede exportar respaldos completos, descargar la
+                  base de datos o restaurar copias de seguridad.
+                </span>
+              </div>
+            )}
 
             {/* Automatic Daily Schedule */}
             <div className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -2566,7 +2615,7 @@ export function SettingsModal({
                 </p>
                 {!isAdmin && (
                   <span className="text-xs font-semibold text-amber-700">
-                    Solo la Administradora puede restaurar respaldos
+                    Solo la Administradora puede exportar, descargar o restaurar respaldos
                   </span>
                 )}
               </div>
@@ -2599,32 +2648,34 @@ export function SettingsModal({
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={downloadingFilename === b.filename}
-                          onClick={() => void handleDownloadBackup(b.filename)}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>
-                            {downloadingFilename === b.filename ? 'Bajando...' : 'Descargar'}
-                          </span>
-                        </button>
                         {isAdmin && (
-                          <button
-                            type="button"
-                            disabled={restoring}
-                            onClick={() =>
-                              setPendingRestore({
-                                label: b.filename,
-                                filename: b.filename,
-                              })
-                            }
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            <span>Restaurar</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={downloadingFilename === b.filename}
+                              onClick={() => void handleDownloadBackup(b.filename)}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>
+                                {downloadingFilename === b.filename ? 'Bajando...' : 'Descargar'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={restoring}
+                              onClick={() =>
+                                void openRestoreConfirm({
+                                  label: b.filename,
+                                  filename: b.filename,
+                                })
+                              }
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Restaurar</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -3334,17 +3385,63 @@ export function SettingsModal({
                   ¿Confirmar restauración de respaldo?
                 </h3>
               </div>
-              <p className="text-sm text-slate-700">
-                Se reemplazará la base de datos (<span className="font-mono">podologia.db</span>) y
-                la carpeta de archivos (<span className="font-mono">uploads/</span>) con el
-                contenido de:
-              </p>
-              <p className="mt-2 break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-bold text-slate-900">
+              <p className="break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-bold text-slate-900">
                 {pendingRestore.label}
               </p>
+
+              {pendingRestore.inspecting ? (
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-600">
+                  <RefreshCw className="h-4 w-4 animate-spin text-emerald-600" />
+                  <span>Analizando contenido del paquete .zip...</span>
+                </div>
+              ) : pendingRestore.inspectError ? (
+                <div className="mt-3 rounded-xl border border-red-300 bg-red-50 px-3 py-2.5 text-xs font-bold text-red-800">
+                  {pendingRestore.inspectError}
+                </div>
+              ) : pendingRestore.inspectInfo ? (
+                <div className="mt-3 space-y-2">
+                  {pendingRestore.inspectInfo.mode === 'db_only' ? (
+                    <div className="rounded-xl border border-sky-300 bg-sky-50 px-3 py-2.5 text-xs text-sky-950">
+                      <p className="font-extrabold">Respaldo solo de base de datos (.db)</p>
+                      <p className="mt-0.5 leading-relaxed">
+                        Se reemplazará <span className="font-mono font-bold">podologia.db</span> y
+                        se conservarán intactas tus fotos y archivos actuales en{' '}
+                        <span className="font-mono font-bold">uploads/</span>.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                      <p className="font-extrabold">
+                        {pendingRestore.inspectInfo.mode === 'full'
+                          ? 'Respaldo completo (.db + uploads/)'
+                          : 'Respaldo legado con archivos (.db + uploads/)'}
+                      </p>
+                      <p className="mt-0.5 leading-relaxed">
+                        Se reemplazará la base de datos (
+                        <span className="font-mono font-bold">podologia.db</span>) y la carpeta de
+                        archivos (<span className="font-mono font-bold">uploads/</span>).
+                      </p>
+                    </div>
+                  )}
+                  <p className="text-[11px] font-medium text-slate-500">
+                    Tamaño: {formatBytes(pendingRestore.inspectInfo.sizeBytes)}
+                    {pendingRestore.inspectInfo.appVersion
+                      ? ` · Versión: v${pendingRestore.inspectInfo.appVersion}`
+                      : ''}
+                    {pendingRestore.inspectInfo.createdAt
+                      ? ` · Creado: ${formatDateTime(pendingRestore.inspectInfo.createdAt)}`
+                      : ''}
+                  </p>
+                </div>
+              ) : null}
+
               <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
                 Seguridad automática: Antes de restaurar, el sistema guardará un respaldo de
                 seguridad de los datos actuales.
+              </p>
+              <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900">
+                Por seguridad, el Bot automático de WhatsApp quedará pausado tras restaurar y se
+                conservarán las exclusiones de pacientes y registros recientes de envío.
               </p>
               <div className="mt-5 flex justify-end gap-3">
                 <button
@@ -3357,7 +3454,11 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  disabled={restoring}
+                  disabled={
+                    restoring ||
+                    Boolean(pendingRestore.inspecting) ||
+                    Boolean(pendingRestore.inspectError)
+                  }
                   onClick={() => void handleConfirmRestore()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-600 px-5 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
                 >

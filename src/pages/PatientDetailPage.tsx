@@ -468,11 +468,22 @@ export function PatientDetailPage({
     }
     const prevOptOut = Boolean(patient.whatsapp_opt_out === 1);
     const nextOptOut = Boolean(payload.whatsapp_opt_out);
-    let updated = await apiClient.updatePatient(patient.id, payload);
-    if (nextOptOut !== prevOptOut) {
-      updated = await apiClient.setPatientWhatsAppOptOut(patient.id, nextOptOut);
-    }
+    const updated = await apiClient.updatePatient(patient.id, payload);
+    // Commit the updated patient (and its incremented profile_version) immediately
+    // so retrying a failed opt-out call never hits a stale-version 409 Conflict.
     setPatient(updated);
+    if (nextOptOut !== prevOptOut) {
+      try {
+        const optUpdated = await apiClient.setPatientWhatsAppOptOut(patient.id, nextOptOut);
+        setPatient(optUpdated);
+      } catch (err) {
+        const detail =
+          err instanceof Error && err.message ? ` (${err.message})` : '';
+        throw new Error(
+          `Los datos del expediente se guardaron, pero falló actualizar la exclusión de WhatsApp${detail}. Pulsa Guardar de nuevo para reintentar.`
+        );
+      }
+    }
     setEditSection(null);
   }
 
@@ -495,35 +506,49 @@ export function PatientDetailPage({
 
   async function handleSaveVisit(
     payload: VisitPayload,
-    keepModalOpen = false
+    keepModalOpen = false,
+    existingVisitId?: number
   ): Promise<Visit | void> {
     if (!patient) {
       return;
     }
-    if (editingVisit) {
-      const updated = await apiClient.updateVisit(editingVisit.id, payload);
+    const targetVisitId = existingVisitId ?? editingVisit?.id ?? null;
+    if (targetVisitId) {
+      const updated = await apiClient.updateVisit(targetVisitId, payload);
       setVisits((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-      setEditingVisit(null);
       if (!keepModalOpen) {
+        setEditingVisit(null);
         setVisitModalOpen(false);
+      } else {
+        setEditingVisit(updated);
       }
-      const refreshedPatient = await apiClient.getPatient(patient.id);
-      setPatient(refreshedPatient);
+      try {
+        const refreshedPatient = await apiClient.getPatient(patient.id);
+        setPatient(refreshedPatient);
+      } catch {
+        // Non-fatal: visit is already persisted; keep modal state intact
+      }
       return updated;
     } else {
       const { visit } = await apiClient.createVisit(patient.id, {
         ...payload,
         appointment_id: linkedAppointmentId,
       });
-      setVisits((prev) => [visit, ...prev]);
-      const refreshedPatient = await apiClient.getPatient(patient.id);
-      setPatient(refreshedPatient);
+      setVisits((prev) => (prev.some((v) => v.id === visit.id) ? prev.map((v) => (v.id === visit.id ? visit : v)) : [visit, ...prev]));
       setExpandedVisitIds((prev) => new Set(prev).add(visit.id));
       setActiveTab('visits');
-      if (!keepModalOpen) {
+      setLinkedAppointmentId(null);
+      if (keepModalOpen) {
+        setEditingVisit(visit);
+      } else {
         setVisitModalOpen(false);
       }
-      setLinkedAppointmentId(null);
+      try {
+        const refreshedPatient = await apiClient.getPatient(patient.id);
+        setPatient(refreshedPatient);
+      } catch {
+        // Non-fatal: return the saved visit so VisitFormModal never retries as a duplicate create
+      }
       return visit;
     }
   }
@@ -756,6 +781,9 @@ export function PatientDetailPage({
           visit.fecha
         )} en Cuidando Tus Pies. ${procLine}${recLine}${refLine}Adjunto encontrarás el PDF completo.`;
         openWhatsAppChat(patient.telefono, msg);
+        toast.info('Recuerda adjuntar manualmente el PDF guardado en el chat de WhatsApp.');
+      } else if (alsoOpenWhatsApp && result.status === 'canceled') {
+        toast.info('Envío por WhatsApp cancelado: guarda el PDF primero para poder adjuntarlo.');
       }
     } catch (err) {
       setError(
@@ -1961,6 +1989,27 @@ export function PatientDetailPage({
                         photos={visit.photos}
                         comparisons={visit.comparisons ?? []}
                         canDelete={currentUser.role === 'podologa' && isDraft && !isVoided}
+                        photoConsentDeclined={(() => {
+                          const latestDigitalConsent = documents
+                            .filter(
+                              (d) =>
+                                d.tipo === 'consentimiento' &&
+                                d.firmado_digitalmente === 1 &&
+                                d.autoriza_fotos !== null &&
+                                d.autoriza_fotos !== undefined
+                            )
+                            .sort((a, b) => {
+                              const cmp = String(b.fecha_documento || '').localeCompare(
+                                String(a.fecha_documento || '')
+                              );
+                              return cmp !== 0 ? cmp : b.id - a.id;
+                            })[0];
+                          if (latestDigitalConsent) {
+                            return latestDigitalConsent.autoriza_fotos === 0;
+                          }
+                          return visit.foto_consent_status === 'declined';
+                        })()}
+                        onRequestNewConsent={() => setConsentModalOpen(true)}
                         onPhotosChanged={(nextPhotos) =>
                           handleVisitPhotosChanged(visit.id, nextPhotos)
                         }

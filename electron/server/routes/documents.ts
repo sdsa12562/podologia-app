@@ -564,10 +564,19 @@ router.post('/patients/:patientId/documents/consent', async (req, res, next) => 
     const info = db
       .prepare(
         `INSERT INTO documents (
-          patient_id, tipo, titulo, file_path, ocr_text, firmado_digitalmente, fecha_documento
-        ) VALUES (?, 'consentimiento', ?, ?, ?, 1, ?)`
+          patient_id, tipo, titulo, file_path, ocr_text, firmado_digitalmente,
+          autoriza_fotos, autoriza_publicidad, fecha_documento
+        ) VALUES (?, 'consentimiento', ?, ?, ?, 1, ?, ?, ?)`
       )
-      .run(patient.id, titulo, relativePath, searchableText, fechaDocumento);
+      .run(
+        patient.id,
+        titulo,
+        relativePath,
+        searchableText,
+        autorizaFotos ? 1 : 0,
+        autorizaPublicidad ? 1 : 0,
+        fechaDocumento
+      );
 
     const document = db
       .prepare('SELECT * FROM documents WHERE id = ?')

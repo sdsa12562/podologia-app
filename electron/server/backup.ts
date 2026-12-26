@@ -16,6 +16,10 @@ import {
   writeRestoreJournalAtomic,
   type RestoreJournalRecord,
 } from './db';
+import {
+  normalizeWhatsAppPhone,
+  setWhatsAppSchedulerSuspended,
+} from './services/whatsappBot';
 
 const SECRET_SETTING_KEYS = [
   'github_update_token',
@@ -45,6 +49,7 @@ export interface BackupMediaInventory {
 
 export interface BackupManifestMeta {
   app?: string;
+  appVersion?: string;
   schemaVersion?: number;
   createdAt?: string;
   sourceDataDir?: string;
@@ -1233,6 +1238,106 @@ function cleanupStaleRestoreBackups(
  * - Atomic recoverable rename-swap with exact generation pairing & automatic rollback
  * - B04 non-fatal post-commit cleanup returning `cleanupWarnings[]` so locked temp files never mask a committed restore
  */
+export interface BackupInspectResult {
+  mode: 'full' | 'db_only' | 'legacy';
+  hasUploads: boolean;
+  createdAt: string | null;
+  appVersion: string | null;
+  filename: string;
+  sizeBytes: number;
+}
+
+/**
+ * v1.6.16 #14: Read-only inspection of a backup .zip before confirmation so the UI can
+ * accurately describe whether live uploads/ will be preserved (db_only) or replaced (full).
+ */
+export function inspectBackupZip(options: {
+  dataDir?: string;
+  filename?: string;
+  zipPath?: string;
+}): BackupInspectResult {
+  const dataDir = options.dataDir ?? getDataDir();
+  let targetZipPath = '';
+  if (options.filename && options.filename.trim()) {
+    const safeName = path.basename(options.filename.trim());
+    if (!safeName.toLowerCase().endsWith('.zip')) {
+      throw new Error('Archivo de respaldo inválido.');
+    }
+    targetZipPath = path.join(getBackupsDir(dataDir), safeName);
+  } else if (options.zipPath && options.zipPath.trim()) {
+    targetZipPath = path.resolve(options.zipPath.trim());
+  } else {
+    throw new Error('Debes indicar un archivo de respaldo (.zip) para inspeccionar.');
+  }
+
+  if (!fs.existsSync(targetZipPath)) {
+    throw new Error('El archivo de respaldo (.zip) seleccionado no existe.');
+  }
+  const st = fs.statSync(targetZipPath);
+  verifyZipMagicHeader(targetZipPath);
+
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-inspect-stage-'));
+  try {
+    extractZipToFolder(targetZipPath, stageDir);
+
+    let backupRootDir = stageDir;
+    let extractedDbPath = path.join(stageDir, 'podologia.db');
+    if (!fs.existsSync(extractedDbPath)) {
+      const subDirs = fs
+        .readdirSync(stageDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory());
+      for (const sub of subDirs) {
+        const candidate = path.join(stageDir, sub.name, 'podologia.db');
+        if (fs.existsSync(candidate)) {
+          backupRootDir = path.join(stageDir, sub.name);
+          extractedDbPath = candidate;
+          break;
+        }
+      }
+    }
+    if (!fs.existsSync(extractedDbPath)) {
+      throw new Error(
+        'El archivo .zip seleccionado no contiene un respaldo válido (falta podologia.db).'
+      );
+    }
+
+    const metaPath = path.join(backupRootDir, 'backup-meta.json');
+    let parsedMeta: BackupManifestMeta | null = null;
+    if (fs.existsSync(metaPath)) {
+      try {
+        parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupManifestMeta;
+      } catch {
+        throw new Error(
+          'El archivo backup-meta.json dentro del respaldo está dañado y no se puede leer.'
+        );
+      }
+    }
+
+    const mode: 'full' | 'db_only' | 'legacy' =
+      parsedMeta?.mode === 'full'
+        ? 'full'
+        : parsedMeta?.mode === 'db_only'
+          ? 'db_only'
+          : 'legacy';
+    const hasUploads = fs.existsSync(path.join(backupRootDir, 'uploads'));
+
+    return {
+      mode,
+      hasUploads,
+      createdAt: typeof parsedMeta?.createdAt === 'string' ? parsedMeta.createdAt : null,
+      appVersion: typeof parsedMeta?.appVersion === 'string' ? parsedMeta.appVersion : null,
+      filename: path.basename(targetZipPath),
+      sizeBytes: st.size,
+    };
+  } finally {
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup errors
+    }
+  }
+}
+
 export async function restoreFromBackupZip(
   zipPath: string,
   dataDir = getDataDir(),
@@ -1246,6 +1351,8 @@ export async function restoreFromBackupZip(
   const cleanupWarnings: string[] = [];
   let committed = false;
 
+  // v1.6.16 #5: Suspend automated WhatsApp Bot scheduling during the entire restore window
+  setWhatsAppSchedulerSuspended(true);
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-restore-stage-'));
   try {
     extractZipToFolder(resolvedZip, stageDir);
@@ -1338,6 +1445,48 @@ export async function restoreFromBackupZip(
       if (existing) {
         preservedDeviceSecrets.set(key, existing);
       }
+    }
+
+    // v1.6.16 #5: Snapshot live WhatsApp opt-outs & sent/held/skipped send logs BEFORE closeDb()
+    // so restoring an older ZIP never resurrects an active bot, erases newer opt-outs, or repeats sent reminders.
+    const preservedOptOutIds = new Set<number>();
+    const preservedOptOutPhones = new Set<string>();
+    interface PreservedWhatsAppLog {
+      patient_id: number | null;
+      patient_name: string | null;
+      phone: string;
+      rule_type: string;
+      cycle_key: string;
+      template_name: string;
+      status: string;
+      provider_status: string | null;
+      meta_message_id: string | null;
+      estimated_cost_mxn: number;
+      sent_at: string;
+    }
+    let preservedWhatsAppLogs: PreservedWhatsAppLog[] = [];
+    try {
+      const liveDb = getDb();
+      const optOutRows = liveDb
+        .prepare('SELECT id, telefono FROM patients WHERE COALESCE(whatsapp_opt_out, 0) = 1')
+        .all() as { id: number; telefono: string | null }[];
+      for (const r of optOutRows) {
+        preservedOptOutIds.add(r.id);
+        const norm = normalizeWhatsAppPhone(r.telefono);
+        if (norm) preservedOptOutPhones.add(norm);
+      }
+
+      preservedWhatsAppLogs = liveDb
+        .prepare(
+          `SELECT patient_id, patient_name, phone, rule_type, cycle_key, template_name,
+                  status, provider_status, meta_message_id,
+                  COALESCE(estimated_cost_mxn, 0) AS estimated_cost_mxn, sent_at
+           FROM whatsapp_logs
+           WHERE status IN ('sent', 'held', 'pending', 'delivered', 'skipped')`
+        )
+        .all() as PreservedWhatsAppLog[];
+    } catch {
+      // Defensive: live DB might not have WhatsApp tables yet on very old installs
     }
 
     // Create automatic safety snapshot before touching live data
@@ -1456,7 +1605,98 @@ export async function restoreFromBackupZip(
         }
       }
 
-      // 6. B01: Mark journal 'committed' ONLY after DB + uploads copied & initDb verified!
+      // v1.6.16 #5: Persist WhatsApp Bot safety pause & reconcile newer opt-outs and send history
+      // BEFORE marking restore journal 'committed' so neither scheduled ticks nor relaunch can replay messages.
+      setSetting('whatsapp_bot_enabled', '0');
+      setSetting('whatsapp_bot_paused_by_restore', '1');
+
+      try {
+        const restoredDb = getDb();
+        const reconcileTx = restoredDb.transaction(() => {
+          // 1) Reconcile patient opt-outs by exact ID and normalized E.164 phone
+          const markOptOut = restoredDb.prepare(
+            'UPDATE patients SET whatsapp_opt_out = 1 WHERE id = ?'
+          );
+          for (const pid of preservedOptOutIds) {
+            markOptOut.run(pid);
+          }
+          const restoredPatients = restoredDb
+            .prepare('SELECT id, telefono, COALESCE(whatsapp_opt_out, 0) AS whatsapp_opt_out FROM patients')
+            .all() as { id: number; telefono: string | null; whatsapp_opt_out: number }[];
+          const restoredIdSet = new Set<number>();
+          const restoredPhoneToId = new Map<string, number>();
+          for (const rp of restoredPatients) {
+            restoredIdSet.add(rp.id);
+            const norm = normalizeWhatsAppPhone(rp.telefono);
+            if (norm) {
+              if (!restoredPhoneToId.has(norm)) restoredPhoneToId.set(norm, rp.id);
+              if (preservedOptOutPhones.has(norm) && rp.whatsapp_opt_out !== 1) {
+                markOptOut.run(rp.id);
+              }
+            }
+          }
+
+          // 2) Reconcile newer whatsapp_logs so previously sent/held/skipped reminders are never repeated
+          const existsStmt = restoredDb.prepare(
+            `SELECT id FROM whatsapp_logs
+             WHERE rule_type = ?
+               AND cycle_key = ?
+               AND status IN ('sent', 'held', 'pending', 'delivered', 'skipped')
+               AND (
+                 (? IS NOT NULL AND patient_id = ?)
+                 OR phone = ?
+               )
+             LIMIT 1`
+          );
+          const insertLogStmt = restoredDb.prepare(
+            `INSERT INTO whatsapp_logs (
+               patient_id, patient_name, phone, rule_type, cycle_key, template_name,
+               status, provider_status, meta_message_id, estimated_cost_mxn, sent_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          );
+
+          for (const log of preservedWhatsAppLogs) {
+            let resolvedPatientId: number | null = null;
+            if (log.patient_id !== null && restoredIdSet.has(log.patient_id)) {
+              resolvedPatientId = log.patient_id;
+            } else {
+              const normPhone = normalizeWhatsAppPhone(log.phone) ?? log.phone;
+              const matchedByPhone = restoredPhoneToId.get(normPhone);
+              if (matchedByPhone !== undefined) {
+                resolvedPatientId = matchedByPhone;
+              }
+            }
+
+            const already = existsStmt.get(
+              log.rule_type,
+              log.cycle_key,
+              resolvedPatientId,
+              resolvedPatientId,
+              log.phone
+            );
+            if (!already) {
+              insertLogStmt.run(
+                resolvedPatientId,
+                log.patient_name,
+                log.phone,
+                log.rule_type,
+                log.cycle_key,
+                log.template_name,
+                log.status,
+                log.provider_status,
+                log.meta_message_id,
+                log.estimated_cost_mxn,
+                log.sent_at
+              );
+            }
+          }
+        });
+        reconcileTx();
+      } catch (reconcileErr) {
+        console.warn('[backup] Non-fatal warning reconciling WhatsApp opt-outs/logs after restore:', reconcileErr);
+      }
+
+      // 6. B01: Mark journal 'committed' ONLY after DB + uploads copied, initDb verified & WhatsApp safety persisted!
       writeRestoreJournalAtomic(dataDir, { ...journalRecord, stage: 'committed' });
       committed = true;
     } catch (swapErr) {
@@ -1614,6 +1854,7 @@ export async function restoreFromBackupZip(
       cleanupWarnings,
     };
   } finally {
+    setWhatsAppSchedulerSuspended(false);
     // B04: Non-fatal stageDir cleanup — a Windows lock here MUST NEVER throw after commit or mask a prior error!
     try {
       if (options?._testFailStageCleanup) {

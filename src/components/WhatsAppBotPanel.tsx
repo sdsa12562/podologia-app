@@ -80,7 +80,7 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
   const [testTemplate, setTestTemplate] = useState('recordatorio_regreso');
   const [sendingTest, setSendingTest] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
 
@@ -195,11 +195,21 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
         sample_name: 'Dinorah',
       });
       setData((prev) => (prev ? { ...prev, logs: res.logs } : prev));
-      setTestFeedback({
-        type: 'success',
-        text: `¡Mensaje de prueba enviado con éxito a +${res.phone} usando "${res.templateName}"! Revisa tu WhatsApp.`,
-      });
-      toast.success('Mensaje de prueba enviado a WhatsApp.');
+      if (res.isHeld || res.providerStatus === 'held_for_quality_assessment') {
+        setTestFeedback({
+          type: 'warning',
+          text: `En revisión de Meta (held_for_quality_assessment): Meta retuvo temporalmente el mensaje para +${res.phone} para evaluación de calidad y aún no ha sido entregado. Revisa tu cuenta de Meta o tu WhatsApp antes de activar el bot.`,
+        });
+        toast.warning(
+          'Mensaje de prueba retenido por Meta para evaluación de calidad (aún no entregado).'
+        );
+      } else {
+        setTestFeedback({
+          type: 'success',
+          text: `Solicitud aceptada por Meta para +${res.phone} usando "${res.templateName}". Verifica que el mensaje realmente llegue a tu celular antes de activar el bot.`,
+        });
+        toast.info('Solicitud aceptada por Meta. Verifica que llegue a tu WhatsApp.');
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'No se pudo enviar el mensaje de prueba.';
@@ -406,6 +416,22 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
               </p>
               <p className="mt-0.5 text-[10px] leading-tight text-slate-500">
                 {stats.schedule_note}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {config?.paused_by_restore && !config?.enabled && (
+          <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-extrabold">
+                Bot pausado automáticamente por seguridad tras restaurar un respaldo
+              </p>
+              <p className="mt-0.5 leading-relaxed text-amber-900">
+                Se conservaron las exclusiones de WhatsApp de tus pacientes y el historial reciente
+                de envíos para evitar reenvíos duplicados. Revisa la cola antes de volver a
+                activarlo.
               </p>
             </div>
           </div>
@@ -634,7 +660,9 @@ export function WhatsAppBotPanel({ onEnabledChange }: WhatsAppBotPanelProps) {
             className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
               testFeedback.type === 'success'
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                : 'border-red-300 bg-red-50 text-red-800'
+                : testFeedback.type === 'warning'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-red-300 bg-red-50 text-red-800'
             }`}
           >
             {testFeedback.text}

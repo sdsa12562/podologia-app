@@ -429,13 +429,84 @@ export function validateClinicalImageBuffer(
   return result;
 }
 
+export type PhotoConsentStatus = 'permitted' | 'declined' | 'unknown';
+
+/**
+ * Resolves the effective clinical photo permission for a patient / consultation using
+ * 3-state semantics:
+ * - 'permitted': explicit digital consent authorized clinical photos (autoriza_fotos = 1)
+ * - 'declined': explicit digital consent declined clinical photos (autoriza_fotos = 0)
+ * - 'unknown': historical / scanned consent or legacy patient without structured digital flag
+ *
+ * When a patient signs a newer digital consent after a visit was created, the newer consent
+ * prevails so a patient who later grants (or revokes) permission takes effect cleanly.
+ */
+export function resolveEffectivePhotoConsentStatus(
+  db: Database.Database,
+  patientId: number,
+  visitConsentDocId?: number | null
+): PhotoConsentStatus {
+  const latestDigitalConsent = db
+    .prepare(
+      `SELECT id, autoriza_fotos
+       FROM documents
+       WHERE patient_id = ?
+         AND tipo = 'consentimiento'
+         AND firmado_digitalmente = 1
+         AND autoriza_fotos IS NOT NULL
+       ORDER BY id DESC
+       LIMIT 1`
+    )
+    .get(patientId) as { id: number; autoriza_fotos: number } | undefined;
+
+  let effectiveFlag: number | null = null;
+
+  if (visitConsentDocId && Number.isInteger(visitConsentDocId) && visitConsentDocId > 0) {
+    const visitConsent = db
+      .prepare(
+        `SELECT id, autoriza_fotos
+         FROM documents
+         WHERE id = ?
+           AND patient_id = ?
+           AND tipo = 'consentimiento'
+           AND firmado_digitalmente = 1
+           AND autoriza_fotos IS NOT NULL
+         LIMIT 1`
+      )
+      .get(visitConsentDocId, patientId) as { id: number; autoriza_fotos: number } | undefined;
+
+    if (latestDigitalConsent && (!visitConsent || latestDigitalConsent.id >= visitConsent.id)) {
+      effectiveFlag = latestDigitalConsent.autoriza_fotos;
+    } else if (visitConsent) {
+      effectiveFlag = visitConsent.autoriza_fotos;
+    }
+  } else if (latestDigitalConsent) {
+    effectiveFlag = latestDigitalConsent.autoriza_fotos;
+  }
+
+  if (effectiveFlag === 0) return 'declined';
+  if (effectiveFlag === 1) return 'permitted';
+  return 'unknown';
+}
+
 export type VisitPhotoPolicyResult =
-  | { ok: true; visit: { id: number; patient_id: number; anulada: number } }
+  | {
+      ok: true;
+      visit: {
+        id: number;
+        patient_id: number;
+        anulada: number;
+        consent_document_id?: number | null;
+        foto_consent_status?: PhotoConsentStatus | null;
+      };
+    }
   | { ok: false; status: number; error: string };
 
 /**
- * C13: Shared visit photo-attachment policy check used by desktop uploads AND Wi-Fi mobile bridge.
- * Verifies the visit exists, belongs to expectedPatientId (when provided), and is NOT voided (`anulada = 1`).
+ * C13 + v1.6.16: Shared visit photo-attachment policy check used by desktop uploads,
+ * photo comparisons AND Wi-Fi mobile bridge.
+ * Verifies the visit exists, belongs to expectedPatientId (when provided), is NOT voided
+ * (`anulada = 1`), and respects explicit photo consent (`autoriza_fotos = 0` -> HTTP 403).
  */
 export function assertVisitAcceptsPhotos(
   db: Database.Database,
@@ -443,8 +514,20 @@ export function assertVisitAcceptsPhotos(
   expectedPatientId?: number
 ): VisitPhotoPolicyResult {
   const visit = db
-    .prepare('SELECT id, patient_id, COALESCE(anulada, 0) AS anulada FROM visits WHERE id = ?')
-    .get(visitId) as { id: number; patient_id: number; anulada: number } | undefined;
+    .prepare(
+      `SELECT id, patient_id, COALESCE(anulada, 0) AS anulada,
+              consent_document_id, foto_consent_status
+       FROM visits WHERE id = ?`
+    )
+    .get(visitId) as
+    | {
+        id: number;
+        patient_id: number;
+        anulada: number;
+        consent_document_id: number | null;
+        foto_consent_status: PhotoConsentStatus | null;
+      }
+    | undefined;
 
   if (!visit) {
     return { ok: false, status: 404, error: 'No se encontró la consulta clínica solicitada.' };
@@ -459,5 +542,23 @@ export function assertVisitAcceptsPhotos(
       error: 'No se pueden adjuntar fotografías a una consulta clínica que ya fue anulada.',
     };
   }
+
+  const effectiveConsent = resolveEffectivePhotoConsentStatus(
+    db,
+    visit.patient_id,
+    visit.consent_document_id
+  );
+  if (
+    effectiveConsent === 'declined' ||
+    (effectiveConsent === 'unknown' && visit.foto_consent_status === 'declined')
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'El paciente no autorizó fotografías clínicas en su carta de consentimiento. Firma una nueva carta con autorización de fotos para adjuntar imágenes.',
+    };
+  }
+
   return { ok: true, visit };
 }

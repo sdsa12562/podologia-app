@@ -108,6 +108,7 @@ export function CartaConsentimientoPage({
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
   const [autorizaFotos, setAutorizaFotos] = useState(false);
+  const [autorizaPublicidad, setAutorizaPublicidad] = useState(false);
   const [referencias, setReferencias] = useState('');
   const [lastSavedDoc, setLastSavedDoc] = useState<PatientDocument | null>(null);
 
@@ -170,6 +171,7 @@ export function CartaConsentimientoPage({
     setFirmanteNombre(isMinor ? (p.responsable_nombre || '') : `${p.nombres} ${p.apellidos}`);
     setFirmanteParentesco(isMinor ? (p.responsable_parentesco || 'Padre / Madre / Tutor') : '');
     setAutorizaFotos(false);
+    setAutorizaPublicidad(false);
   }
 
   function handleSignerTypeChange(nextType: 'paciente' | 'responsable') {
@@ -282,7 +284,7 @@ export function CartaConsentimientoPage({
         procedimiento: procedureSummary,
         riesgos_explicados: riesgosExplicados.trim(),
         autoriza_fotos: autorizaFotos,
-        autoriza_publicidad: autorizaFotos,
+        autoriza_publicidad: autorizaFotos && autorizaPublicidad,
         firmante_tipo: firmanteTipo,
         firmante_nombre: firmanteNombre.trim(),
         firmante_parentesco: firmanteTipo === 'responsable' ? firmanteParentesco.trim() : undefined,
@@ -302,6 +304,7 @@ export function CartaConsentimientoPage({
       setMasajeDetalle('');
       setReferencias('');
       setAutorizaFotos(false);
+      setAutorizaPublicidad(false);
       setPatientSigUrl(null);
       setPatientSigConfirmed(false);
       setProfSigUrl(null);
@@ -821,31 +824,58 @@ export function CartaConsentimientoPage({
             </div>
 
             {/* SECTION B: Separate Optional Photo / Video Authorization (WITH checkbox — check or leave unchecked) */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-4">
-              <p className="mb-2.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
-                B. Permiso opcional de fotografías y video clínico
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                B. Permisos opcionales de fotografías clínicas y difusión
               </p>
               <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs leading-relaxed text-slate-800 transition hover:border-emerald-400 hover:bg-emerald-50/40">
                 <input
                   type="checkbox"
                   checked={autorizaFotos}
-                  onChange={(e) => setAutorizaFotos(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAutorizaFotos(checked);
+                    if (!checked) setAutorizaPublicidad(false);
+                  }}
                   className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                 />
                 <div className="space-y-1">
                   <p className="font-bold text-slate-900">
-                    Autorizo la toma de evidencias fotográficas o en video clínico (Antes y Después)
+                    Autorizo fotografías o video clínico en mi expediente (Antes y Después)
                   </p>
                   <p className="text-slate-600">
                     Al marcar esta casilla autorizo recabar fotografías o video únicamente de la
-                    zona tratada para documentar la evolución de mi tratamiento en el expediente
-                    clínico, así como su uso discreto con fines educativos, informativos o de
-                    difusión de servicios manteniendo en todo momento la confidencialidad absoluta de
-                    mi identidad.{' '}
+                    zona tratada para documentar la evolución clínica en mi expediente.{' '}
                     <span className="font-semibold text-slate-700">
                       (Si no deseas autorizar fotografías, deja esta casilla desmarcada; esto no
                       impide recibir tu atención clínica).
                     </span>
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 rounded-xl border border-slate-200 p-3.5 text-xs leading-relaxed transition ${
+                  autorizaFotos
+                    ? 'cursor-pointer bg-slate-50/70 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40'
+                    : 'cursor-not-allowed bg-slate-100/70 text-slate-500 opacity-70'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!autorizaFotos}
+                  checked={autorizaFotos && autorizaPublicidad}
+                  onChange={(e) => setAutorizaPublicidad(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 disabled:opacity-50"
+                />
+                <div className="space-y-1">
+                  <p className="font-bold text-slate-900">
+                    Permiso adicional (opcional): uso informativo, educativo o de difusión anónima
+                  </p>
+                  <p className="text-slate-600">
+                    Autorizo de manera independiente el uso discreto de las fotografías de la zona
+                    tratada con fines educativos, informativos o de difusión de servicios, sin
+                    revelar jamás mi rostro ni datos personales.
                   </p>
                 </div>
               </label>

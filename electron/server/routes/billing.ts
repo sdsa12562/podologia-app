@@ -690,6 +690,7 @@ router.post('/tickets', async (req, res, next) => {
     }
 
     const notas = typeof body.notas === 'string' ? body.notas.trim() : '';
+    const usarSaldoAFavor = body.usar_saldo_a_favor === true || body.usar_saldo_a_favor === 1;
 
     // F12 Step 1: Role-level RBAC checks (independent of live catalog prices & mutable state)
     const isAdmin = req.user?.role === 'podologa';
@@ -740,6 +741,7 @@ router.post('/tickets', async (req, res, next) => {
               })),
               descuento_cents: rawDiscountCents,
               uso_recompensa_lealtad: usoRecompensa ? 1 : 0,
+              usar_saldo_a_favor: usarSaldoAFavor ? 1 : 0,
               monto_pagado_cents: rawPaidCents,
               metodo_pago: metodoPago,
               desglose_pago_cents: rawDesgloseCents,
@@ -911,17 +913,23 @@ router.post('/tickets', async (req, res, next) => {
       }
     }
 
-    // F13: Exact integer-centavo totals
+    // F13 + v1.6.16 #12: Exact integer-centavo totals with optional saldo_a_favor application.
+    // Applied saldo_a_favor reduces net due BEFORE new cash collected (monto_pagado), keeping
+    // previously collected credit strictly separate from new Cash Register inflows.
     const subtotalCents = validatedItems.reduce((sum, i) => sum + i.subtotal_cents, 0);
     const descuentoCents = Math.min(subtotalCents, rawDiscountCents);
     const totalCents = Math.max(0, subtotalCents - descuentoCents);
+    const availableCreditCents = Math.max(0, dbAmountToCents(patient.saldo_a_favor));
+    const appliedCreditCents = usarSaldoAFavor ? Math.min(availableCreditCents, totalCents) : 0;
+    const netDueCents = Math.max(0, totalCents - appliedCreditCents);
     const montoPagadoCents =
-      rawPaidCents !== null ? Math.min(totalCents, rawPaidCents) : totalCents;
-    const saldoGeneradoCents = Math.max(0, totalCents - montoPagadoCents);
+      rawPaidCents !== null ? Math.min(netDueCents, rawPaidCents) : netDueCents;
+    const saldoGeneradoCents = Math.max(0, netDueCents - montoPagadoCents);
 
     const subtotal = fromCents(subtotalCents);
     const descuento = fromCents(descuentoCents);
     const total = fromCents(totalCents);
+    const saldoAFavorAplicado = fromCents(appliedCreditCents);
     const montoPagado = fromCents(montoPagadoCents);
     const saldoGenerado = fromCents(saldoGeneradoCents);
 
@@ -996,14 +1004,24 @@ router.post('/tickets', async (req, res, next) => {
     const createTx = db.transaction(() => {
       const freshPat = db
         .prepare(
-          'SELECT contador_lealtad, recompensa_disponible, loyalty_earned_threshold, saldo_pendiente FROM patients WHERE id = ?'
+          'SELECT contador_lealtad, recompensa_disponible, loyalty_earned_threshold, saldo_pendiente, COALESCE(saldo_a_favor, 0) AS saldo_a_favor FROM patients WHERE id = ?'
         )
         .get(patientId) as {
         contador_lealtad: number;
         recompensa_disponible: number;
         loyalty_earned_threshold: number | null;
         saldo_pendiente: number;
+        saldo_a_favor: number;
       };
+
+      const freshCreditCents = Math.max(0, dbAmountToCents(freshPat.saldo_a_favor));
+      if (appliedCreditCents > freshCreditCents) {
+        const creditErr = new Error(
+          'El saldo a favor disponible cambió antes de completar el cobro. Recarga e intenta nuevamente.'
+        ) as Error & { statusCode?: number };
+        creditErr.statusCode = 409;
+        throw creditErr;
+      }
 
       // F10: Compute exact per-ticket loyalty delta, previous snapshot & earned threshold
       const loyaltyPrevCounter = Number(freshPat.contador_lealtad || 0);
@@ -1066,14 +1084,14 @@ router.post('/tickets', async (req, res, next) => {
         .prepare(
           `INSERT INTO tickets (
             folio, patient_id, visit_id, fecha, subtotal, descuento,
-            uso_recompensa_lealtad, total, monto_pagado, saldo_generado,
+            uso_recompensa_lealtad, total, monto_pagado, saldo_generado, saldo_a_favor_aplicado,
             metodo_pago, desglose_pago_json, pdf_path, created_by,
             idempotency_key, idempotency_fingerprint,
             pdf_stale, pdf_rendered_estado,
             loyalty_delta, loyalty_prev_counter, loyalty_prev_reward, loyalty_prev_voided_legacy_count, loyalty_prev_earned_threshold, created_at
           ) VALUES (
             @folio, @patient_id, @visit_id, @fecha, @subtotal, @descuento,
-            @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado,
+            @uso_recompensa_lealtad, @total, @monto_pagado, @saldo_generado, @saldo_a_favor_aplicado,
             @metodo_pago, @desglose_pago_json, @pdf_path, @created_by,
             @idempotency_key, @idempotency_fingerprint,
             1, NULL,
@@ -1091,6 +1109,7 @@ router.post('/tickets', async (req, res, next) => {
           total,
           monto_pagado: montoPagado,
           saldo_generado: saldoGenerado,
+          saldo_a_favor_aplicado: saldoAFavorAplicado,
           metodo_pago: metodoPago,
           desglose_pago_json: JSON.stringify(desglose),
           pdf_path: relativePdfPath,
@@ -1139,11 +1158,12 @@ router.post('/tickets', async (req, res, next) => {
       }
 
       const nextSaldo = fromCents(dbAmountToCents(freshPat.saldo_pendiente) + saldoGeneradoCents);
+      const nextSaldoAFavor = fromCents(Math.max(0, freshCreditCents - appliedCreditCents));
       db.prepare(
         `UPDATE patients
-         SET saldo_pendiente = ?, contador_lealtad = ?, recompensa_disponible = ?, loyalty_earned_threshold = ?
+         SET saldo_pendiente = ?, saldo_a_favor = ?, contador_lealtad = ?, recompensa_disponible = ?, loyalty_earned_threshold = ?
          WHERE id = ?`
-      ).run(nextSaldo, nextLoyalty, nextReward, nextEarnedThreshold, patientId);
+      ).run(nextSaldo, nextSaldoAFavor, nextLoyalty, nextReward, nextEarnedThreshold, patientId);
 
       return ticketId;
     });
@@ -1152,6 +1172,11 @@ router.post('/tickets', async (req, res, next) => {
     try {
       ticketId = createTx();
     } catch (txErr) {
+      const typedErr = txErr as Error & { statusCode?: number };
+      if (typedErr?.statusCode === 409) {
+        res.status(409).json({ error: typedErr.message });
+        return;
+      }
       if (idempotencyKey) {
         const raceRow = db
           .prepare(
@@ -1602,6 +1627,11 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
       }
 
       let nextSaldoAFavorCents = pat ? dbAmountToCents(pat.saldo_a_favor) : 0;
+      // v1.6.16 #12: Atomically restore any saldo_a_favor previously applied to this ticket
+      const ticketAppliedCreditCents = Math.max(0, dbAmountToCents(ticket.saldo_a_favor_aplicado));
+      if (ticketAppliedCreditCents > 0 && pat) {
+        nextSaldoAFavorCents += ticketAppliedCreditCents;
+      }
       if (excessCents > 0 && pat) {
         if (unallocatedResolution === 'credit') {
           nextSaldoAFavorCents += excessCents;
@@ -2419,6 +2449,198 @@ router.post('/debt-payments', (req, res) => {
   });
 
   res.status(201).json({ payment, saldo_pendiente: nextSaldo });
+});
+
+/**
+ * POST /api/billing/patients/:patientId/credit-refund
+ * Admin-only (`podologa`): Refunds all or part of a patient's `saldo_a_favor` via cash, card,
+ * or transfer, recording an immutable `cash_adjustments` ('devolucion_saldo') entry for Corte
+ * de Caja and logging the action to Bitácora. Supports idempotency_key to prevent duplicate refunds.
+ */
+router.post('/patients/:patientId/credit-refund', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede devolver saldo a favor en caja.',
+    });
+    return;
+  }
+
+  const patientId = Number(req.params.patientId);
+  if (!Number.isInteger(patientId) || patientId <= 0) {
+    res.status(400).json({ error: 'El identificador del paciente no es válido.' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const montoCents = toExactCents(body.monto);
+  if (montoCents === null || montoCents <= 0) {
+    res.status(400).json({
+      error: 'El monto de la devolución debe ser mayor a $0.00 y tener máximo 2 decimales.',
+    });
+    return;
+  }
+  const metodoPago = String(body.metodo_pago ?? 'efectivo') as SimplePaymentMethod;
+  if (!VALID_SIMPLE_METHODS.has(metodoPago)) {
+    res.status(400).json({
+      error: 'El método de devolución debe ser efectivo, tarjeta o transferencia.',
+    });
+    return;
+  }
+  const motivo = typeof body.motivo === 'string' ? body.motivo.trim() : '';
+  if (motivo.length < 3) {
+    res.status(400).json({
+      error: 'Indica el motivo de la devolución del saldo a favor (mínimo 3 caracteres).',
+    });
+    return;
+  }
+  const explicitFecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : null;
+  const fecha = explicitFecha ?? getLocalTodayIso();
+  const idempotencyKey =
+    typeof body.idempotency_key === 'string' && body.idempotency_key.trim()
+      ? body.idempotency_key.trim().slice(0, 128)
+      : null;
+
+  const db = getDb();
+  if (idempotencyKey) {
+    const existingAdj = db
+      .prepare('SELECT * FROM cash_adjustments WHERE idempotency_key = ? LIMIT 1')
+      .get(idempotencyKey) as CashAdjustmentRecord | undefined;
+    if (existingAdj) {
+      if (existingAdj.patient_id !== patientId) {
+        res.status(409).json({
+          error: 'La clave de idempotencia de esta devolución ya fue utilizada en otro expediente.',
+        });
+        return;
+      }
+      const existingPat = db
+        .prepare('SELECT * FROM patients WHERE id = ?')
+        .get(patientId) as PatientRecord;
+      res.status(200).json({
+        adjustment: existingAdj,
+        patient: enrichBillingPatient(db, existingPat),
+        idempotent_replay: true,
+      });
+      return;
+    }
+  }
+
+  interface RefundHttpError extends Error {
+    statusCode: number;
+    payload: Record<string, unknown>;
+  }
+  const makeErr = (statusCode: number, error: string): RefundHttpError => {
+    const err = new Error(error) as RefundHttpError;
+    err.statusCode = statusCode;
+    err.payload = { error };
+    return err;
+  };
+
+  const monto = fromCents(montoCents);
+  const refundTx = db.transaction(() => {
+    const pat = db
+      .prepare(
+        'SELECT id, apellidos, nombres, COALESCE(saldo_a_favor, 0) AS saldo_a_favor FROM patients WHERE id = ?'
+      )
+      .get(patientId) as
+      | { id: number; apellidos: string; nombres: string; saldo_a_favor: number }
+      | undefined;
+    if (!pat) {
+      throw makeErr(404, 'No se encontró el expediente del paciente.');
+    }
+    const availableCents = Math.max(0, dbAmountToCents(pat.saldo_a_favor));
+    if (availableCents <= 0) {
+      throw makeErr(400, 'Este paciente no tiene saldo a favor disponible para devolver.');
+    }
+    if (montoCents > availableCents) {
+      throw makeErr(
+        400,
+        `El monto a devolver ($${monto.toFixed(2)}) excede el saldo a favor disponible ($${fromCents(
+          availableCents
+        ).toFixed(2)}).`
+      );
+    }
+
+    const nextCredit = fromCents(availableCents - montoCents);
+    db.prepare('UPDATE patients SET saldo_a_favor = ? WHERE id = ?').run(nextCredit, patientId);
+
+    const breakdown = parseBreakdown(null, metodoPago, monto);
+    const info = db
+      .prepare(
+        `INSERT INTO cash_adjustments (
+          fecha, tipo, ticket_id, debt_payment_id, patient_id,
+          metodo_pago, desglose_pago_json, monto, motivo, created_by, idempotency_key
+        ) VALUES (?, 'devolucion_saldo', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        fecha,
+        patientId,
+        metodoPago,
+        JSON.stringify(breakdown),
+        monto,
+        motivo,
+        req.user?.id ?? null,
+        idempotencyKey
+      );
+
+    return {
+      adjustmentId: Number(info.lastInsertRowid),
+      patientName: `${pat.apellidos}, ${pat.nombres}`,
+      nextCredit,
+    };
+  });
+
+  let result: ReturnType<typeof refundTx>;
+  try {
+    result = refundTx();
+  } catch (err) {
+    const httpErr = err as Partial<RefundHttpError>;
+    if (httpErr && typeof httpErr.statusCode === 'number' && httpErr.payload) {
+      res.status(httpErr.statusCode).json(httpErr.payload);
+      return;
+    }
+    if (idempotencyKey) {
+      const raceAdj = db
+        .prepare('SELECT * FROM cash_adjustments WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey) as CashAdjustmentRecord | undefined;
+      if (raceAdj && raceAdj.patient_id === patientId) {
+        const existingPat = db
+          .prepare('SELECT * FROM patients WHERE id = ?')
+          .get(patientId) as PatientRecord;
+        res.status(200).json({
+          adjustment: raceAdj,
+          patient: enrichBillingPatient(db, existingPat),
+          idempotent_replay: true,
+        });
+        return;
+      }
+    }
+    throw err;
+  }
+
+  const adjustment = db
+    .prepare('SELECT * FROM cash_adjustments WHERE id = ?')
+    .get(result.adjustmentId) as CashAdjustmentRecord;
+  const rawUpdated = db
+    .prepare('SELECT * FROM patients WHERE id = ?')
+    .get(patientId) as PatientRecord;
+
+  logActivity({
+    user: req.user,
+    module: 'billing',
+    action: 'credit_refund',
+    entityType: 'cash_adjustment',
+    entityId: result.adjustmentId,
+    summary: `Devolvió $${monto.toFixed(2)} MXN de saldo a favor (${metodoPago}) a ${result.patientName} — Saldo a favor restante: $${result.nextCredit.toFixed(2)}`,
+    details: { patient_id: patientId, monto, metodo_pago: metodoPago, motivo },
+  });
+
+  res.status(201).json({
+    adjustment,
+    patient: enrichBillingPatient(db, rawUpdated),
+  });
 });
 
 // ============================================================================

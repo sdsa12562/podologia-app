@@ -8,6 +8,7 @@ import {
   createBackupZip,
   getBackupsDir,
   getStorageStats,
+  inspectBackupZip,
   listLocalBackups,
   normalizeBackupDirPath,
   restoreFromBackupZip,
@@ -208,6 +209,7 @@ function readAllSettings() {
     dictation_enabled: getSetting('dictation_enabled', '1') !== '0',
     auto_backup_mode: (getSetting('auto_backup_mode', 'smart') as 'smart' | 'full' | 'db_only'),
     backup_exclude_secrets: getSetting('backup_exclude_secrets', '1') === '1',
+    whatsapp_bot_paused_by_restore: getSetting('whatsapp_bot_paused_by_restore', '0') === '1',
   };
 }
 
@@ -486,10 +488,17 @@ router.get('/signature', (_req, res) => {
 
 /**
  * POST /api/settings/backup
- * 1-click "Crear respaldo ahora" to either a chosen folder/USB drive (targetDir) or local backups/.
+ * Admin-only (`podologa`): 1-click "Crear respaldo ahora" to a chosen folder/USB drive (targetDir) or local backups/.
  */
 router.post('/backup', async (req, res, next) => {
   try {
+    if (req.user?.role !== 'podologa') {
+      res.status(403).json({
+        error: 'Solo la podóloga (administradora) puede crear o exportar respaldos completos.',
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as Record<string, unknown>;
     const targetDir =
       typeof body.targetDir === 'string' && body.targetDir.trim()
@@ -519,9 +528,16 @@ router.post('/backup', async (req, res, next) => {
 
 /**
  * GET /api/settings/database/download
- * Streams a clean, consistent online SQLite snapshot of podologia.db directly for manual download.
+ * Admin-only (`podologa`): streams a clean online SQLite snapshot of podologia.db for manual download.
  */
-router.get('/database/download', async (_req, res, next) => {
+router.get('/database/download', async (req, res, next) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede descargar la base de datos completa.',
+    });
+    return;
+  }
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-dbdl-'));
   const todayStamp = getLocalDateIso(0).replace(/-/g, '');
   const filename = `podologia-${todayStamp}.db`;
@@ -548,9 +564,16 @@ router.get('/database/download', async (_req, res, next) => {
 
 /**
  * GET /api/settings/backups/:filename/download
- * Downloads a backup .zip file from the local backups directory.
+ * Admin-only (`podologa`): downloads a backup .zip file from the local backups directory.
  */
 router.get('/backups/:filename/download', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede descargar archivos de respaldo.',
+    });
+    return;
+  }
+
   const filename = path.basename(req.params.filename || '');
   if (!filename.toLowerCase().endsWith('.zip')) {
     res.status(400).json({ error: 'Archivo de respaldo inválido.' });
@@ -564,6 +587,31 @@ router.get('/backups/:filename/download', (req, res) => {
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   fs.createReadStream(fullPath).pipe(res);
+});
+
+/**
+ * POST /api/settings/backups/inspect
+ * Admin-only (`podologa`): read-only inspection of a backup .zip before confirmation
+ * to report whether it is 'full', 'db_only', or 'legacy' and whether it contains uploads/.
+ */
+router.post('/backups/inspect', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede inspeccionar o restaurar respaldos.',
+    });
+    return;
+  }
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const filename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim() : undefined;
+    const zipPath = typeof body.zipPath === 'string' && body.zipPath.trim() ? body.zipPath.trim() : undefined;
+    const info = inspectBackupZip({ filename, zipPath });
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'No se pudo inspeccionar el archivo de respaldo.',
+    });
+  }
 });
 
 /**

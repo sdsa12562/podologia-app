@@ -41,6 +41,7 @@ export function ConsentModal({
     'Posible sensibilidad o molestia temporal en la zona tratada, sangrado mínimo en procedimientos ungueales, y necesidad de cumplir las medidas de higiene, curación y calzado indicadas.'
   );
   const [autorizaFotos, setAutorizaFotos] = useState(false);
+  const [autorizaPublicidad, setAutorizaPublicidad] = useState(false);
   const [firmanteTipo, setFirmanteTipo] = useState<'paciente' | 'responsable'>(
     isMinorPatient ? 'responsable' : 'paciente'
   );
@@ -116,6 +117,7 @@ export function ConsentModal({
         procedimiento: procedimiento.trim(),
         riesgos_explicados: riesgosExplicados.trim(),
         autoriza_fotos: autorizaFotos,
+        autoriza_publicidad: autorizaFotos && autorizaPublicidad,
         firmante_tipo: firmanteTipo,
         firmante_nombre: firmanteNombre.trim(),
         firmante_parentesco: firmanteTipo === 'responsable' ? firmanteParentesco.trim() : undefined,
@@ -264,22 +266,51 @@ export function ConsentModal({
           </div>
 
           {/* B. Separate Optional Photo Permission (WITH checkbox) */}
-          <label className="flex min-h-[48px] cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 transition hover:border-emerald-300">
-            <input
-              type="checkbox"
-              checked={autorizaFotos}
-              onChange={(e) => setAutorizaFotos(e.target.checked)}
-              className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
-            />
-            <span className="text-xs leading-relaxed text-slate-700">
-              <strong className="block text-sm text-slate-900">
-                2. Permiso opcional de fotografías clínicas (Antes y Después)
-              </strong>
-              Autorizo la toma de fotografías clínicas únicamente de la zona tratada para control
-              evolutivo del expediente y fines informativos manteniendo estricta confidencialidad de
-              mi identidad. (Puedes dejarlo sin marcar si no deseas autorizar fotos).
-            </span>
-          </label>
+          <div className="space-y-2">
+            <label className="flex min-h-[48px] cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 transition hover:border-emerald-300">
+              <input
+                type="checkbox"
+                checked={autorizaFotos}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setAutorizaFotos(checked);
+                  if (!checked) setAutorizaPublicidad(false);
+                }}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="block text-sm text-slate-900">
+                  2. Permiso opcional de fotografías clínicas en expediente (Antes y Después)
+                </strong>
+                Autorizo la toma de fotografías clínicas únicamente de la zona tratada para control
+                evolutivo en mi expediente clínico. (Puedes dejarlo sin marcar si no deseas
+                autorizar fotos).
+              </span>
+            </label>
+
+            <label
+              className={`flex min-h-[44px] items-start gap-3 rounded-2xl border border-slate-200 px-4 py-3 transition ${
+                autorizaFotos
+                  ? 'cursor-pointer bg-slate-50 hover:border-emerald-300'
+                  : 'cursor-not-allowed bg-slate-100/70 opacity-70'
+              }`}
+            >
+              <input
+                type="checkbox"
+                disabled={!autorizaFotos}
+                checked={autorizaFotos && autorizaPublicidad}
+                onChange={(e) => setAutorizaPublicidad(e.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 disabled:opacity-50"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="block text-xs text-slate-900">
+                  Permiso adicional (opcional): fines informativos / educativos sin revelar identidad
+                </strong>
+                Autorizo de forma separada el uso discreto y anónimo de las fotografías con fines
+                educativos o de difusión de servicios.
+              </span>
+            </label>
+          </div>
 
           {/* Signer Selector */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">

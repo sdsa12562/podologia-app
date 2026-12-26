@@ -224,6 +224,9 @@ export interface VisitRecord {
   anulada_by?: number | null;
   clinical_revision?: number;
   referral_issuance_id?: string | null;
+  idempotency_key?: string | null;
+  consent_document_id?: number | null;
+  foto_consent_status?: 'permitted' | 'declined' | 'unknown' | null;
 }
 
 export interface VisitWithDetails extends VisitRecord {
@@ -255,6 +258,8 @@ export interface DocumentRecord {
   file_path: string;
   ocr_text: string | null;
   firmado_digitalmente: number;
+  autoriza_fotos?: number | null;
+  autoriza_publicidad?: number | null;
   fecha_documento: string | null;
   created_at: string;
 }
@@ -376,6 +381,7 @@ export interface TicketRecord {
   loyalty_prev_reward?: number | null;
   loyalty_prev_voided_legacy_count?: number | null;
   loyalty_prev_earned_threshold?: number | null;
+  saldo_a_favor_aplicado?: number;
 }
 
 export interface TicketWithDetails extends TicketRecord {
@@ -419,6 +425,7 @@ export interface CashAdjustmentRecord {
   motivo: string | null;
   created_by: number | null;
   created_at: string;
+  idempotency_key?: string | null;
   patient_apellidos?: string | null;
   patient_nombres?: string | null;
   ticket_folio?: string | null;

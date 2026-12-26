@@ -1132,6 +1132,7 @@ export function closeMobileBridgeServer(): void {
   };
   if (lanServer) {
     try {
+      lanServer.closeAllConnections?.();
       lanServer.close();
     } catch {
       // ignore

@@ -319,6 +319,7 @@ export function BillingPage({
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [useLoyaltyReward, setUseLoyaltyReward] = useState(false);
+  const [useSaldoAFavor, setUseSaldoAFavor] = useState(false);
   const [descuentoInput, setDescuentoInput] = useState('');
   const [metodoPago, setMetodoPago] = useState<PaymentMethod>('efectivo');
   const [montoPagadoInput, setMontoPagadoInput] = useState('');
@@ -327,6 +328,17 @@ export function BillingPage({
   const [mixTransferencia, setMixTransferencia] = useState('0');
   const [submittingTicket, setSubmittingTicket] = useState(false);
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
+
+  // Admin-only credit refund modal state (saldo_a_favor -> devolución trazable en caja)
+  const [creditRefundModalOpen, setCreditRefundModalOpen] = useState(false);
+  const [creditRefundMonto, setCreditRefundMonto] = useState('');
+  const [creditRefundMetodo, setCreditRefundMetodo] = useState<SimplePaymentMethod>('efectivo');
+  const [creditRefundMotivo, setCreditRefundMotivo] = useState('');
+  const [savingCreditRefund, setSavingCreditRefund] = useState(false);
+  const creditRefundIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  useEffect(() => {
+    creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [selectedPatient?.id, creditRefundMonto, creditRefundMetodo, creditRefundMotivo]);
 
   // Cash register & expenses state
   const [fromDate, setFromDate] = useState(getLocalTodayIso());
@@ -497,10 +509,11 @@ export function BillingPage({
   );
   const hasServiceInCart = cart.some((l) => l.item_tipo === 'servicio');
 
-  // Auto-enable Loyalty reward for Admin whenever an eligible patient is selected
+  // Auto-enable Loyalty reward for Admin whenever an eligible patient is selected & reset saldo a favor toggle on patient switch
   useEffect(() => {
     const enable = isAdmin && isSelectedPatientLoyaltyEligible;
     setUseLoyaltyReward(enable);
+    setUseSaldoAFavor(false);
     if (enable) {
       setDescuentoInput('');
     }
@@ -520,13 +533,19 @@ export function BillingPage({
   const rawDescuento = round2(parseMoneyInput(descuentoInput));
   const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
+  const availableSaldoAFavor = round2(Math.max(0, selectedPatient?.saldo_a_favor ?? 0));
+  const appliedSaldoAFavor =
+    useSaldoAFavor && availableSaldoAFavor > 0
+      ? round2(Math.min(availableSaldoAFavor, total))
+      : 0;
+  const netDue = round2(Math.max(0, total - appliedSaldoAFavor));
   const montoRecibido =
     montoPagadoInput.trim() === ''
-      ? total
+      ? netDue
       : round2(parseMoneyInput(montoPagadoInput));
-  const montoPagado = round2(Math.min(total, montoRecibido));
-  const cambio = round2(Math.max(0, montoRecibido - total));
-  const saldoGenerado = round2(Math.max(0, total - montoPagado));
+  const montoPagado = round2(Math.min(netDue, montoRecibido));
+  const cambio = round2(Math.max(0, montoRecibido - netDue));
+  const saldoGenerado = round2(Math.max(0, netDue - montoPagado));
 
   // Keep mixed payment breakdown aligned when total/discount changes and user hasn't split yet
   useEffect(() => {
@@ -699,10 +718,56 @@ export function BillingPage({
     montoPagadoInput,
     metodoPago,
     useLoyaltyReward,
+    useSaldoAFavor,
     mixEfectivo,
     mixTarjeta,
     mixTransferencia,
   ]);
+
+  async function handleConfirmCreditRefund(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedPatient || !isAdmin) return;
+    const monto = round2(parseMoneyInput(creditRefundMonto));
+    if (monto <= 0) {
+      setError('Ingresa un monto de devolución mayor a $0.00.');
+      return;
+    }
+    if (monto > availableSaldoAFavor + 0.001) {
+      setError(
+        `El monto (${formatMxn(monto)}) excede el saldo a favor disponible (${formatMxn(availableSaldoAFavor)}).`
+      );
+      return;
+    }
+    if (creditRefundMotivo.trim().length < 3) {
+      setError('Escribe un motivo de devolución (mínimo 3 caracteres).');
+      return;
+    }
+    setSavingCreditRefund(true);
+    setError(null);
+    try {
+      const res = await apiClient.refundPatientCredit(selectedPatient.id, {
+        monto,
+        metodo_pago: creditRefundMetodo,
+        motivo: creditRefundMotivo.trim(),
+        fecha: getLocalTodayIso(),
+        idempotency_key: creditRefundIdempotencyKeyRef.current,
+      });
+      creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+      setSelectedPatient(res.patient);
+      setCreditRefundModalOpen(false);
+      setCreditRefundMonto('');
+      setCreditRefundMotivo('');
+      setNotice(
+        `Devolución de saldo a favor registrada por ${formatMxn(monto)} (${creditRefundMetodo}).`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'No se pudo registrar la devolución de saldo a favor.'
+      );
+    } finally {
+      setSavingCreditRefund(false);
+    }
+  }
 
   function handleToggleLoyalty(checked: boolean) {
     setUseLoyaltyReward(checked);
@@ -763,6 +828,7 @@ export function BillingPage({
         descuento,
         uso_recompensa_lealtad:
           isAdmin && useLoyaltyReward && isSelectedPatientLoyaltyEligible && hasServiceInCart,
+        usar_saldo_a_favor: useSaldoAFavor && availableSaldoAFavor > 0,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -783,6 +849,7 @@ export function BillingPage({
       setSelectedPatient(patient);
       setCart([]);
       setUseLoyaltyReward(false);
+      setUseSaldoAFavor(false);
       setDescuentoInput('');
       setMontoPagadoInput('');
       setMixEfectivo('0');
@@ -1188,9 +1255,25 @@ export function BillingPage({
                       </span>
                     )}
                     {(selectedPatient.saldo_a_favor ?? 0) > 0 && (
-                      <span className="rounded-lg border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-xs font-extrabold text-emerald-900">
-                        Saldo a favor: {formatMxn(selectedPatient.saldo_a_favor ?? 0)} MXN
-                      </span>
+                      <div className="inline-flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-lg border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-xs font-extrabold text-emerald-900">
+                          Saldo a favor: {formatMxn(selectedPatient.saldo_a_favor ?? 0)} MXN
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCreditRefundMonto((selectedPatient.saldo_a_favor ?? 0).toFixed(2));
+                              setCreditRefundMetodo('efectivo');
+                              setCreditRefundMotivo('');
+                              setCreditRefundModalOpen(true);
+                            }}
+                            className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                          >
+                            Devolver saldo a favor
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1599,6 +1682,20 @@ export function BillingPage({
                 </label>
               )}
 
+              {selectedPatient && availableSaldoAFavor > 0 && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-emerald-300 bg-emerald-50/90 p-3">
+                  <input
+                    type="checkbox"
+                    checked={useSaldoAFavor}
+                    onChange={(e) => setUseSaldoAFavor(e.target.checked)}
+                    className="h-5 w-5 rounded border-emerald-400 text-emerald-700"
+                  />
+                  <span className="text-xs font-bold text-emerald-950">
+                    Aplicar saldo a favor disponible ({formatMxn(availableSaldoAFavor)} MXN)
+                  </span>
+                </label>
+              )}
+
               {/* Discount & Payment Method */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1649,7 +1746,7 @@ export function BillingPage({
                     inputMode="decimal"
                     value={montoPagadoInput}
                     onChange={(e) => setMontoPagadoInput(sanitizeMoneyInput(e.target.value))}
-                    placeholder={total.toFixed(2)}
+                    placeholder={netDue.toFixed(2)}
                     className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
@@ -1808,6 +1905,18 @@ export function BillingPage({
                     {formatMxn(total)}
                   </span>
                 </div>
+                {appliedSaldoAFavor > 0 && (
+                  <>
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Saldo a favor aplicado</span>
+                      <span className="font-bold">- {formatMxn(appliedSaldoAFavor)}</span>
+                    </div>
+                    <div className="flex justify-between text-base font-extrabold text-slate-900">
+                      <span>Restante a pagar</span>
+                      <span>{formatMxn(netDue)}</span>
+                    </div>
+                  </>
+                )}
                 {cambio > 0 && (
                   <div className="flex justify-between rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
                     <span>Cambio a entregar</span>
@@ -2865,6 +2974,123 @@ export function BillingPage({
                     {submittingVoid ? 'Anulando...' : 'Sí, anular comprobante'}
                   </button>
                 )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-only Credit Refund Modal (Devolver saldo a favor) */}
+      {creditRefundModalOpen && selectedPatient && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-rose-700">
+                <Wallet className="h-5 w-5 shrink-0" />
+                <h3 className="text-lg font-extrabold text-slate-900">Devolver saldo a favor</h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingCreditRefund}
+                onClick={() => setCreditRefundModalOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs text-slate-600">
+              Paciente:{' '}
+              <strong>
+                {selectedPatient.apellidos}, {selectedPatient.nombres}
+              </strong>{' '}
+              • Disponible:{' '}
+              <strong className="text-emerald-700">{formatMxn(availableSaldoAFavor)}</strong>. Se
+              registrará un ajuste negativo trazable en Corte de Caja y en la Bitácora.
+            </p>
+
+            <form onSubmit={(e) => void handleConfirmCreditRefund(e)} className="mt-4 space-y-3.5">
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase text-slate-500">
+                    Monto a devolver (MXN) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCreditRefundMonto(availableSaldoAFavor.toFixed(2))}
+                    className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-200"
+                  >
+                    Devolver todo
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={creditRefundMonto}
+                  onChange={(e) => setCreditRefundMonto(sanitizeMoneyInput(e.target.value))}
+                  placeholder="0.00"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm font-extrabold text-slate-900 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Método de devolución *
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setCreditRefundMetodo(m)}
+                      className={`min-h-[38px] rounded-xl border text-xs font-bold capitalize transition ${
+                        creditRefundMetodo === m
+                          ? 'border-rose-600 bg-rose-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                  Motivo de devolución (obligatorio) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={creditRefundMotivo}
+                  onChange={(e) => setCreditRefundMotivo(e.target.value)}
+                  placeholder="Ej. Paciente solicitó devolución en efectivo del saldo a favor"
+                  className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={savingCreditRefund}
+                  onClick={() => setCreditRefundModalOpen(false)}
+                  className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCreditRefund}
+                  className="min-h-[42px] rounded-xl bg-rose-600 px-5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {savingCreditRefund ? 'Procesando...' : 'Confirmar devolución'}
+                </button>
               </div>
             </form>
           </div>

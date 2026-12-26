@@ -1,4 +1,4 @@
-import { Camera, Columns2, Download, Maximize2, Plus, QrCode, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Camera, Columns2, Download, Maximize2, Plus, QrCode, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import type { PhotoComparison, PhotoMoment, VisitPhoto } from '../types';
@@ -164,6 +164,8 @@ interface VisitPhotosPanelProps {
   photos: VisitPhoto[];
   comparisons?: PhotoComparison[];
   canDelete?: boolean;
+  photoConsentDeclined?: boolean;
+  onRequestNewConsent?: () => void;
   onPhotosChanged: (nextPhotos: VisitPhoto[]) => void;
   onComparisonsChanged?: (nextComparisons: PhotoComparison[]) => void;
 }
@@ -173,6 +175,8 @@ export function VisitPhotosPanel({
   photos,
   comparisons = [],
   canDelete = true,
+  photoConsentDeclined = false,
+  onRequestNewConsent,
   onPhotosChanged,
   onComparisonsChanged,
 }: VisitPhotosPanelProps) {
@@ -217,13 +221,14 @@ export function VisitPhotosPanel({
 
   // Keep linked phone synced to this visit & moment and auto-receive photos without reopening QR modal
   useEffect(() => {
+    if (photoConsentDeclined) return;
     void apiClient
       .setMobileActiveTarget({ target: 'visit', visitId, momento: selectedMoment })
       .catch(() => undefined);
-  }, [visitId, selectedMoment]);
+  }, [visitId, selectedMoment, photoConsentDeclined]);
 
   useEffect(() => {
-    if (qrModalOpen) return;
+    if (qrModalOpen || photoConsentDeclined) return;
     let active = true;
     const timer = window.setInterval(() => {
       apiClient
@@ -504,76 +509,104 @@ export function VisitPhotosPanel({
               <SlidersHorizontal className="h-4 w-4" />
               <span>Cortina interactiva</span>
             </button>
-            <button
-              type="button"
-              onClick={openCompareModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-            >
-              <Columns2 className="h-4 w-4" />
-              <span>Guardar PNG comparativa</span>
-            </button>
+            {!photoConsentDeclined && (
+              <button
+                type="button"
+                onClick={openCompareModal}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Columns2 className="h-4 w-4" />
+                <span>Guardar PNG comparativa</span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Upload Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-xl border border-slate-200 bg-white p-1">
-          {(['antes', 'despues', 'seguimiento'] as PhotoMoment[]).map((m) => (
+      {photoConsentDeclined ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-950">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-extrabold">
+                Fotografía clínica no autorizada en el consentimiento vigente
+              </p>
+              <p className="mt-0.5 text-amber-900">
+                El paciente no autorizó la toma de fotografías clínicas. No es posible subir nuevas
+                fotos ni crear comparativas hasta firmar un nuevo consentimiento con autorización.
+              </p>
+            </div>
+          </div>
+          {onRequestNewConsent && (
             <button
-              key={m}
               type="button"
-              onClick={() => setSelectedMoment(m)}
-              className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition ${
-                selectedMoment === m
-                  ? 'bg-emerald-700 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              onClick={onRequestNewConsent}
+              className="inline-flex min-h-[36px] shrink-0 items-center rounded-xl border border-amber-400 bg-white px-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
             >
-              {MOMENT_META[m].label}
+              Firmar nuevo consentimiento
             </button>
-          ))}
+          )}
         </div>
+      ) : (
+        /* Upload Bar */
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl border border-slate-200 bg-white p-1">
+            {(['antes', 'despues', 'seguimiento'] as PhotoMoment[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setSelectedMoment(m)}
+                className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition ${
+                  selectedMoment === m
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {MOMENT_META[m].label}
+              </button>
+            ))}
+          </div>
 
-        <input
-          type="text"
-          value={nota}
-          onChange={(e) => setNota(e.target.value)}
-          placeholder="Nota opcional (ej. Hallux derecho)"
-          className="min-h-[40px] min-w-[180px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-        />
+          <input
+            type="text"
+            value={nota}
+            onChange={(e) => setNota(e.target.value)}
+            placeholder="Nota opcional (ej. Hallux derecho)"
+            className="min-h-[40px] min-w-[180px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+          />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          multiple
-          onChange={(e) => void handleFilesSelected(e)}
-          className="hidden"
-        />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            onChange={(e) => void handleFilesSelected(e)}
+            className="hidden"
+          />
 
-        <button
-          type="button"
-          disabled={uploading}
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
-        >
-          <Plus className="h-4 w-4" />
-          <span>
-            {uploading ? 'Subiendo...' : `Agregar foto (${MOMENT_META[selectedMoment].label})`}
-          </span>
-        </button>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+          >
+            <Plus className="h-4 w-4" />
+            <span>
+              {uploading ? 'Subiendo...' : `Agregar foto (${MOMENT_META[selectedMoment].label})`}
+            </span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setQrModalOpen(true)}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 text-xs font-bold text-emerald-800 shadow-sm hover:bg-emerald-50"
-          title="Escanea un código QR desde tu celular en el mismo Wi-Fi para enviar la foto directo a esta consulta"
-        >
-          <QrCode className="h-4 w-4" />
-          <span>Foto desde el celular</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setQrModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 text-xs font-bold text-emerald-800 shadow-sm hover:bg-emerald-50"
+            title="Escanea un código QR desde tu celular en el mismo Wi-Fi para enviar la foto directo a esta consulta"
+          >
+            <QrCode className="h-4 w-4" />
+            <span>Foto desde el celular</span>
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">

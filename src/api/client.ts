@@ -7,6 +7,7 @@ import type {
   AppointmentsListResponse,
   AppointmentStatus,
   BackupFileInfo,
+  BackupInspectResult,
   CashRegisterReport,
   ClinicReportsOverview,
   ConsentPayload,
@@ -875,6 +876,25 @@ export const apiClient = {
     });
   },
 
+  async refundPatientCredit(
+    patientId: number,
+    payload: {
+      monto: number;
+      metodo_pago: SimplePaymentMethod;
+      motivo: string;
+      fecha?: string;
+      idempotency_key?: string;
+    }
+  ): Promise<{ adjustment: unknown; patient: Patient }> {
+    return request<{ adjustment: unknown; patient: Patient }>(
+      `/api/billing/patients/${patientId}/credit-refund`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
   async fetchClinicReportsPdfBlob(months: number | 'all' = 6): Promise<Blob> {
     return fetchAuthenticatedBlob(
       `/api/reports/overview/pdf?months=${encodeURIComponent(String(months))}`
@@ -1102,6 +1122,16 @@ export const apiClient = {
     return data.user;
   },
 
+  async inspectBackup(payload: {
+    filename?: string;
+    zipPath?: string;
+  }): Promise<BackupInspectResult> {
+    return request<BackupInspectResult>('/api/settings/backups/inspect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async restoreBackup(payload: {
     filename?: string;
     zipPath?: string;
@@ -1193,6 +1223,8 @@ export const apiClient = {
   }): Promise<{
     ok: boolean;
     messageId?: string;
+    providerStatus?: string | null;
+    isHeld?: boolean;
     phone?: string;
     templateName?: string;
     error?: string;

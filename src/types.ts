@@ -292,12 +292,16 @@ export interface Visit {
   anulada_by?: number | null;
   anulada_by_name?: string | null;
   clinical_revision?: number;
+  consent_document_id?: number | null;
+  foto_consent_status?: 'permitted' | 'declined' | 'unknown' | null;
   photos: VisitPhoto[];
   comparisons?: PhotoComparison[];
 }
 
 export interface VisitPayload {
   appointment_id?: number | null;
+  idempotency_key?: string;
+  consent_document_id?: number | null;
   fecha: string;
   motivo_consulta: string;
   diagnostico: string;
@@ -334,6 +338,8 @@ export interface PatientDocument {
   file_path: string;
   ocr_text: string | null;
   firmado_digitalmente: number;
+  autoriza_fotos?: number | null;
+  autoriza_publicidad?: number | null;
   fecha_documento: string | null;
   created_at: string;
 }
@@ -567,6 +573,7 @@ export interface Ticket {
   subtotal: number;
   descuento: number;
   uso_recompensa_lealtad: number;
+  saldo_a_favor_aplicado?: number;
   total: number;
   monto_pagado: number;
   saldo_generado: number;
@@ -598,6 +605,7 @@ export interface CreateTicketPayload {
   }[];
   descuento: number;
   uso_recompensa_lealtad: boolean;
+  usar_saldo_a_favor?: boolean;
   monto_pagado: number;
   metodo_pago: PaymentMethod;
   desglose_pago?: PaymentBreakdown;
@@ -798,6 +806,7 @@ export interface AppSettings {
   dictation_enabled?: boolean;
   auto_backup_mode?: 'smart' | 'full' | 'db_only';
   backup_exclude_secrets?: boolean;
+  whatsapp_bot_paused_by_restore?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -849,6 +858,15 @@ export interface BackupFileInfo {
   sizeBytes: number;
   createdAt: string;
   isAuto: boolean;
+}
+
+export interface BackupInspectResult {
+  mode: 'full' | 'db_only' | 'legacy';
+  hasUploads: boolean;
+  createdAt: string | null;
+  appVersion: string | null;
+  filename: string;
+  sizeBytes: number;
 }
 
 export interface SettingsResponse {
@@ -937,6 +955,7 @@ export type WhatsAppInactiveScope = 'vip_recurrent' | 'all_1y';
 
 export interface WhatsAppBotConfig {
   enabled: boolean;
+  paused_by_restore?: boolean;
   phone_number_id: string;
   has_api_token: boolean;
   language: string;

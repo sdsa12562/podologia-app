@@ -1008,10 +1008,17 @@ async function runPhases456Verification(): Promise<void> {
       'Cuidando Tus Pies · Pie de página de prueba'
     );
 
-    // Create 1-click backup (.zip)
-    const backupRes = await fetch(`${baseUrl}/api/settings/backup`, {
+    // Create 1-click backup (.zip): asistente MUST get 403 (admin-only full export policy); podologa succeeds (201)
+    const asisBackupRes = await fetch(`${baseUrl}/api/settings/backup`, {
       method: 'POST',
       headers: asisHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.strictEqual(asisBackupRes.status, 403);
+
+    const backupRes = await fetch(`${baseUrl}/api/settings/backup`, {
+      method: 'POST',
+      headers: podHeaders,
       body: JSON.stringify({}),
     });
     assert.strictEqual(backupRes.status, 201);

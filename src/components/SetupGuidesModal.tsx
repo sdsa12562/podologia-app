@@ -59,15 +59,15 @@ export const WHATSAPP_TEMPLATE_SPECS: WhatsAppTemplateSpec[] = [
   },
   {
     id: 'loyalty',
-    ruleTitle: '3. Recompensa Lealtad 6+1 lista (7ma consulta gratis)',
+    ruleTitle: '3. Recompensa de Lealtad lista (consulta de cortesía)',
     templateName: 'recompensa_lealtad',
     category: 'Marketing',
     language: 'Español (MEX) · es_MX',
     variablesDesc: '{{1}} = Nombre del paciente (ej. Patricia)',
     bodyText:
-      '¡Hola {{1}}! Gracias por tu preferencia en Cuidando Tus Pies. Ya completaste tus 6 consultas de nuestro programa de lealtad y tienes tu consulta de cortesía lista para canjear. Escríbenos para apartar tu horario.',
+      '¡Hola {{1}}! Gracias por tu preferencia en Cuidando Tus Pies. Ya completaste las consultas requeridas de nuestro programa de lealtad y tienes tu consulta de cortesía lista para canjear. Escríbenos para apartar tu horario.',
     exampleText:
-      '¡Hola Patricia! Gracias por tu preferencia en Cuidando Tus Pies. Ya completaste tus 6 consultas...',
+      '¡Hola Patricia! Gracias por tu preferencia en Cuidando Tus Pies. Ya completaste las consultas requeridas de nuestro programa de lealtad...',
   },
   {
     id: 'appointment',

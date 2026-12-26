@@ -1322,6 +1322,27 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!ticketColNames.has('created_at')) {
     db.exec('ALTER TABLE tickets ADD COLUMN created_at TEXT');
   }
+  if (!ticketColNames.has('saldo_a_favor_aplicado')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN saldo_a_favor_aplicado REAL NOT NULL DEFAULT 0');
+  }
+
+  const cashAdjCols = db.prepare('PRAGMA table_info(cash_adjustments)').all() as { name: string }[];
+  const cashAdjColNames = new Set(cashAdjCols.map((c) => c.name));
+  if (!cashAdjColNames.has('idempotency_key')) {
+    db.exec('ALTER TABLE cash_adjustments ADD COLUMN idempotency_key TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_adjustments_idempotency_key ON cash_adjustments(idempotency_key) WHERE idempotency_key IS NOT NULL'
+  );
+
+  const docCols = db.prepare('PRAGMA table_info(documents)').all() as { name: string }[];
+  const docColNames = new Set(docCols.map((c) => c.name));
+  if (!docColNames.has('autoriza_fotos')) {
+    db.exec('ALTER TABLE documents ADD COLUMN autoriza_fotos INTEGER');
+  }
+  if (!docColNames.has('autoriza_publicidad')) {
+    db.exec('ALTER TABLE documents ADD COLUMN autoriza_publicidad INTEGER');
+  }
 
   const debtCols = db.prepare('PRAGMA table_info(debt_payments)').all() as { name: string }[];
   const debtColNames = new Set(debtCols.map((c) => c.name));
@@ -1466,6 +1487,18 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('referral_issuance_id')) {
     db.exec('ALTER TABLE visits ADD COLUMN referral_issuance_id TEXT');
   }
+  if (!visitColNames.has('idempotency_key')) {
+    db.exec('ALTER TABLE visits ADD COLUMN idempotency_key TEXT');
+  }
+  if (!visitColNames.has('consent_document_id')) {
+    db.exec('ALTER TABLE visits ADD COLUMN consent_document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL');
+  }
+  if (!visitColNames.has('foto_consent_status')) {
+    db.exec('ALTER TABLE visits ADD COLUMN foto_consent_status TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_visits_idempotency_key ON visits(idempotency_key) WHERE idempotency_key IS NOT NULL'
+  );
 
   // Reconcile any legacy pre-v1.5.3 rows that were previously stamped as 'firmada' without a signer
   // or given a fabricated 12:00:00 timestamp so legacy records honestly show as 'historica' (date-only).
@@ -2814,6 +2847,7 @@ function seedDefaultSettings(db: Database.Database): void {
     ['backup_exclude_secrets', '1'],
     // WhatsApp Business Cloud API Automatic Reminder Bot (paused by default until configured & tested)
     ['whatsapp_bot_enabled', '0'],
+    ['whatsapp_bot_paused_by_restore', '0'],
     ['whatsapp_phone_number_id', ''],
     ['whatsapp_api_token', ''],
     ['whatsapp_language', 'es_MX'],

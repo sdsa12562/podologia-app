@@ -216,6 +216,17 @@ export function PatientForm({
   const initialSnapshot = JSON.stringify(buildInitialPayload(initialPatient));
   const isDirty = JSON.stringify(form) !== initialSnapshot;
 
+  // Keep expected_version synced when parent refreshes initialPatient after a partial save (e.g. opt-out retry)
+  useEffect(() => {
+    if (initialPatient?.profile_version !== undefined) {
+      setForm((prev) =>
+        prev.expected_version === initialPatient.profile_version
+          ? prev
+          : { ...prev, expected_version: initialPatient.profile_version }
+      );
+    }
+  }, [initialPatient?.profile_version]);
+
   function requestClose() {
     if (submitting) return;
     if (isDirty) {
@@ -350,7 +361,10 @@ export function PatientForm({
 
     setSubmitting(true);
     try {
-      await onSubmit(form);
+      await onSubmit({
+        ...form,
+        expected_version: initialPatient?.profile_version ?? form.expected_version,
+      });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'No se pudo guardar el expediente. Intenta de nuevo.'

@@ -11,7 +11,11 @@ import {
   getDb,
   getUploadsDir,
 } from '../db';
-import { assertVisitAcceptsPhotos, validateClinicalImageBuffer } from '../mediaValidation';
+import {
+  assertVisitAcceptsPhotos,
+  resolveEffectivePhotoConsentStatus,
+  validateClinicalImageBuffer,
+} from '../mediaValidation';
 import {
   generateVisitCompletePdfBuffer,
   type VisitCompletePdfInput,
@@ -814,6 +818,59 @@ router.post('/patients/:patientId/visits', (req, res) => {
     return;
   }
 
+  let idempotencyKey: string | null = null;
+  if (typeof body.idempotency_key === 'string' && body.idempotency_key.trim()) {
+    idempotencyKey = body.idempotency_key.trim().slice(0, 128);
+    const existingByKey = db
+      .prepare('SELECT id, patient_id FROM visits WHERE idempotency_key = ? LIMIT 1')
+      .get(idempotencyKey) as { id: number; patient_id: number } | undefined;
+    if (existingByKey) {
+      if (existingByKey.patient_id !== patientId) {
+        res.status(409).json({
+          error: 'La clave de idempotencia de esta consulta ya fue utilizada en otro expediente.',
+        });
+        return;
+      }
+      const replayVisit = getVisitById(existingByKey.id);
+      const replayCounts = db
+        .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
+        .get(patientId) as { consultas_completadas: number };
+      res.status(200).json({
+        visit: replayVisit,
+        consultas_completadas: replayCounts.consultas_completadas,
+        idempotent_replay: true,
+      });
+      return;
+    }
+  }
+
+  let consentDocumentId: number | null = null;
+  if (
+    body.consent_document_id !== null &&
+    body.consent_document_id !== undefined &&
+    body.consent_document_id !== ''
+  ) {
+    const parsedConsentId = Number(body.consent_document_id);
+    if (!Number.isInteger(parsedConsentId) || parsedConsentId <= 0) {
+      res.status(400).json({ error: 'El identificador de la carta de consentimiento no es válido.' });
+      return;
+    }
+    const consentDoc = db
+      .prepare(
+        "SELECT id FROM documents WHERE id = ? AND patient_id = ? AND tipo = 'consentimiento' LIMIT 1"
+      )
+      .get(parsedConsentId, patientId) as { id: number } | undefined;
+    if (!consentDoc) {
+      res.status(400).json({
+        error: 'La carta de consentimiento seleccionada no pertenece a este paciente o no existe.',
+      });
+      return;
+    }
+    consentDocumentId = parsedConsentId;
+  }
+
+  const fotoConsentStatus = resolveEffectivePhotoConsentStatus(db, patientId, consentDocumentId);
+
   const estadoClinico: 'firmada' | 'borrador' = isPodologa ? 'firmada' : 'borrador';
   const signedBy = isPodologa ? createdBy : null;
   const signedAt = isPodologa ? createdAt : null;
@@ -826,7 +883,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
-          referral_issuance_id,
+          referral_issuance_id, idempotency_key, consent_document_id, foto_consent_status,
           pedigrafia, estudio_biomecanico, pie_diabetico_json,
           glucosa_capilar, presion_arterial, dolor_eva,
           lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm,
@@ -835,7 +892,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
-          @referral_issuance_id,
+          @referral_issuance_id, @idempotency_key, @consent_document_id, @foto_consent_status,
           @pedigrafia, @estudio_biomecanico, @pie_diabetico_json,
           @glucosa_capilar, @presion_arterial, @dolor_eva,
           @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm,
@@ -855,6 +912,9 @@ router.post('/patients/:patientId/visits', (req, res) => {
         recomendaciones,
         referencia_medica,
         referral_issuance_id: referralIssuanceId,
+        idempotency_key: idempotencyKey,
+        consent_document_id: consentDocumentId,
+        foto_consent_status: fotoConsentStatus,
         pedigrafia,
         estudio_biomecanico,
         pie_diabetico_json,
@@ -891,7 +951,29 @@ router.post('/patients/:patientId/visits', (req, res) => {
     return Number(info.lastInsertRowid);
   });
 
-  const newVisitId = createTx();
+  let newVisitId: number;
+  try {
+    newVisitId = createTx();
+  } catch (txErr) {
+    if (idempotencyKey) {
+      const raceRow = db
+        .prepare('SELECT id, patient_id FROM visits WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey) as { id: number; patient_id: number } | undefined;
+      if (raceRow && raceRow.patient_id === patientId) {
+        const replayVisit = getVisitById(raceRow.id);
+        const replayCounts = db
+          .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
+          .get(patientId) as { consultas_completadas: number };
+        res.status(200).json({
+          visit: replayVisit,
+          consultas_completadas: replayCounts.consultas_completadas,
+          idempotent_replay: true,
+        });
+        return;
+      }
+    }
+    throw txErr;
+  }
   const visit = getVisitById(newVisitId);
   const updatedCounts = db
     .prepare('SELECT consultas_completadas, apellidos, nombres FROM patients WHERE id = ?')

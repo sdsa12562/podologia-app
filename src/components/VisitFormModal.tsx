@@ -100,6 +100,24 @@ interface CheckoutCartLine {
   maxStock?: number;
 }
 
+type PhotoSlotKey = 'antes' | 'despues' | 'pedi_antes' | 'pedi_despues';
+
+interface StagedPhotoEntry {
+  dataUrl: string;
+  filename: string;
+  nota: string;
+}
+
+interface PostSaveFailure {
+  key: string;
+  kind: 'photo' | 'comparison' | 'pedi_comparison' | 'risk_link' | 'supply';
+  label: string;
+  error: string;
+  slot?: PhotoSlotKey;
+  supplyId?: number;
+  supplyQty?: number;
+}
+
 interface VisitFormModalProps {
   patient: Patient;
   currentUserRole?: UserRole;
@@ -109,7 +127,11 @@ interface VisitFormModalProps {
   riskStatus?: PatientRiskAssessmentsResponse | null;
   onRiskAssessmentSaved?: (record: RiskAssessmentRecord) => void;
   onConsentSigned?: (doc: PatientDocument) => void;
-  onSubmit: (payload: VisitPayload, keepModalOpen?: boolean) => Promise<Visit | void>;
+  onSubmit: (
+    payload: VisitPayload,
+    keepModalOpen?: boolean,
+    existingVisitId?: number
+  ) => Promise<Visit | void>;
   onTicketCreated?: (ticket: Ticket, updatedPatient: Patient) => void;
   onCancel: () => void;
 }
@@ -165,6 +187,7 @@ export function VisitFormModal({
     'Sensibilidad o molestia local transitoria, sangrado mínimo en procedimientos ungueales, inflamación leve y necesidad de seguir las medidas de higiene y cuidados en casa.'
   );
   const [autorizaFotos, setAutorizaFotos] = useState(false);
+  const [autorizaPublicidad, setAutorizaPublicidad] = useState(false);
   const [patientSigUrl, setPatientSigUrl] = useState<string | null>(null);
   const [profSigUrl, setProfSigUrl] = useState<string | null>(null);
   const [savingConsent, setSavingConsent] = useState(false);
@@ -231,39 +254,30 @@ export function VisitFormModal({
   );
 
   // Inline Before & After photos during consultation (works both for new and edited consultations)
-  const [stagedBeforePhoto, setStagedBeforePhoto] = useState<{
-    dataUrl: string;
-    filename: string;
-    nota: string;
-  } | null>(null);
-  const [stagedAfterPhoto, setStagedAfterPhoto] = useState<{
-    dataUrl: string;
-    filename: string;
-    nota: string;
-  } | null>(null);
+  const [stagedBeforePhoto, setStagedBeforePhoto] = useState<StagedPhotoEntry | null>(null);
+  const [stagedAfterPhoto, setStagedAfterPhoto] = useState<StagedPhotoEntry | null>(null);
   const [saveComparisonOnSubmit, setSaveComparisonOnSubmit] = useState(true);
   const [comparisonTitle, setComparisonTitle] = useState('Comparativa Antes vs. Después');
   const [comparisonNote, setComparisonNote] = useState('');
-  const [stagedPhotosUploaded, setStagedPhotosUploaded] = useState(false);
   const [visitPhotosLive, setVisitPhotosLive] = useState<VisitPhoto[]>(initialVisit?.photos ?? []);
   const [visitComparisonsLive, setVisitComparisonsLive] = useState<PhotoComparison[]>(
     initialVisit?.comparisons ?? []
   );
   // Dedicated Pedigrafía Before & After photos (+ QR)
-  const [pediBeforePhoto, setPediBeforePhoto] = useState<{
-    dataUrl: string;
-    filename: string;
-    nota: string;
-  } | null>(null);
-  const [pediAfterPhoto, setPediAfterPhoto] = useState<{
-    dataUrl: string;
-    filename: string;
-    nota: string;
-  } | null>(null);
+  const [pediBeforePhoto, setPediBeforePhoto] = useState<StagedPhotoEntry | null>(null);
+  const [pediAfterPhoto, setPediAfterPhoto] = useState<StagedPhotoEntry | null>(null);
   const [savePediCompOnSubmit, setSavePediCompOnSubmit] = useState(true);
-  const [qrPhotoSlot, setQrPhotoSlot] = useState<
-    'antes' | 'despues' | 'pedi_antes' | 'pedi_despues' | null
-  >(null);
+  const [qrPhotoSlot, setQrPhotoSlot] = useState<PhotoSlotKey | null>(null);
+  // Per-task post-save tracking & retryable failures
+  const [postSaveFailures, setPostSaveFailures] = useState<PostSaveFailure[]>([]);
+  const [retryingPostSave, setRetryingPostSave] = useState(false);
+  const uploadedSlotIdsRef = useRef<Partial<Record<PhotoSlotKey, number>>>({});
+  const stagedSlotCacheRef = useRef<Partial<Record<PhotoSlotKey, StagedPhotoEntry>>>({});
+  const comparisonSavedRef = useRef<boolean>(false);
+  const pediComparisonSavedRef = useRef<boolean>(false);
+  const riskLinkedRef = useRef<boolean>(false);
+  const deductedSupplyIdsRef = useRef<Set<number>>(new Set());
+  const visitCreateIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
   const [curtainPreview, setCurtainPreview] = useState<{
     beforeSrc: string;
     afterSrc: string;
@@ -285,7 +299,6 @@ export function VisitFormModal({
   const [suppliesOpen, setSuppliesOpen] = useState(false);
   const [clinicalSupplies, setClinicalSupplies] = useState<InventoryItem[]>([]);
   const [usedSupplies, setUsedSupplies] = useState<Record<number, number>>({});
-  const [suppliesDeducted, setSuppliesDeducted] = useState(false);
 
   // Integrated Step 3 Checkout state
   const [savedVisit, setSavedVisit] = useState<Visit | null>(initialVisit ?? null);
@@ -301,6 +314,7 @@ export function VisitFormModal({
   const [useLoyaltyReward, setUseLoyaltyReward] = useState<boolean>(
     isAdmin && isLoyaltyEligible
   );
+  const [useSaldoAFavor, setUseSaldoAFavor] = useState<boolean>(false);
   useEffect(() => {
     setUseLoyaltyReward(isAdmin && isLoyaltyEligible);
   }, [isAdmin, isLoyaltyEligible]);
@@ -321,6 +335,7 @@ export function VisitFormModal({
     montoPagadoInput,
     metodoPago,
     useLoyaltyReward,
+    useSaldoAFavor,
     mixEfectivo,
     mixTarjeta,
     mixTransferencia,
@@ -397,42 +412,78 @@ export function VisitFormModal({
     };
   }, [isEditing, patient.id, riskStatus]);
 
+  // Resolve effective photo consent policy (matches backend mediaValidation.ts: newest digital consent prevails)
+  const allConsentDocs = (() => {
+    const map = new Map<number, PatientDocument>();
+    for (const d of existingConsents) {
+      if (d.tipo === 'consentimiento') map.set(d.id, d);
+    }
+    if (signedConsentDoc && signedConsentDoc.tipo === 'consentimiento') {
+      map.set(signedConsentDoc.id, signedConsentDoc);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const cmp = String(b.fecha_documento || '').localeCompare(String(a.fecha_documento || ''));
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+  })();
+  const latestDigitalConsent = allConsentDocs.find(
+    (d) =>
+      d.firmado_digitalmente === 1 &&
+      d.autoriza_fotos !== null &&
+      d.autoriza_fotos !== undefined
+  );
+  const effectivePhotoConsentStatus: 'permitted' | 'declined' | 'unknown' = latestDigitalConsent
+    ? latestDigitalConsent.autoriza_fotos === 1
+      ? 'permitted'
+      : 'declined'
+    : initialVisit?.foto_consent_status === 'declined'
+      ? 'declined'
+      : initialVisit?.foto_consent_status === 'permitted'
+        ? 'permitted'
+        : 'unknown';
+  const photoConsentDeclined = effectivePhotoConsentStatus === 'declined';
+
+  const currentDiagnosisSnapshot = JSON.stringify({
+    fecha,
+    motivoConsulta: motivoConsulta.trim(),
+    diagnostico: diagnostico.trim(),
+    pedigrafia: pedigrafia.trim(),
+    estudioBiomecanico: estudioBiomecanico.trim(),
+    notasEvolucion: notasEvolucion.trim(),
+    resenaPaciente: resenaPaciente.trim(),
+    recomendaciones: recomendaciones.trim(),
+    referenciaMedica: referenciaMedica.trim(),
+    enmiendaMotivo: enmiendaMotivo.trim(),
+    procedimientos,
+    podograma,
+    pieDiabetico,
+    glucosaCapilarInput: glucosaCapilarInput.trim(),
+    presionArterial: presionArterial.trim(),
+    dolorEva,
+    lesionLargoInput: lesionLargoInput.trim(),
+    lesionAnchoInput: lesionAnchoInput.trim(),
+    lesionProfundidadInput: lesionProfundidadInput.trim(),
+    customTreatments,
+  });
+  const [savedSnapshot, setSavedSnapshot] = useState<string>(() => currentDiagnosisSnapshot);
+
   const riskOverall = computeOverallProtectiveSensitivity(riskData);
   const riskHasInput =
     riskOverall.evaluatedCount > 0 || riskData.observaciones.trim().length > 0;
 
   const isDirty =
     step !== 'done' &&
-    !savedVisit &&
-    ((!savedRiskRecord && riskHasInput) ||
-      Boolean(patientSigUrl) ||
-      motivoConsulta.trim() !== (initialVisit?.motivo_consulta ?? '') ||
-      diagnostico.trim() !== (initialVisit?.diagnostico ?? '') ||
-      pedigrafia.trim() !== (initialVisit?.pedigrafia ?? '') ||
-      estudioBiomecanico.trim() !== (initialVisit?.estudio_biomecanico ?? '') ||
-      notasEvolucion.trim() !== (initialVisit?.notas_evolucion ?? '') ||
-      recomendaciones.trim() !== (initialVisit?.recomendaciones ?? '') ||
-      referenciaMedica.trim() !== (initialVisit?.referencia_medica ?? '') ||
-      procedimientos.length !== (initialVisit?.procedimientos.length ?? 0) ||
-      podograma.markers.length !== (initialVisit?.podograma.markers.length ?? 0) ||
+    (currentDiagnosisSnapshot !== savedSnapshot ||
+      (!savedRiskRecord && riskHasInput) ||
+      (!signedConsentDoc && Boolean(patientSigUrl)) ||
       Boolean(stagedBeforePhoto) ||
       Boolean(stagedAfterPhoto) ||
       Boolean(pediBeforePhoto) ||
       Boolean(pediAfterPhoto) ||
-      JSON.stringify(pieDiabetico) !== JSON.stringify(initialVisit?.pie_diabetico ?? {}) ||
-      glucosaCapilarInput !==
-        (initialVisit?.glucosa_capilar != null ? String(initialVisit.glucosa_capilar) : '') ||
-      presionArterial.trim() !== (initialVisit?.presion_arterial ?? '') ||
-      dolorEva !== (initialVisit?.dolor_eva ?? null) ||
-      lesionLargoInput !==
-        (initialVisit?.lesion_largo_cm != null ? String(initialVisit.lesion_largo_cm) : '') ||
-      lesionAnchoInput !==
-        (initialVisit?.lesion_ancho_cm != null ? String(initialVisit.lesion_ancho_cm) : '') ||
-      lesionProfundidadInput !==
-        (initialVisit?.lesion_profundidad_cm != null
-          ? String(initialVisit.lesion_profundidad_cm)
-          : '') ||
-      Object.values(usedSupplies).some((q) => q > 0));
+      Object.entries(usedSupplies).some(
+        ([id, q]) => q > 0 && !deductedSupplyIdsRef.current.has(Number(id))
+      ) ||
+      postSaveFailures.length > 0);
 
   function requestClose() {
     if (saving || savingConsent || savingRisk || submittingCheckout) return;
@@ -486,10 +537,14 @@ export function VisitFormModal({
   const rawDescuento = round2(parseMoneyInput(descuentoInput));
   const descuento = round2(Math.min(subtotal, rawDescuento));
   const total = round2(Math.max(0, subtotal - descuento));
+  const availableSaldoAFavor = round2(Math.max(0, patient.saldo_a_favor ?? 0));
+  const appliedSaldoAFavor =
+    useSaldoAFavor && availableSaldoAFavor > 0 ? round2(Math.min(availableSaldoAFavor, total)) : 0;
+  const netDue = round2(Math.max(0, total - appliedSaldoAFavor));
   const montoRecibido = round2(parseMoneyInput(montoPagadoInput));
-  const montoPagado = round2(Math.min(total, montoRecibido));
-  const cambio = round2(Math.max(0, montoRecibido - total));
-  const saldoGenerado = round2(Math.max(0, total - montoPagado));
+  const montoPagado = round2(Math.min(netDue, montoRecibido));
+  const cambio = round2(Math.max(0, montoRecibido - netDue));
+  const saldoGenerado = round2(Math.max(0, netDue - montoPagado));
 
   useEffect(() => {
     if (metodoPago !== 'mixto') return;
@@ -600,7 +655,7 @@ export function VisitFormModal({
         procedimiento: procedureSummary,
         riesgos_explicados: consentRiesgos.trim(),
         autoriza_fotos: autorizaFotos,
-        autoriza_publicidad: autorizaFotos,
+        autoriza_publicidad: autorizaFotos && autorizaPublicidad,
         firmante_tipo: firmanteTipo,
         firmante_nombre: firmanteNombre.trim(),
         firmante_parentesco: firmanteTipo === 'responsable' ? firmanteParentesco.trim() : undefined,
@@ -732,25 +787,6 @@ export function VisitFormModal({
     });
   }
 
-  async function deductUsedSupplies(visitId: number) {
-    if (suppliesDeducted) return;
-    const entries = Object.entries(usedSupplies).filter(([, qty]) => qty > 0);
-    if (entries.length === 0) return;
-
-    for (const [idStr, qty] of entries) {
-      try {
-        await apiClient.adjustInventoryStock(Number(idStr), {
-          tipo_movimiento: 'salida',
-          cantidad: qty,
-          motivo: `Insumo utilizado en consulta #${visitId} (${patient.apellidos}, ${patient.nombres})`,
-        });
-      } catch {
-        // Non-blocking: don't fail visit save if one supply couldn't deduct
-      }
-    }
-    setSuppliesDeducted(true);
-  }
-
   function prefillCartFromProcedures() {
     const activeSvcs = servicesCatalog.filter((s) => s.activo === 1);
     const byId = new Map<number, ServiceCatalogItem>();
@@ -787,15 +823,18 @@ export function VisitFormModal({
     setCart([...lines, ...customLines]);
   }
 
-  async function handlePickStagedPhoto(
-    slot: 'antes' | 'despues' | 'pedi_antes' | 'pedi_despues',
-    file: File | undefined
-  ) {
+  async function handlePickStagedPhoto(slot: PhotoSlotKey, file: File | undefined) {
     if (!file) return;
+    if (photoConsentDeclined) {
+      setError(
+        'El paciente no autorizó fotografías clínicas en el consentimiento vigente. Firma un nuevo consentimiento con permiso fotográfico para adjuntar imágenes.'
+      );
+      return;
+    }
     setError(null);
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
-      const entry = {
+      const entry: StagedPhotoEntry = {
         dataUrl,
         filename: file.name,
         nota: slot.startsWith('pedi_') ? 'Pedigrafía' : '',
@@ -809,105 +848,226 @@ export function VisitFormModal({
     }
   }
 
-  async function uploadStagedBeforeAfter(visitId: number) {
-    if (
-      stagedPhotosUploaded ||
-      (!stagedBeforePhoto && !stagedAfterPhoto && !pediBeforePhoto && !pediAfterPhoto)
-    ) {
-      return;
-    }
-    let uploadedBefore: VisitPhoto | null = null;
-    let uploadedAfter: VisitPhoto | null = null;
-    let uploadedPediBefore: VisitPhoto | null = null;
-    let uploadedPediAfter: VisitPhoto | null = null;
+  async function runPostSaveTasks(visitId: number): Promise<PostSaveFailure[]> {
+    const failures: PostSaveFailure[] = [];
     const nextPhotos = [...visitPhotosLive];
     const nextComps = [...visitComparisonsLive];
+    let photosChanged = false;
+    let compsChanged = false;
 
+    // 1. Link Factor de Riesgo assessment to this visit
+    if (savedRiskRecord && !savedRiskRecord.visit_id && !riskLinkedRef.current) {
+      try {
+        const linked = await apiClient.updateRiskAssessment(savedRiskRecord.id, {
+          visit_id: visitId,
+        });
+        riskLinkedRef.current = true;
+        setSavedRiskRecord(linked);
+      } catch (err) {
+        failures.push({
+          key: 'risk_link',
+          kind: 'risk_link',
+          label: 'Vincular evaluación de Factor de Riesgo',
+          error: err instanceof Error ? err.message : 'No se pudo vincular la evaluación.',
+        });
+      }
+    }
+
+    // 2. Deduct selected clinical supplies independently (never re-deduct already succeeded items)
+    for (const [idStr, qty] of Object.entries(usedSupplies)) {
+      const supplyId = Number(idStr);
+      if (qty <= 0 || deductedSupplyIdsRef.current.has(supplyId)) continue;
+      const itemLabel =
+        clinicalSupplies.find((s) => s.id === supplyId)?.nombre ?? `Insumo #${supplyId}`;
+      try {
+        await apiClient.adjustInventoryStock(supplyId, {
+          tipo_movimiento: 'salida',
+          cantidad: qty,
+          motivo: `Insumo utilizado en consulta #${visitId} (${patient.apellidos}, ${patient.nombres})`,
+        });
+        deductedSupplyIdsRef.current.add(supplyId);
+      } catch (err) {
+        failures.push({
+          key: `supply-${supplyId}`,
+          kind: 'supply',
+          label: `Descontar insumo "${itemLabel}" (${qty})`,
+          error: err instanceof Error ? err.message : 'No se pudo descontar del inventario.',
+          supplyId,
+          supplyQty: qty,
+        });
+      }
+    }
+
+    // 3. Upload each staged photo slot independently (clear each slot immediately upon success)
+    const slotDefs: Array<{
+      slot: PhotoSlotKey;
+      entry: StagedPhotoEntry | null;
+      momento: 'antes' | 'despues';
+      label: string;
+      defaultNota?: string;
+      clear: () => void;
+    }> = [
+      {
+        slot: 'antes',
+        entry: stagedBeforePhoto ?? stagedSlotCacheRef.current.antes ?? null,
+        momento: 'antes',
+        label: 'Foto clínica (Antes)',
+        clear: () => setStagedBeforePhoto(null),
+      },
+      {
+        slot: 'despues',
+        entry: stagedAfterPhoto ?? stagedSlotCacheRef.current.despues ?? null,
+        momento: 'despues',
+        label: 'Foto clínica (Después)',
+        clear: () => setStagedAfterPhoto(null),
+      },
+      {
+        slot: 'pedi_antes',
+        entry: pediBeforePhoto ?? stagedSlotCacheRef.current.pedi_antes ?? null,
+        momento: 'antes',
+        label: 'Foto de Pedigrafía (Antes)',
+        defaultNota: 'Pedigrafía (Antes)',
+        clear: () => setPediBeforePhoto(null),
+      },
+      {
+        slot: 'pedi_despues',
+        entry: pediAfterPhoto ?? stagedSlotCacheRef.current.pedi_despues ?? null,
+        momento: 'despues',
+        label: 'Foto de Pedigrafía (Después)',
+        defaultNota: 'Pedigrafía (Después)',
+        clear: () => setPediAfterPhoto(null),
+      },
+    ];
+
+    for (const def of slotDefs) {
+      if (!def.entry) continue;
+      stagedSlotCacheRef.current[def.slot] = def.entry;
+      if (uploadedSlotIdsRef.current[def.slot]) {
+        def.clear();
+        continue;
+      }
+      try {
+        const created = await apiClient.uploadVisitPhoto(visitId, {
+          momento: def.momento,
+          dataUrl: def.entry.dataUrl,
+          nota: def.defaultNota ?? (def.entry.nota.trim() || undefined),
+        });
+        uploadedSlotIdsRef.current[def.slot] = created.id;
+        nextPhotos.push(created);
+        photosChanged = true;
+        def.clear();
+      } catch (err) {
+        failures.push({
+          key: `photo-${def.slot}`,
+          kind: 'photo',
+          slot: def.slot,
+          label: def.label,
+          error: err instanceof Error ? err.message : 'No se pudo subir la fotografía.',
+        });
+      }
+    }
+
+    // 4. Clinical Before vs. After comparison PNG (only if both photos succeeded)
+    const beforeCached = stagedSlotCacheRef.current.antes;
+    const afterCached = stagedSlotCacheRef.current.despues;
+    if (saveComparisonOnSubmit && beforeCached && afterCached && !comparisonSavedRef.current) {
+      const beforeId = uploadedSlotIdsRef.current.antes;
+      const afterId = uploadedSlotIdsRef.current.despues;
+      if (beforeId && afterId) {
+        try {
+          const compDataUrl = await buildInlineBeforeAfterPng({
+            beforeUrl: beforeCached.dataUrl,
+            afterUrl: afterCached.dataUrl,
+            title: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
+            note: comparisonNote.trim() || undefined,
+          });
+          const comp = await apiClient.savePhotoComparison(visitId, {
+            before_photo_id: beforeId,
+            after_photo_id: afterId,
+            titulo: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
+            nota: comparisonNote.trim() || undefined,
+            dataUrl: compDataUrl,
+          });
+          comparisonSavedRef.current = true;
+          nextComps.unshift(comp);
+          compsChanged = true;
+        } catch (err) {
+          failures.push({
+            key: 'comparison',
+            kind: 'comparison',
+            label: 'Comparativa Antes vs. Después (PNG)',
+            error: err instanceof Error ? err.message : 'No se pudo guardar la comparativa.',
+          });
+        }
+      }
+    }
+
+    // 5. Pedigrafía Before vs. After comparison PNG (only if both photos succeeded)
+    const pediBeforeCached = stagedSlotCacheRef.current.pedi_antes;
+    const pediAfterCached = stagedSlotCacheRef.current.pedi_despues;
+    if (
+      savePediCompOnSubmit &&
+      pediBeforeCached &&
+      pediAfterCached &&
+      !pediComparisonSavedRef.current
+    ) {
+      const pediBeforeId = uploadedSlotIdsRef.current.pedi_antes;
+      const pediAfterId = uploadedSlotIdsRef.current.pedi_despues;
+      if (pediBeforeId && pediAfterId) {
+        try {
+          const pediCompDataUrl = await buildInlineBeforeAfterPng({
+            beforeUrl: pediBeforeCached.dataUrl,
+            afterUrl: pediAfterCached.dataUrl,
+            title: 'Pedigrafía: Antes vs. Después',
+            note: pedigrafia.trim()
+              ? pedigrafia.trim().slice(0, 100)
+              : 'Comparativa de huella plantar',
+          });
+          const pediComp = await apiClient.savePhotoComparison(visitId, {
+            before_photo_id: pediBeforeId,
+            after_photo_id: pediAfterId,
+            titulo: 'Pedigrafía: Antes vs. Después',
+            nota: pedigrafia.trim() || undefined,
+            dataUrl: pediCompDataUrl,
+          });
+          pediComparisonSavedRef.current = true;
+          nextComps.unshift(pediComp);
+          compsChanged = true;
+        } catch (err) {
+          failures.push({
+            key: 'pedi_comparison',
+            kind: 'pedi_comparison',
+            label: 'Comparativa de Pedigrafía (PNG)',
+            error:
+              err instanceof Error
+                ? err.message
+                : 'No se pudo guardar la comparativa de pedigrafía.',
+          });
+        }
+      }
+    }
+
+    if (photosChanged) setVisitPhotosLive(nextPhotos);
+    if (compsChanged) setVisitComparisonsLive(nextComps);
+    setPostSaveFailures(failures);
+    return failures;
+  }
+
+  async function handleRetryPostSaveFailures() {
+    if (!savedVisit || retryingPostSave) return;
+    setRetryingPostSave(true);
+    setError(null);
     try {
-      if (stagedBeforePhoto) {
-        uploadedBefore = await apiClient.uploadVisitPhoto(visitId, {
-          momento: 'antes',
-          dataUrl: stagedBeforePhoto.dataUrl,
-          nota: stagedBeforePhoto.nota.trim() || undefined,
-        });
-        nextPhotos.push(uploadedBefore);
+      const remaining = await runPostSaveTasks(savedVisit.id);
+      if (remaining.length === 0) {
+        toast.success('Todos los elementos pendientes se guardaron correctamente.');
+      } else {
+        toast.warning(
+          `Aún quedan ${remaining.length} elemento(s) pendiente(s) por guardar. Revisa el detalle.`
+        );
       }
-      if (stagedAfterPhoto) {
-        uploadedAfter = await apiClient.uploadVisitPhoto(visitId, {
-          momento: 'despues',
-          dataUrl: stagedAfterPhoto.dataUrl,
-          nota: stagedAfterPhoto.nota.trim() || undefined,
-        });
-        nextPhotos.push(uploadedAfter);
-      }
-      if (
-        saveComparisonOnSubmit &&
-        stagedBeforePhoto &&
-        stagedAfterPhoto &&
-        uploadedBefore &&
-        uploadedAfter
-      ) {
-        const compDataUrl = await buildInlineBeforeAfterPng({
-          beforeUrl: stagedBeforePhoto.dataUrl,
-          afterUrl: stagedAfterPhoto.dataUrl,
-          title: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
-          note: comparisonNote.trim() || undefined,
-        });
-        const comp = await apiClient.savePhotoComparison(visitId, {
-          before_photo_id: uploadedBefore.id,
-          after_photo_id: uploadedAfter.id,
-          titulo: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
-          nota: comparisonNote.trim() || undefined,
-          dataUrl: compDataUrl,
-        });
-        nextComps.unshift(comp);
-      }
-
-      // Pedigrafía Before & After photos + comparison
-      if (pediBeforePhoto) {
-        uploadedPediBefore = await apiClient.uploadVisitPhoto(visitId, {
-          momento: 'antes',
-          dataUrl: pediBeforePhoto.dataUrl,
-          nota: 'Pedigrafía (Antes)',
-        });
-        nextPhotos.push(uploadedPediBefore);
-      }
-      if (pediAfterPhoto) {
-        uploadedPediAfter = await apiClient.uploadVisitPhoto(visitId, {
-          momento: 'despues',
-          dataUrl: pediAfterPhoto.dataUrl,
-          nota: 'Pedigrafía (Después)',
-        });
-        nextPhotos.push(uploadedPediAfter);
-      }
-      if (
-        savePediCompOnSubmit &&
-        pediBeforePhoto &&
-        pediAfterPhoto &&
-        uploadedPediBefore &&
-        uploadedPediAfter
-      ) {
-        const pediCompDataUrl = await buildInlineBeforeAfterPng({
-          beforeUrl: pediBeforePhoto.dataUrl,
-          afterUrl: pediAfterPhoto.dataUrl,
-          title: 'Pedigrafía: Antes vs. Después',
-          note: pedigrafia.trim() ? pedigrafia.trim().slice(0, 100) : 'Comparativa de huella plantar',
-        });
-        const pediComp = await apiClient.savePhotoComparison(visitId, {
-          before_photo_id: uploadedPediBefore.id,
-          after_photo_id: uploadedPediAfter.id,
-          titulo: 'Pedigrafía: Antes vs. Después',
-          nota: pedigrafia.trim() || undefined,
-          dataUrl: pediCompDataUrl,
-        });
-        nextComps.unshift(pediComp);
-      }
-
-      setVisitPhotosLive(nextPhotos);
-      setVisitComparisonsLive(nextComps);
-      setStagedPhotosUploaded(true);
-    } catch {
-      // Non-blocking: consultation already saved
+    } finally {
+      setRetryingPostSave(false);
     }
   }
 
@@ -969,6 +1129,19 @@ export function VisitFormModal({
           ? Number(lesionProfundidadInput)
           : null;
 
+      const hasPendingPostSave = Boolean(
+        (savedRiskRecord && !savedRiskRecord.visit_id && !riskLinkedRef.current) ||
+          Object.entries(usedSupplies).some(
+            ([id, q]) => q > 0 && !deductedSupplyIdsRef.current.has(Number(id))
+          ) ||
+          stagedBeforePhoto ||
+          stagedAfterPhoto ||
+          pediBeforePhoto ||
+          pediAfterPhoto ||
+          postSaveFailures.length > 0
+      );
+      const shouldKeepOpen = goToCheckout || hasPendingPostSave;
+
       const result = await onSubmit(
         {
           fecha,
@@ -989,25 +1162,39 @@ export function VisitFormModal({
           lesion_largo_cm: parsedLargo,
           lesion_ancho_cm: parsedAncho,
           lesion_profundidad_cm: parsedProf,
+          ...(!isEditing && !savedVisit
+            ? {
+                idempotency_key: visitCreateIdempotencyKeyRef.current,
+                consent_document_id: signedConsentDoc?.id ?? null,
+              }
+            : {}),
           ...(requiresAmendmentReason ? { enmienda_motivo: enmiendaMotivo.trim() } : {}),
         },
-        goToCheckout
+        shouldKeepOpen,
+        savedVisit?.id
       );
 
+      let failures: PostSaveFailure[] = [];
       if (result) {
         setSavedVisit(result);
-        if (savedRiskRecord && !savedRiskRecord.visit_id) {
-          void apiClient
-            .updateRiskAssessment(savedRiskRecord.id, { visit_id: result.id })
-            .catch(() => undefined);
-        }
-        await deductUsedSupplies(result.id);
-        await uploadStagedBeforeAfter(result.id);
+        setSavedSnapshot(currentDiagnosisSnapshot);
+        failures = await runPostSaveTasks(result.id);
       }
 
-      if (goToCheckout) {
+      if (failures.length > 0) {
+        toast.warning(
+          `Consulta guardada, pero ${failures.length} elemento(s) pendiente(s) fallaron. Reinténtalos sin duplicar la consulta.`
+        );
+        if (goToCheckout) {
+          prefillCartFromProcedures();
+          setStep('checkout');
+        }
+      } else if (goToCheckout) {
         prefillCartFromProcedures();
         setStep('checkout');
+      } else if (shouldKeepOpen) {
+        // Post-save tasks all succeeded on a "Guardar consulta" flow: close modal cleanly
+        onCancel();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la consulta clínica.');
@@ -1115,6 +1302,7 @@ export function VisitFormModal({
         })),
         descuento,
         uso_recompensa_lealtad: isAdmin && useLoyaltyReward && isLoyaltyEligible && hasServiceInCart,
+        usar_saldo_a_favor: useSaldoAFavor && availableSaldoAFavor > 0,
         monto_pagado: montoPagado,
         metodo_pago: metodoPago,
         desglose_pago:
@@ -1176,17 +1364,36 @@ export function VisitFormModal({
     setSendingBundle(true);
     setError(null);
     try {
+      let savedAnyPdf = false;
       if (savedVisit) {
         const summaryBlob = await apiClient.fetchVisitSummaryPdfBlob(savedVisit.id);
-        await savePdfBlob(
+        const okSummary = await savePdfBlob(
           summaryBlob,
           `Recomendaciones-${savedVisit.fecha}-${patient.apellidos.replace(/\s+/g, '_')}.pdf`,
           'Hoja de Recomendaciones (PDF)'
         );
+        if (!okSummary) {
+          toast.info(
+            'Envío por WhatsApp cancelado: guarda los PDFs primero para poder adjuntarlos.'
+          );
+          return;
+        }
+        savedAnyPdf = true;
       }
       if (emittedTicket) {
         const ticketBlob = await apiClient.fetchTicketPdfBlob(emittedTicket.id);
-        await savePdfBlob(ticketBlob, `${emittedTicket.folio}.pdf`, `Comprobante ${emittedTicket.folio}`);
+        const okTicket = await savePdfBlob(
+          ticketBlob,
+          `${emittedTicket.folio}.pdf`,
+          `Comprobante ${emittedTicket.folio}`
+        );
+        if (!okTicket) {
+          toast.info(
+            'Envío por WhatsApp cancelado: guarda los PDFs primero para poder adjuntarlos.'
+          );
+          return;
+        }
+        savedAnyPdf = true;
       }
 
       const parts: string[] = [
@@ -1212,6 +1419,11 @@ export function VisitFormModal({
       }
       parts.push('Adjunto encontrarás tus documentos en PDF.');
       openWhatsAppChat(patient.telefono, parts.join(' '));
+      if (savedAnyPdf) {
+        toast.info(
+          'Recuerda adjuntar manualmente los archivos PDF guardados en el chat de WhatsApp.'
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'No se pudieron preparar los PDFs para WhatsApp.'
@@ -1352,9 +1564,14 @@ export function VisitFormModal({
 
             <button
               type="button"
-              disabled={!signedConsentDoc || step === 'done'}
+              disabled={!signedConsentDoc || step === 'done' || (!isEditing && Boolean(savedVisit))}
+              title={
+                !isEditing && savedVisit
+                  ? 'Consulta ya guardada. Para hacer correcciones usa Editar / Enmendar desde el expediente'
+                  : undefined
+              }
               onClick={() => {
-                if (signedConsentDoc && step !== 'done') {
+                if (signedConsentDoc && step !== 'done' && (isEditing || !savedVisit)) {
                   setError(null);
                   setStep('diagnosis');
                 }
@@ -1478,51 +1695,94 @@ export function VisitFormModal({
               )}
 
               {signedConsentDoc && !showNewConsentForm ? (
-                <div className="space-y-4 rounded-3xl border-2 border-emerald-300 bg-emerald-50/70 p-6">
-                  <div className="flex items-start gap-3">
-                    <AnimatedCheckmark size={26} className="mt-0.5" />
-                    <div>
-                      <h3 className="text-base font-extrabold text-slate-900">
-                        Carta de consentimiento firmada registrada
-                      </h3>
-                      <p className="mt-1 text-sm text-slate-700">
-                        <strong>{signedConsentDoc.titulo}</strong> (Fecha:{' '}
-                        {signedConsentDoc.fecha_documento || signedConsentDoc.created_at.slice(0, 10)}
-                        ).
-                      </p>
-                      <p className="mt-1 text-xs text-slate-600">
-                        Puedes continuar directamente al diagnóstico con esta carta vigente o firmar
-                        una nueva para esta consulta.
-                      </p>
+                (() => {
+                  const isScannedConsent = signedConsentDoc.firmado_digitalmente !== 1;
+                  return (
+                    <div
+                      className={`space-y-4 rounded-3xl border-2 p-6 ${
+                        isScannedConsent
+                          ? 'border-amber-300 bg-amber-50/70'
+                          : 'border-emerald-300 bg-emerald-50/70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        {isScannedConsent ? (
+                          <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-amber-600" />
+                        ) : (
+                          <AnimatedCheckmark size={26} className="mt-0.5" />
+                        )}
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-extrabold text-slate-900">
+                              {isScannedConsent
+                                ? 'Consentimiento escaneado · verificar'
+                                : 'Carta de consentimiento firmada registrada'}
+                            </h3>
+                            {!isScannedConsent && (
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                                  signedConsentDoc.autoriza_fotos === 1
+                                    ? 'bg-emerald-100 text-emerald-900'
+                                    : signedConsentDoc.autoriza_fotos === 0
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {signedConsentDoc.autoriza_fotos === 1
+                                  ? 'Fotos clínicas autorizadas'
+                                  : signedConsentDoc.autoriza_fotos === 0
+                                    ? 'Sin permiso de fotografías clínicas'
+                                    : 'Permiso de fotos no especificado'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm text-slate-700">
+                            <strong>{signedConsentDoc.titulo}</strong> (Fecha:{' '}
+                            {signedConsentDoc.fecha_documento ||
+                              signedConsentDoc.created_at.slice(0, 10)}
+                            ).
+                          </p>
+                          <p className="mt-1 text-xs text-slate-600">
+                            {isScannedConsent
+                              ? 'Este archivo fue escaneado y no cuenta con firma digital verificada ni permiso fotográfico estructurado. Verifica el documento en papel o firma una nueva carta digital hoy.'
+                              : 'Puedes continuar directamente al diagnóstico con esta carta vigente o firmar una nueva para esta consulta.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setStep('diagnosis');
+                          }}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800"
+                        >
+                          <span>Continuar al diagnóstico</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutorizaFotos(false);
+                            setAutorizaPublicidad(false);
+                            setShowNewConsentForm(true);
+                          }}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          <FileSignature className="h-4 w-4" />
+                          <span>
+                            {isScannedConsent
+                              ? 'Firmar nueva carta digital hoy'
+                              : 'Firmar nueva carta hoy'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        setStep('diagnosis');
-                      }}
-                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-emerald-700 px-6 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800"
-                    >
-                      <span>Continuar al diagnóstico</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAutorizaFotos(false);
-                        setShowNewConsentForm(true);
-                      }}
-                      className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                    >
-                      <FileSignature className="h-4 w-4" />
-                      <span>Firmar nueva carta hoy</span>
-                    </button>
-                  </div>
-                </div>
+                  );
+                })()
               ) : (
                 <form
                   id="visit-consent-form"
@@ -1700,24 +1960,53 @@ export function VisitFormModal({
                     </p>
                   </div>
 
-                  {/* B. Separate Optional Photo Permission (WITH checkbox — check or leave unchecked) */}
-                  <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-700 transition hover:border-emerald-300">
-                    <input
-                      type="checkbox"
-                      checked={autorizaFotos}
-                      onChange={(e) => setAutorizaFotos(e.target.checked)}
-                      className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
-                    />
-                    <span>
-                      <strong className="block text-slate-900">
-                        2. Permiso opcional de fotografías clínicas (Antes y Después)
-                      </strong>
-                      Autorizo la toma de fotografías o video clínico únicamente de la zona tratada
-                      para documentar el progreso evolutivo en mi expediente y, de forma discreta y
-                      sin revelar mi identidad, con fines informativos o educativos. (Puedes dejar
-                      esta casilla sin marcar si no deseas autorización fotográfica).
-                    </span>
-                  </label>
+                  {/* B. Separate Optional Photo Permission & Optional Educational/Publicity Permission */}
+                  <div className="space-y-2.5">
+                    <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-700 transition hover:border-emerald-300">
+                      <input
+                        type="checkbox"
+                        checked={autorizaFotos}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setAutorizaFotos(checked);
+                          if (!checked) setAutorizaPublicidad(false);
+                        }}
+                        className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                      />
+                      <span>
+                        <strong className="block text-slate-900">
+                          2. Permiso opcional de fotografías clínicas en expediente (Antes y Después)
+                        </strong>
+                        Autorizo la toma de fotografías o video clínico únicamente de la zona
+                        tratada para documentar el progreso evolutivo en mi expediente clínico.
+                        (Puedes dejar esta casilla sin marcar si no deseas autorización
+                        fotográfica).
+                      </span>
+                    </label>
+
+                    <label
+                      className={`flex items-start gap-3 rounded-2xl border border-slate-200 p-4 text-xs leading-relaxed transition ${
+                        autorizaFotos
+                          ? 'cursor-pointer bg-white text-slate-700 hover:border-emerald-300'
+                          : 'cursor-not-allowed bg-slate-100/70 text-slate-500 opacity-70'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!autorizaFotos}
+                        checked={autorizaFotos && autorizaPublicidad}
+                        onChange={(e) => setAutorizaPublicidad(e.target.checked)}
+                        className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 disabled:opacity-50"
+                      />
+                      <span>
+                        <strong className="block text-slate-900">
+                          Permiso adicional (opcional): uso informativo, educativo o difusión anónima
+                        </strong>
+                        Autorizo de forma separada el uso discreto de las fotografías de la zona
+                        tratada con fines educativos o informativos sin revelar jamás mi identidad.
+                      </span>
+                    </label>
+                  </div>
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <SignaturePad
@@ -1838,6 +2127,54 @@ export function VisitFormModal({
               }}
               className="animate-step-enter flex-1 space-y-6 overflow-y-auto p-6"
             >
+              {postSaveFailures.length > 0 && savedVisit && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-xs text-amber-950"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                      <div>
+                        <p className="text-sm font-extrabold text-amber-950">
+                          Consulta guardada (#{savedVisit.id}), pero {postSaveFailures.length}{' '}
+                          elemento(s) pendiente(s) fallaron
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                          Los elementos que ya se guardaron no se duplicarán. Reintenta solo los
+                          pendientes:
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={retryingPostSave}
+                        onClick={() => void handleRetryPostSaveFailures()}
+                        className="min-h-[36px] rounded-xl bg-amber-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-amber-800 disabled:opacity-60"
+                      >
+                        {retryingPostSave ? 'Reintentando...' : 'Reintentar pendientes'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={retryingPostSave}
+                        onClick={onCancel}
+                        className="min-h-[36px] rounded-xl border border-amber-400 bg-white px-3 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                      >
+                        Cerrar sin reintentar
+                      </button>
+                    </div>
+                  </div>
+                  <ul className="space-y-1 pl-7">
+                    {postSaveFailures.map((f) => (
+                      <li key={f.key} className="list-disc">
+                        <strong>{f.label}:</strong> {f.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {hasSafetyFlag && (
                 <div className="flex items-start gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
@@ -2707,6 +3044,29 @@ export function VisitFormModal({
                     }}
                   />
 
+                  {photoConsentDeclined ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                      <span className="font-semibold">
+                        Fotografías bloqueadas: el paciente no autorizó fotografías clínicas en el
+                        consentimiento vigente.
+                      </span>
+                      {!isEditing && !savedVisit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutorizaFotos(false);
+                            setAutorizaPublicidad(false);
+                            setShowNewConsentForm(true);
+                            setStep('consent');
+                          }}
+                          className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
+                        >
+                          Firmar nueva carta con permiso
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                  <>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {/* Pedigrafía BEFORE */}
                     <div className="rounded-2xl border border-amber-200 bg-white p-2.5">
@@ -2882,6 +3242,8 @@ export function VisitFormModal({
                       <span>Guardar comparativa lado a lado de Pedigrafía (Antes vs. Después)</span>
                     </label>
                   )}
+                  </>
+                  )}
                 </div>
               </div>
 
@@ -2928,9 +3290,39 @@ export function VisitFormModal({
                     photos={visitPhotosLive}
                     comparisons={visitComparisonsLive}
                     canDelete={isAdmin}
+                    photoConsentDeclined={photoConsentDeclined}
                     onPhotosChanged={setVisitPhotosLive}
                     onComparisonsChanged={setVisitComparisonsLive}
                   />
+                ) : photoConsentDeclined ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <div>
+                        <p className="font-extrabold">
+                          Fotografías clínicas bloqueadas por consentimiento vigente
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                          El paciente no autorizó la toma de fotografías clínicas. Los botones de
+                          carga desde PC y celular (QR) están deshabilitados.
+                        </p>
+                      </div>
+                    </div>
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutorizaFotos(false);
+                          setAutorizaPublicidad(false);
+                          setShowNewConsentForm(true);
+                          setStep('consent');
+                        }}
+                        className="inline-flex min-h-[36px] shrink-0 items-center rounded-xl border border-amber-400 bg-white px-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                      >
+                        Firmar nueva carta con permiso
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     <input
@@ -3425,18 +3817,55 @@ export function VisitFormModal({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950">
-                <span>
-                  ✓ Consulta guardada correctamente. Revisa los servicios precargados o agrega
-                  productos para emitir el cobro ligado a esta consulta.
-                </span>
-                {patient.es_vip === 1 && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
-                    <Star className="h-3 w-3 fill-amber-700" />
-                    Tarifa VIP activa
+              {postSaveFailures.length > 0 && savedVisit ? (
+                <div
+                  role="alert"
+                  className="space-y-2.5 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-xs text-amber-950"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                      <div>
+                        <p className="text-sm font-extrabold text-amber-950">
+                          Consulta guardada con {postSaveFailures.length} elemento(s) pendiente(s)
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                          Reintenta guardar los elementos fallidos sin duplicar la consulta ni los
+                          que ya se guardaron.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={retryingPostSave}
+                      onClick={() => void handleRetryPostSaveFailures()}
+                      className="min-h-[36px] rounded-xl bg-amber-700 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-amber-800 disabled:opacity-60"
+                    >
+                      {retryingPostSave ? 'Reintentando...' : 'Reintentar pendientes'}
+                    </button>
+                  </div>
+                  <ul className="space-y-1 pl-7">
+                    {postSaveFailures.map((f) => (
+                      <li key={f.key} className="list-disc">
+                        <strong>{f.label}:</strong> {f.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950">
+                  <span>
+                    ✓ Consulta guardada correctamente. Revisa los servicios precargados o agrega
+                    productos para emitir el cobro ligado a esta consulta.
                   </span>
-                )}
-              </div>
+                  {patient.es_vip === 1 && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
+                      <Star className="h-3 w-3 fill-amber-700" />
+                      Tarifa VIP activa
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 {/* Services & Products Picker */}
@@ -3593,6 +4022,20 @@ export function VisitFormModal({
                     </label>
                   )}
 
+                  {availableSaldoAFavor > 0 && (
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50/90 p-2.5">
+                      <input
+                        type="checkbox"
+                        checked={useSaldoAFavor}
+                        onChange={(e) => setUseSaldoAFavor(e.target.checked)}
+                        className="h-4 w-4 rounded border-emerald-400 text-emerald-700"
+                      />
+                      <span className="text-[11px] font-bold text-emerald-950">
+                        Aplicar saldo a favor disponible ({formatMxn(availableSaldoAFavor)} MXN)
+                      </span>
+                    </label>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="mb-1 block text-[11px] font-bold text-slate-500">
@@ -3614,10 +4057,10 @@ export function VisitFormModal({
                         <label className="block text-[11px] font-bold text-slate-500">
                           Monto recibido
                         </label>
-                        {total > 0 && (
+                        {netDue > 0 && (
                           <button
                             type="button"
-                            onClick={() => setMontoPagadoInput(total.toFixed(2))}
+                            onClick={() => setMontoPagadoInput(netDue.toFixed(2))}
                             className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900 hover:bg-emerald-200"
                           >
                             Exacto
@@ -3724,6 +4167,18 @@ export function VisitFormModal({
                         {formatMxn(total)}
                       </span>
                     </div>
+                    {appliedSaldoAFavor > 0 && (
+                      <>
+                        <div className="flex justify-between font-bold text-emerald-700">
+                          <span>Saldo a favor aplicado</span>
+                          <span>- {formatMxn(appliedSaldoAFavor)}</span>
+                        </div>
+                        <div className="flex justify-between text-sm font-extrabold text-slate-900">
+                          <span>Restante a cobrar</span>
+                          <span>{formatMxn(netDue)}</span>
+                        </div>
+                      </>
+                    )}
                     {cambio > 0 && (
                       <div className="flex justify-between font-bold text-emerald-700">
                         <span>Cambio</span>
@@ -3981,7 +4436,7 @@ export function VisitFormModal({
 
         {/* Phone QR Photo Upload Modal for Before & After + Pedigrafía slots during Consultation */}
         <MobileQrUploadModal
-          open={qrPhotoSlot !== null}
+          open={qrPhotoSlot !== null && !photoConsentDeclined}
           target="ocr"
           momento={
             qrPhotoSlot === 'despues' || qrPhotoSlot === 'pedi_despues' ? 'despues' : 'antes'
