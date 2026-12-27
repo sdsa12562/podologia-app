@@ -292,7 +292,7 @@ export function SettingsModal({
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
 
   // App updates state (GitHub Releases + local .exe fallback)
-  const [appVersion, setAppVersion] = useState<string>('1.6.16');
+  const [appVersion, setAppVersion] = useState<string>('1.6.17');
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
@@ -1025,14 +1025,26 @@ export function SettingsModal({
       }
 
       const res = await apiClient.createBackupNow(targetDir);
+      if (res.settings) {
+        onSettingsUpdated(res.settings);
+      }
       setStorage(res.storage);
       setBackups(res.backups);
-      setFeedback({
-        type: 'success',
-        text: targetDir
-          ? `Respaldo creado correctamente en: ${res.backup.fullPath} (${formatBytes(res.backup.sizeBytes)})`
-          : `Respaldo local creado: ${res.backup.filename} (${formatBytes(res.backup.sizeBytes)})`,
-      });
+      if (res.backup.complete === false) {
+        const count = res.backup.missingReferencedCount ?? 0;
+        const preview = (res.backup.missingReferencedFiles ?? []).slice(0, 5).join(', ');
+        setFeedback({
+          type: 'error',
+          text: `Advertencia — respaldo incompleto (${res.backup.filename}): faltan ${count} archivo(s) referenciado(s) en uploads/${preview ? ` (${preview})` : ''}. Revisa tu carpeta de archivos antes de depender de este respaldo.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          text: targetDir
+            ? `Respaldo completo creado correctamente en: ${res.backup.fullPath} (${formatBytes(res.backup.sizeBytes)})`
+            : `Respaldo local completo creado: ${res.backup.filename} (${formatBytes(res.backup.sizeBytes)})`,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -2393,6 +2405,20 @@ export function SettingsModal({
               </div>
             </div>
 
+            {/* Incomplete backup integrity alert (v1.6.17 #4) */}
+            {settings.last_backup_warning && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-400 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-extrabold">Advertencia de integridad en respaldo</p>
+                  <p className="mt-0.5 break-words leading-relaxed">{settings.last_backup_warning}</p>
+                </div>
+              </div>
+            )}
+
             {/* 1-click Backup Actions (Admin-only: prevents bulk PHI/DB exfiltration by assistant) */}
             {isAdmin ? (
               <div className="mb-4 flex flex-wrap gap-3">
@@ -3420,6 +3446,23 @@ export function SettingsModal({
                         Se reemplazará la base de datos (
                         <span className="font-mono font-bold">podologia.db</span>) y la carpeta de
                         archivos (<span className="font-mono font-bold">uploads/</span>).
+                      </p>
+                    </div>
+                  )}
+                  {pendingRestore.inspectInfo.complete === false && (
+                    <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2.5 text-xs text-red-900">
+                      <p className="font-extrabold">
+                        ⚠️ Respaldo incompleto ({pendingRestore.inspectInfo.missingReferencedCount ?? 0}{' '}
+                        archivo(s) faltante(s))
+                      </p>
+                      <p className="mt-0.5 leading-relaxed">
+                        Faltan archivos referenciados en la base de datos dentro de{' '}
+                        <span className="font-mono font-bold">uploads/</span>
+                        {pendingRestore.inspectInfo.missingReferencedFiles &&
+                        pendingRestore.inspectInfo.missingReferencedFiles.length > 0
+                          ? `: ${pendingRestore.inspectInfo.missingReferencedFiles.slice(0, 5).join(', ')}`
+                          : ''}
+                        . La restauración completa se bloqueará para proteger tus datos actuales.
                       </p>
                     </div>
                   )}

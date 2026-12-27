@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { apiClient } from '../api/client';
+import { ApiError, apiClient } from '../api/client';
 import { AnimatedCheckmark } from './AnimatedCheckmark';
 import type {
   DiabeticFootAssessment,
@@ -106,6 +106,7 @@ interface StagedPhotoEntry {
   dataUrl: string;
   filename: string;
   nota: string;
+  operationId: string;
 }
 
 interface PostSaveFailure {
@@ -127,6 +128,7 @@ interface VisitFormModalProps {
   riskStatus?: PatientRiskAssessmentsResponse | null;
   onRiskAssessmentSaved?: (record: RiskAssessmentRecord) => void;
   onConsentSigned?: (doc: PatientDocument) => void;
+  onExistingVisitRecovered?: (visit: Visit) => void;
   onSubmit: (
     payload: VisitPayload,
     keepModalOpen?: boolean,
@@ -145,11 +147,12 @@ export function VisitFormModal({
   riskStatus = null,
   onRiskAssessmentSaved,
   onConsentSigned,
+  onExistingVisitRecovered,
   onSubmit,
   onTicketCreated,
   onCancel,
 }: VisitFormModalProps) {
-  const isEditing = Boolean(initialVisit);
+  const [isEditing] = useState<boolean>(() => Boolean(initialVisit));
   const isAdmin = currentUserRole === 'podologa';
   const latestConsent = existingConsents.find((d) => d.tipo === 'consentimiento') ?? null;
 
@@ -227,8 +230,6 @@ export function VisitFormModal({
   const [recomendaciones, setRecomendaciones] = useState(initialVisit?.recomendaciones ?? '');
   const [referenciaMedica, setReferenciaMedica] = useState(initialVisit?.referencia_medica ?? '');
   const [enmiendaMotivo, setEnmiendaMotivo] = useState('');
-  const requiresAmendmentReason =
-    isEditing && Boolean(initialVisit && initialVisit.estado_clinico !== 'borrador');
 
   // Chair-side vitals, EVA pain scale (0-10) & ulcer dimensions (optional)
   const [glucosaCapilarInput, setGlucosaCapilarInput] = useState(
@@ -277,6 +278,9 @@ export function VisitFormModal({
   const pediComparisonSavedRef = useRef<boolean>(false);
   const riskLinkedRef = useRef<boolean>(false);
   const deductedSupplyIdsRef = useRef<Set<number>>(new Set());
+  const clinicalCompOpIdRef = useRef<string>(generateIdempotencyKey());
+  const pediCompOpIdRef = useRef<string>(generateIdempotencyKey());
+  const supplyOpIdsRef = useRef<Record<number, string>>({});
   const visitCreateIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
   const [curtainPreview, setCurtainPreview] = useState<{
     beforeSrc: string;
@@ -302,6 +306,10 @@ export function VisitFormModal({
 
   // Integrated Step 3 Checkout state
   const [savedVisit, setSavedVisit] = useState<Visit | null>(initialVisit ?? null);
+  const effectiveExistingVisit = savedVisit ?? initialVisit;
+  const requiresAmendmentReason = Boolean(
+    effectiveExistingVisit && effectiveExistingVisit.estado_clinico !== 'borrador'
+  );
   const [servicesCatalog, setServicesCatalog] = useState<ServiceCatalogItem[]>([]);
   const [retailProducts, setRetailProducts] = useState<InventoryItem[]>([]);
   const [cart, setCart] = useState<CheckoutCartLine[]>([]);
@@ -326,20 +334,6 @@ export function VisitFormModal({
   const [mixTransferencia, setMixTransferencia] = useState('');
   const [submittingCheckout, setSubmittingCheckout] = useState(false);
   const [emittedTicket, setEmittedTicket] = useState<Ticket | null>(null);
-  const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
-  useEffect(() => {
-    checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
-  }, [
-    cart,
-    descuentoInput,
-    montoPagadoInput,
-    metodoPago,
-    useLoyaltyReward,
-    useSaldoAFavor,
-    mixEfectivo,
-    mixTarjeta,
-    mixTransferencia,
-  ]);
 
   // Step 4 Next Appointment + WhatsApp bundle state
   const [nextApptDate, setNextApptDate] = useState(getLocalOffsetIso(30));
@@ -443,6 +437,31 @@ export function VisitFormModal({
         : 'unknown';
   const photoConsentDeclined = effectivePhotoConsentStatus === 'declined';
 
+  const buildDiagnosisSnapshotFromVisit = (v: Visit): string =>
+    JSON.stringify({
+      fecha: v.fecha,
+      motivoConsulta: (v.motivo_consulta ?? '').trim(),
+      diagnostico: (v.diagnostico ?? '').trim(),
+      pedigrafia: (v.pedigrafia ?? '').trim(),
+      estudioBiomecanico: (v.estudio_biomecanico ?? '').trim(),
+      notasEvolucion: (v.notas_evolucion ?? '').trim(),
+      resenaPaciente: (v.resena_paciente ?? '').trim(),
+      recomendaciones: (v.recomendaciones ?? '').trim(),
+      referenciaMedica: (v.referencia_medica ?? '').trim(),
+      enmiendaMotivo: '',
+      procedimientos: v.procedimientos ?? [],
+      podograma: v.podograma ?? { markers: [], observaciones: '' },
+      pieDiabetico: v.pie_diabetico ?? {},
+      glucosaCapilarInput: v.glucosa_capilar != null ? String(v.glucosa_capilar) : '',
+      presionArterial: (v.presion_arterial ?? '').trim(),
+      dolorEva: v.dolor_eva ?? null,
+      lesionLargoInput: v.lesion_largo_cm != null ? String(v.lesion_largo_cm) : '',
+      lesionAnchoInput: v.lesion_ancho_cm != null ? String(v.lesion_ancho_cm) : '',
+      lesionProfundidadInput:
+        v.lesion_profundidad_cm != null ? String(v.lesion_profundidad_cm) : '',
+      customTreatments: [],
+    });
+
   const currentDiagnosisSnapshot = JSON.stringify({
     fecha,
     motivoConsulta: motivoConsulta.trim(),
@@ -471,19 +490,21 @@ export function VisitFormModal({
   const riskHasInput =
     riskOverall.evaluatedCount > 0 || riskData.observaciones.trim().length > 0;
 
+  const hasUnresolvedPostSave = postSaveFailures.length > 0;
+
   const isDirty =
-    step !== 'done' &&
-    (currentDiagnosisSnapshot !== savedSnapshot ||
-      (!savedRiskRecord && riskHasInput) ||
-      (!signedConsentDoc && Boolean(patientSigUrl)) ||
-      Boolean(stagedBeforePhoto) ||
-      Boolean(stagedAfterPhoto) ||
-      Boolean(pediBeforePhoto) ||
-      Boolean(pediAfterPhoto) ||
-      Object.entries(usedSupplies).some(
-        ([id, q]) => q > 0 && !deductedSupplyIdsRef.current.has(Number(id))
-      ) ||
-      postSaveFailures.length > 0);
+    hasUnresolvedPostSave ||
+    (step !== 'done' &&
+      (currentDiagnosisSnapshot !== savedSnapshot ||
+        (!savedRiskRecord && riskHasInput) ||
+        (!signedConsentDoc && Boolean(patientSigUrl)) ||
+        Boolean(stagedBeforePhoto) ||
+        Boolean(stagedAfterPhoto) ||
+        Boolean(pediBeforePhoto) ||
+        Boolean(pediAfterPhoto) ||
+        Object.entries(usedSupplies).some(
+          ([id, q]) => q > 0 && !deductedSupplyIdsRef.current.has(Number(id))
+        )));
 
   function requestClose() {
     if (saving || savingConsent || savingRisk || submittingCheckout) return;
@@ -545,6 +566,44 @@ export function VisitFormModal({
   const montoPagado = round2(Math.min(netDue, montoRecibido));
   const cambio = round2(Math.max(0, montoRecibido - netDue));
   const saldoGenerado = round2(Math.max(0, netDue - montoPagado));
+
+  // v1.6.17 #2: Normalize checkout signature strictly in integer centavos and keep
+  // pendingUncertainCheckoutRef locked across transport/5xx errors so reformatting or editing
+  // amounts after a dropped response NEVER creates a duplicate ticket.
+  const normalizedCheckoutSignature = JSON.stringify({
+    pid: patient.id,
+    vid: savedVisit?.id ?? null,
+    cart: cart.map((l) => [
+      l.item_tipo,
+      l.reference_id ?? null,
+      l.descripcion,
+      l.cantidad,
+      Math.round(effectiveCheckoutLinePrice(l) * 100),
+    ]),
+    discCents: Math.round(descuento * 100),
+    paidCents: Math.round(montoPagado * 100),
+    method: metodoPago,
+    loyalty: Boolean(isAdmin && useLoyaltyReward && isLoyaltyEligible && hasServiceInCart),
+    credit: Boolean(useSaldoAFavor && availableSaldoAFavor > 0),
+    mix:
+      metodoPago === 'mixto' && montoPagado > 0
+        ? [
+            Math.round(round2(parseMoneyInput(mixEfectivo)) * 100),
+            Math.round(round2(parseMoneyInput(mixTarjeta)) * 100),
+            Math.round(round2(parseMoneyInput(mixTransferencia)) * 100),
+          ]
+        : [0, 0, 0],
+  });
+
+  const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainCheckoutRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
+  useEffect(() => {
+    if (pendingUncertainCheckoutRef.current) return;
+    checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [normalizedCheckoutSignature]);
 
   useEffect(() => {
     if (metodoPago !== 'mixto') return;
@@ -777,6 +836,8 @@ export function VisitFormModal({
   }
 
   function adjustSupplyQty(itemId: number, delta: number, maxStock: number) {
+    delete supplyOpIdsRef.current[itemId];
+    deductedSupplyIdsRef.current.delete(itemId);
     setUsedSupplies((prev) => {
       const curr = prev[itemId] || 0;
       const next = Math.max(0, Math.min(maxStock, curr + delta));
@@ -823,6 +884,28 @@ export function VisitFormModal({
     setCart([...lines, ...customLines]);
   }
 
+  function stagePhotoForSlot(slot: PhotoSlotKey, dataUrl: string, filename: string) {
+    const entry: StagedPhotoEntry = {
+      dataUrl,
+      filename,
+      nota: slot.startsWith('pedi_') ? 'Pedigrafía' : '',
+      operationId: generateIdempotencyKey(),
+    };
+    delete uploadedSlotIdsRef.current[slot];
+    delete stagedSlotCacheRef.current[slot];
+    if (slot === 'antes' || slot === 'despues') {
+      comparisonSavedRef.current = false;
+      clinicalCompOpIdRef.current = generateIdempotencyKey();
+    } else {
+      pediComparisonSavedRef.current = false;
+      pediCompOpIdRef.current = generateIdempotencyKey();
+    }
+    if (slot === 'antes') setStagedBeforePhoto(entry);
+    else if (slot === 'despues') setStagedAfterPhoto(entry);
+    else if (slot === 'pedi_antes') setPediBeforePhoto(entry);
+    else setPediAfterPhoto(entry);
+  }
+
   async function handlePickStagedPhoto(slot: PhotoSlotKey, file: File | undefined) {
     if (!file) return;
     if (photoConsentDeclined) {
@@ -834,15 +917,7 @@ export function VisitFormModal({
     setError(null);
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
-      const entry: StagedPhotoEntry = {
-        dataUrl,
-        filename: file.name,
-        nota: slot.startsWith('pedi_') ? 'Pedigrafía' : '',
-      };
-      if (slot === 'antes') setStagedBeforePhoto(entry);
-      else if (slot === 'despues') setStagedAfterPhoto(entry);
-      else if (slot === 'pedi_antes') setPediBeforePhoto(entry);
-      else setPediAfterPhoto(entry);
+      stagePhotoForSlot(slot, dataUrl, file.name);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo cargar la fotografía.');
     }
@@ -880,10 +955,14 @@ export function VisitFormModal({
       const itemLabel =
         clinicalSupplies.find((s) => s.id === supplyId)?.nombre ?? `Insumo #${supplyId}`;
       try {
+        const supplyOpId =
+          supplyOpIdsRef.current[supplyId] ??
+          (supplyOpIdsRef.current[supplyId] = generateIdempotencyKey());
         await apiClient.adjustInventoryStock(supplyId, {
           tipo_movimiento: 'salida',
           cantidad: qty,
           motivo: `Insumo utilizado en consulta #${visitId} (${patient.apellidos}, ${patient.nombres})`,
+          operation_id: supplyOpId,
         });
         deductedSupplyIdsRef.current.add(supplyId);
       } catch (err) {
@@ -951,6 +1030,7 @@ export function VisitFormModal({
           momento: def.momento,
           dataUrl: def.entry.dataUrl,
           nota: def.defaultNota ?? (def.entry.nota.trim() || undefined),
+          operation_id: def.entry.operationId,
         });
         uploadedSlotIdsRef.current[def.slot] = created.id;
         nextPhotos.push(created);
@@ -987,6 +1067,7 @@ export function VisitFormModal({
             titulo: comparisonTitle.trim() || 'Comparativa Antes vs. Después',
             nota: comparisonNote.trim() || undefined,
             dataUrl: compDataUrl,
+            operation_id: clinicalCompOpIdRef.current,
           });
           comparisonSavedRef.current = true;
           nextComps.unshift(comp);
@@ -1029,6 +1110,7 @@ export function VisitFormModal({
             titulo: 'Pedigrafía: Antes vs. Después',
             nota: pedigrafia.trim() || undefined,
             dataUrl: pediCompDataUrl,
+            operation_id: pediCompOpIdRef.current,
           });
           pediComparisonSavedRef.current = true;
           nextComps.unshift(pediComp);
@@ -1197,6 +1279,24 @@ export function VisitFormModal({
         onCancel();
       }
     } catch (err) {
+      // v1.6.17 #3: If the visit was already committed before a lost response and the clinician
+      // modified diagnosis/notes before retrying, recover the existing visit WITHOUT overwriting
+      // the clinician's edited inputs and activate NOM-004 amendment mode right in Step 3.
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.data?.idempotency_conflict === true &&
+        err.data?.existing_visit
+      ) {
+        const recovered = err.data.existing_visit as Visit;
+        setSavedVisit(recovered);
+        onExistingVisitRecovered?.(recovered);
+        setSavedSnapshot(buildDiagnosisSnapshotFromVisit(recovered));
+        setStep('diagnosis');
+        setError(err.message);
+        toast.warning(err.message);
+        return;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo guardar la consulta clínica.');
     } finally {
       setSaving(false);
@@ -1289,6 +1389,38 @@ export function VisitFormModal({
 
     setSubmittingCheckout(true);
     try {
+      // v1.6.17 #2: If a previous submission failed with an uncertain transport/5xx error,
+      // check read-only whether the server already committed that key before sending a new POST.
+      if (pendingUncertainCheckoutRef.current) {
+        const pending = pendingUncertainCheckoutRef.current;
+        const recovered = await apiClient.getTicketByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainCheckoutRef.current = null;
+          checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+          if (pending.normalizedSignature !== normalizedCheckoutSignature) {
+            toast.warning(
+              `Se recuperó el comprobante existente (${recovered.ticket.folio}) registrado antes de la interrupción para evitar doble cobro.`
+            );
+          } else {
+            toast.info(`Comprobante ${recovered.ticket.folio} recuperado correctamente.`);
+          }
+          setEmittedTicket(recovered.ticket);
+          onTicketCreated?.(recovered.ticket, recovered.patient);
+          setStep('done');
+          return;
+        }
+        // Confirmed 404 (never committed): clear lock & rotate only if normalized payload genuinely changed
+        pendingUncertainCheckoutRef.current = null;
+        if (pending.normalizedSignature !== normalizedCheckoutSignature) {
+          checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      pendingUncertainCheckoutRef.current = {
+        key: checkoutIdempotencyKeyRef.current,
+        normalizedSignature: normalizedCheckoutSignature,
+      };
+
       const { ticket, patient: updatedPatient, pdf_warning } = await apiClient.createTicket({
         patient_id: patient.id,
         visit_id: savedVisit?.id ?? null,
@@ -1312,6 +1444,7 @@ export function VisitFormModal({
         idempotency_key: checkoutIdempotencyKeyRef.current,
       });
 
+      pendingUncertainCheckoutRef.current = null;
       checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
       if (pdf_warning) {
         toast.info('Cobro guardado. El comprobante PDF se regenerará al abrirlo.');
@@ -1320,6 +1453,9 @@ export function VisitFormModal({
       onTicketCreated?.(ticket, updatedPatient);
       setStep('done');
     } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainCheckoutRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo registrar el cobro.');
     } finally {
       setSubmittingCheckout(false);
@@ -4240,17 +4376,69 @@ export function VisitFormModal({
                 </div>
               )}
 
-              <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50 p-5">
+              {hasUnresolvedPostSave && savedVisit && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-xs text-amber-950"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                      <div>
+                        <p className="text-sm font-extrabold text-amber-950">
+                          Faltan {postSaveFailures.length} elemento(s) pendiente(s) por guardar
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                          Tu consulta y el comprobante permanecen guardados. Reintenta aquí los
+                          adjuntos o insumos fallidos sin duplicar registros:
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={retryingPostSave}
+                      onClick={() => void handleRetryPostSaveFailures()}
+                      className="min-h-[38px] rounded-xl bg-amber-700 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-amber-800 disabled:opacity-60"
+                    >
+                      {retryingPostSave ? 'Reintentando...' : 'Reintentar pendientes'}
+                    </button>
+                  </div>
+                  <ul className="space-y-1 pl-7">
+                    {postSaveFailures.map((f) => (
+                      <li key={f.key} className="list-disc">
+                        <strong>{f.label}:</strong> {f.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div
+                className={`rounded-3xl border-2 p-5 ${
+                  hasUnresolvedPostSave
+                    ? 'border-amber-300 bg-amber-50/70'
+                    : 'border-emerald-300 bg-emerald-50'
+                }`}
+              >
                 <div className="flex items-start gap-3.5">
-                  <AnimatedCheckmark size={30} className="mt-0.5" />
+                  {hasUnresolvedPostSave ? (
+                    <AlertTriangle className="mt-0.5 h-7 w-7 shrink-0 text-amber-600" />
+                  ) : (
+                    <AnimatedCheckmark size={30} className="mt-0.5" />
+                  )}
                   <div>
                     <h3 className="text-lg font-extrabold text-slate-900">
-                      ¡Consulta registrada correctamente!
+                      {hasUnresolvedPostSave
+                        ? 'Consulta registrada con adjuntos/insumos pendientes'
+                        : '¡Consulta registrada correctamente!'}
                     </h3>
                     <p className="mt-1 text-sm text-slate-700">
                       {emittedTicket
                         ? `Comprobante ${emittedTicket.folio} emitido por ${formatMxn(emittedTicket.total)} (pagado: ${formatMxn(emittedTicket.monto_pagado)}).`
                         : 'La consulta quedó guardada como pendiente de cobro (puedes cobrarla en cualquier momento desde el expediente).'}
+                      {hasUnresolvedPostSave
+                        ? ' Reintenta los elementos pendientes arriba antes de salir para no perder fotos o descuentos de insumos.'
+                        : ''}
                     </p>
                   </div>
                 </div>
@@ -4425,7 +4613,7 @@ export function VisitFormModal({
             <div className="flex shrink-0 items-center justify-end border-t border-slate-200 bg-slate-50 px-6 py-3.5">
               <button
                 type="button"
-                onClick={onCancel}
+                onClick={hasUnresolvedPostSave ? requestClose : onCancel}
                 className="min-h-[46px] rounded-2xl bg-slate-900 px-7 text-sm font-extrabold text-white hover:bg-slate-800"
               >
                 Finalizar y volver al expediente
@@ -4451,15 +4639,8 @@ export function VisitFormModal({
                   : 'Foto ANTES'
           })`}
           onOcrFileReceived={(file) => {
-            const entry = {
-              dataUrl: file.dataUrl,
-              filename: file.name || `celular-${qrPhotoSlot || 'foto'}.jpg`,
-              nota: qrPhotoSlot?.startsWith('pedi_') ? 'Pedigrafía' : '',
-            };
-            if (qrPhotoSlot === 'pedi_antes') setPediBeforePhoto(entry);
-            else if (qrPhotoSlot === 'pedi_despues') setPediAfterPhoto(entry);
-            else if (qrPhotoSlot === 'despues') setStagedAfterPhoto(entry);
-            else setStagedBeforePhoto(entry);
+            const slot: PhotoSlotKey = qrPhotoSlot ?? 'antes';
+            stagePhotoForSlot(slot, file.dataUrl, file.name || `celular-${slot}.jpg`);
             setQrPhotoSlot(null);
           }}
           onClose={() => setQrPhotoSlot(null)}
@@ -4576,24 +4757,43 @@ export function VisitFormModal({
         {/* Unsaved-changes guard overlay */}
         {confirmDiscardOpen && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-2xl border border-amber-300 bg-white p-5 shadow-2xl">
+            <div className="w-full max-w-md rounded-2xl border border-amber-300 bg-white p-5 shadow-2xl">
               <div className="flex items-center gap-2.5 text-amber-700">
                 <AlertTriangle className="h-6 w-6 shrink-0" />
                 <h3 className="text-base font-extrabold text-slate-900">
-                  ¿Cerrar sin guardar cambios?
+                  {hasUnresolvedPostSave
+                    ? '¿Salir con elementos pendientes sin guardar?'
+                    : '¿Cerrar sin guardar cambios?'}
                 </h3>
               </div>
-              <p className="mt-2 text-xs text-slate-600">
-                Tienes información clínica o firmas sin guardar en esta consulta. Si sales ahora se
-                perderán.
-              </p>
+              {hasUnresolvedPostSave ? (
+                <div className="mt-2 space-y-2 text-xs text-slate-600">
+                  <p>
+                    La consulta ya fue guardada, pero quedan{' '}
+                    <strong>{postSaveFailures.length} elemento(s) pendiente(s)</strong> que se
+                    perderán si sales sin reintentar:
+                  </p>
+                  <ul className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+                    {postSaveFailures.map((f) => (
+                      <li key={f.key} className="list-inside list-disc">
+                        <strong>{f.label}:</strong> {f.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-600">
+                  Tienes información clínica o firmas sin guardar en esta consulta. Si sales ahora
+                  se perderán.
+                </p>
+              )}
               <div className="mt-4 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmDiscardOpen(false)}
                   className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white hover:bg-emerald-800"
                 >
-                  Seguir editando
+                  {hasUnresolvedPostSave ? 'Volver y reintentar' : 'Seguir editando'}
                 </button>
                 <button
                   type="button"

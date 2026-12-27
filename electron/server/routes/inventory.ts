@@ -412,6 +412,11 @@ router.post('/:id/adjust', (req, res) => {
     return;
   }
 
+  const operationId =
+    typeof body.operation_id === 'string' && body.operation_id.trim()
+      ? body.operation_id.trim().slice(0, 128)
+      : null;
+
   const db = getDb();
   const existing = db
     .prepare('SELECT * FROM inventory_items WHERE id = ?')
@@ -419,26 +424,6 @@ router.post('/:id/adjust', (req, res) => {
   if (!existing) {
     res.status(404).json({ error: 'No se encontró el artículo en inventario.' });
     return;
-  }
-
-  let nextStock = existing.stock_actual;
-  let signedDelta = cantidad;
-  if (tipo_movimiento === 'entrada') {
-    nextStock = existing.stock_actual + cantidad;
-    signedDelta = cantidad;
-  } else if (tipo_movimiento === 'salida') {
-    if (cantidad > existing.stock_actual) {
-      res.status(400).json({
-        error: `No hay existencias suficientes (stock actual: ${existing.stock_actual}).`,
-      });
-      return;
-    }
-    nextStock = existing.stock_actual - cantidad;
-    signedDelta = -cantidad;
-  } else {
-    // ajuste sets exact stock count
-    nextStock = cantidad;
-    signedDelta = nextStock - existing.stock_actual;
   }
 
   const motivo =
@@ -449,30 +434,110 @@ router.post('/:id/adjust', (req, res) => {
         ? 'Uso en clínica / salida'
         : 'Ajuste de inventario físico');
 
+  interface AdjustHttpErr extends Error {
+    statusCode: number;
+  }
+  const makeAdjustErr = (statusCode: number, message: string): AdjustHttpErr => {
+    const err = new Error(message) as AdjustHttpErr;
+    err.statusCode = statusCode;
+    return err;
+  };
+
   const adjustTx = db.transaction(() => {
+    // v1.6.17 #6: Atomic idempotency check by operation_id inside transaction
+    if (operationId) {
+      const existingMov = db
+        .prepare('SELECT * FROM inventory_movements WHERE operation_id = ? LIMIT 1')
+        .get(operationId) as Record<string, unknown> | undefined;
+      if (existingMov) {
+        if (Number(existingMov.item_id) !== id) {
+          throw makeAdjustErr(
+            409,
+            'El operation_id de este movimiento ya fue utilizado en otro artículo de inventario.'
+          );
+        }
+        return { replay: true, movement: existingMov, signedDelta: Number(existingMov.cantidad) };
+      }
+    }
+
+    const freshItem = db
+      .prepare('SELECT * FROM inventory_items WHERE id = ?')
+      .get(id) as InventoryItemRecord | undefined;
+    if (!freshItem) {
+      throw makeAdjustErr(404, 'No se encontró el artículo en inventario.');
+    }
+
+    let nextStock = freshItem.stock_actual;
+    let signedDelta = cantidad;
+    if (tipo_movimiento === 'entrada') {
+      nextStock = freshItem.stock_actual + cantidad;
+      signedDelta = cantidad;
+    } else if (tipo_movimiento === 'salida') {
+      if (cantidad > freshItem.stock_actual) {
+        throw makeAdjustErr(
+          400,
+          `No hay existencias suficientes (stock actual: ${freshItem.stock_actual}).`
+        );
+      }
+      nextStock = freshItem.stock_actual - cantidad;
+      signedDelta = -cantidad;
+    } else {
+      // ajuste sets exact stock count
+      nextStock = cantidad;
+      signedDelta = nextStock - freshItem.stock_actual;
+    }
+
     db.prepare('UPDATE inventory_items SET stock_actual = ? WHERE id = ?').run(nextStock, id);
-    db.prepare(
-      `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(id, tipo_movimiento, signedDelta, nextStock, motivo, req.user?.id ?? null);
+    const movInfo = db
+      .prepare(
+        `INSERT INTO inventory_movements (item_id, tipo_movimiento, cantidad, stock_resultante, motivo, created_by, operation_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, tipo_movimiento, signedDelta, nextStock, motivo, req.user?.id ?? null, operationId);
+    const movement = db
+      .prepare('SELECT * FROM inventory_movements WHERE id = ?')
+      .get(movInfo.lastInsertRowid) as Record<string, unknown>;
+    return { replay: false, movement, signedDelta };
   });
-  adjustTx();
+
+  let txResult: { replay: boolean; movement: Record<string, unknown>; signedDelta: number };
+  try {
+    txResult = adjustTx();
+  } catch (err) {
+    const typed = err as AdjustHttpErr;
+    if (typed?.statusCode) {
+      res.status(typed.statusCode).json({ error: typed.message });
+      return;
+    }
+    throw err;
+  }
 
   const updated = db
     .prepare('SELECT * FROM inventory_items WHERE id = ?')
     .get(id) as InventoryItemRecord;
 
-  logActivity({
-    user: req.user,
-    module: 'inventory',
-    action: 'stock_adjust',
-    entityType: 'inventory_item',
-    entityId: id,
-    summary: `Movimiento de stock (${tipo_movimiento}) en "${updated.nombre}": ${signedDelta >= 0 ? '+' : ''}${signedDelta} (Stock final: ${updated.stock_actual}) — ${motivo}`,
-    details: { tipo_movimiento, delta: signedDelta, stock_resultante: updated.stock_actual, motivo },
-  });
+  if (!txResult.replay) {
+    logActivity({
+      user: req.user,
+      module: 'inventory',
+      action: 'stock_adjust',
+      entityType: 'inventory_item',
+      entityId: id,
+      summary: `Movimiento de stock (${tipo_movimiento}) en "${updated.nombre}": ${txResult.signedDelta >= 0 ? '+' : ''}${txResult.signedDelta} (Stock final: ${updated.stock_actual}) — ${motivo}`,
+      details: {
+        tipo_movimiento,
+        delta: txResult.signedDelta,
+        stock_resultante: updated.stock_actual,
+        motivo,
+      },
+    });
+  }
 
-  res.json({ item: updated });
+  res.status(200).json({
+    item: updated,
+    movement: txResult.movement,
+    ...(txResult.replay ? { idempotent_replay: true } : {}),
+  });
 });
 
 /**

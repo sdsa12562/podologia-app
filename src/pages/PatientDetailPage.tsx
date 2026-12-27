@@ -2974,6 +2974,14 @@ export function PatientDetailPage({
               .catch(() => undefined);
           }}
           onConsentSigned={(newDoc) => setDocuments((prev) => [newDoc, ...prev])}
+          onExistingVisitRecovered={(recovered) => {
+            setVisits((prev) =>
+              prev.some((v) => v.id === recovered.id)
+                ? prev.map((v) => (v.id === recovered.id ? recovered : v))
+                : [recovered, ...prev]
+            );
+            setEditingVisit(recovered);
+          }}
           onSubmit={handleSaveVisit}
           onTicketCreated={(newTicket, updatedPat) => {
             setTickets((prev) => [newTicket, ...prev]);

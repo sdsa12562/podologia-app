@@ -365,7 +365,7 @@ export const apiClient = {
 
   async uploadVisitPhoto(
     visitId: number,
-    payload: { momento: PhotoMoment; dataUrl: string; nota?: string }
+    payload: { momento: PhotoMoment; dataUrl: string; nota?: string; operation_id?: string }
   ): Promise<VisitPhoto> {
     const data = await request<{ photo: VisitPhoto }>(`/api/visits/${visitId}/photos`, {
       method: 'POST',
@@ -390,6 +390,7 @@ export const apiClient = {
       titulo: string;
       nota?: string;
       dataUrl: string;
+      operation_id?: string;
     }
   ): Promise<PhotoComparison> {
     const data = await request<{ comparison: PhotoComparison }>(
@@ -632,7 +633,12 @@ export const apiClient = {
 
   async adjustInventoryStock(
     id: number,
-    payload: { tipo_movimiento: Exclude<InventoryMovementType, 'venta'>; cantidad: number; motivo?: string }
+    payload: {
+      tipo_movimiento: Exclude<InventoryMovementType, 'venta'>;
+      cantidad: number;
+      motivo?: string;
+      operation_id?: string;
+    }
   ): Promise<InventoryItem> {
     const data = await request<{ item: InventoryItem }>(`/api/inventory/${id}/adjust`, {
       method: 'POST',
@@ -706,6 +712,21 @@ export const apiClient = {
       has_more: boolean;
     }>(`/api/billing/tickets${qs ? `?${qs}` : ''}`);
     return data.tickets;
+  },
+
+  async getTicketByIdempotencyKey(
+    key: string
+  ): Promise<{ ticket: Ticket; patient: Patient } | null> {
+    try {
+      return await request<{ ticket: Ticket; patient: Patient }>(
+        `/api/billing/tickets/by-idempotency/${encodeURIComponent(key)}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
   },
 
   async createTicket(
@@ -1044,8 +1065,18 @@ export const apiClient = {
 
   async createBackupNow(
     targetDir?: string
-  ): Promise<{ backup: BackupFileInfo; storage: StorageStats; backups: BackupFileInfo[] }> {
-    return request<{ backup: BackupFileInfo; storage: StorageStats; backups: BackupFileInfo[] }>(
+  ): Promise<{
+    backup: BackupFileInfo;
+    settings?: AppSettings;
+    storage: StorageStats;
+    backups: BackupFileInfo[];
+  }> {
+    return request<{
+      backup: BackupFileInfo;
+      settings?: AppSettings;
+      storage: StorageStats;
+      backups: BackupFileInfo[];
+    }>(
       '/api/settings/backup',
       {
         method: 'POST',

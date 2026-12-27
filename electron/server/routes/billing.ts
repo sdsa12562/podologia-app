@@ -489,6 +489,46 @@ router.get('/tickets', (req, res) => {
   });
 });
 
+/**
+ * v1.6.17 #2: Read-only lookup by checkout idempotency_key so clients can safely recover
+ * an already-committed ticket after a dropped HTTP response before ever re-submitting a second POST.
+ */
+router.get('/tickets/by-idempotency/:key', (req, res) => {
+  const rawKey = typeof req.params.key === 'string' ? req.params.key.trim() : '';
+  if (!rawKey || rawKey.length > 128) {
+    res.status(400).json({ error: 'Clave de idempotencia inválida.' });
+    return;
+  }
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT t.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+              u.nombre_completo AS created_by_name, cu.nombre_completo AS cancelado_by_name
+       FROM tickets t
+       INNER JOIN patients p ON p.id = t.patient_id
+       LEFT JOIN users u ON u.id = t.created_by
+       LEFT JOIN users cu ON cu.id = t.cancelado_by
+       WHERE t.idempotency_key = ?
+       LIMIT 1`
+    )
+    .get(rawKey) as JoinedTicketRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'No se encontró un comprobante registrado con esa clave.' });
+    return;
+  }
+
+  const patRow = db
+    .prepare('SELECT * FROM patients WHERE id = ?')
+    .get(row.patient_id) as PatientRecord;
+
+  res.status(200).json({
+    ticket: hydrateTicket(row),
+    patient: enrichBillingPatient(db, patRow),
+  });
+});
+
 router.post('/tickets', async (req, res, next) => {
   try {
     const db = getDb();
@@ -1491,11 +1531,19 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
         | PatientRecord
         | undefined;
 
-      // F02: Check if unallocated general abonos (ticket_id IS NULL) would exceed remaining active ticket debt
+      // F02 + v1.6.17 #1: Check if unresolved unallocated general abonos (ticket_id IS NULL)
+      // would exceed remaining active ticket debt, tracking per-abono credito_convertido & reembolsado
+      // so spending credit on a later ticket and voiding it NEVER double-counts the original abono.
       let excessCents = 0;
       let netActiveUnallocatedCents = 0;
       let otherActiveTicketsUnpaidCents = 0;
       let latestUnallocatedMethod: SimplePaymentMethod = 'efectivo';
+      const unallocatedWithRemaining: Array<{
+        id: number;
+        creditoConvertidoCents: number;
+        reembolsadoCents: number;
+        remainingCents: number;
+      }> = [];
 
       if (pat) {
         const otherTickets = db
@@ -1514,26 +1562,39 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
 
         const unallocRows = db
           .prepare(
-            `SELECT monto, metodo_pago FROM debt_payments
+            `SELECT id, monto, metodo_pago,
+                    COALESCE(credito_convertido, 0) AS credito_convertido,
+                    COALESCE(reembolsado, 0) AS reembolsado
+             FROM debt_payments
              WHERE patient_id = ? AND ticket_id IS NULL AND COALESCE(estado, 'activo') = 'activo'
-             ORDER BY id DESC`
+             ORDER BY id ASC`
           )
-          .all(pat.id) as { monto: number; metodo_pago: SimplePaymentMethod }[];
-        const totalUnallocCents = unallocRows.reduce((s, r) => s + dbAmountToCents(r.monto), 0);
-        if (unallocRows.length > 0 && VALID_SIMPLE_METHODS.has(unallocRows[0].metodo_pago)) {
-          latestUnallocatedMethod = unallocRows[0].metodo_pago;
+          .all(pat.id) as Array<{
+          id: number;
+          monto: number;
+          metodo_pago: SimplePaymentMethod;
+          credito_convertido: number;
+          reembolsado: number;
+        }>;
+
+        for (const r of unallocRows) {
+          const convCents = dbAmountToCents(r.credito_convertido);
+          const refCents = dbAmountToCents(r.reembolsado);
+          const remainingCents = Math.max(0, dbAmountToCents(r.monto) - convCents - refCents);
+          if (remainingCents > 0) {
+            unallocatedWithRemaining.push({
+              id: r.id,
+              creditoConvertidoCents: convCents,
+              reembolsadoCents: refCents,
+              remainingCents,
+            });
+            netActiveUnallocatedCents += remainingCents;
+            if (VALID_SIMPLE_METHODS.has(r.metodo_pago)) {
+              latestUnallocatedMethod = r.metodo_pago;
+            }
+          }
         }
 
-        const priorRefundRow = db
-          .prepare(
-            `SELECT COALESCE(SUM(monto), 0) AS refunded
-             FROM cash_adjustments
-             WHERE patient_id = ? AND tipo = 'devolucion_saldo'`
-          )
-          .get(pat.id) as { refunded: number };
-        const alreadyResolvedCents =
-          dbAmountToCents(pat.saldo_a_favor) + dbAmountToCents(priorRefundRow.refunded);
-        netActiveUnallocatedCents = Math.max(0, totalUnallocCents - alreadyResolvedCents);
         excessCents = Math.max(0, netActiveUnallocatedCents - otherActiveTicketsUnpaidCents);
 
         if (excessCents > 0 && !unallocatedResolution) {
@@ -1633,6 +1694,26 @@ router.post('/tickets/:ticketId/void', async (req, res, next) => {
         nextSaldoAFavorCents += ticketAppliedCreditCents;
       }
       if (excessCents > 0 && pat) {
+        // v1.6.17 #1: Atomically allocate resolved excessCents onto the specific debt_payments rows
+        // (FIFO) by incrementing credito_convertido or reembolsado inside the same voidTx.
+        let toAllocateCents = excessCents;
+        const updateDebtResolutionStmt =
+          unallocatedResolution === 'credit'
+            ? db.prepare('UPDATE debt_payments SET credito_convertido = ? WHERE id = ?')
+            : db.prepare('UPDATE debt_payments SET reembolsado = ? WHERE id = ?');
+
+        for (const ab of unallocatedWithRemaining) {
+          if (toAllocateCents <= 0) break;
+          const takeCents = Math.min(ab.remainingCents, toAllocateCents);
+          if (takeCents <= 0) continue;
+          if (unallocatedResolution === 'credit') {
+            updateDebtResolutionStmt.run(fromCents(ab.creditoConvertidoCents + takeCents), ab.id);
+          } else if (unallocatedResolution === 'refund') {
+            updateDebtResolutionStmt.run(fromCents(ab.reembolsadoCents + takeCents), ab.id);
+          }
+          toAllocateCents -= takeCents;
+        }
+
         if (unallocatedResolution === 'credit') {
           nextSaldoAFavorCents += excessCents;
         } else if (unallocatedResolution === 'refund') {

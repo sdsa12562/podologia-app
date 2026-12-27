@@ -706,23 +706,45 @@ export function BillingPage({
     }
   }
 
-  // Checkout idempotency key: stays identical across double-clicks / retries of the same checkout,
-  // resets ONLY when cart/patient/amounts change or checkout succeeds.
+  // v1.6.17 #2: Normalize checkout signature strictly in integer centavos (never raw strings like "150" vs "150.00")
+  // and keep pendingUncertainCheckoutRef across dropped responses so reformatting or editing amounts
+  // after an interrupted response NEVER creates a duplicate ticket!
+  const normalizedCheckoutSignature = JSON.stringify({
+    pid: selectedPatient?.id ?? null,
+    cart: cart.map((l) => [
+      l.item_tipo,
+      l.reference_id ?? null,
+      l.descripcion,
+      l.cantidad,
+      Math.round(effectiveLinePrice(l) * 100),
+    ]),
+    discCents: Math.round(descuento * 100),
+    paidCents: Math.round(montoPagado * 100),
+    method: metodoPago,
+    loyalty: Boolean(
+      isAdmin && useLoyaltyReward && isSelectedPatientLoyaltyEligible && hasServiceInCart
+    ),
+    credit: Boolean(useSaldoAFavor && availableSaldoAFavor > 0),
+    mix:
+      metodoPago === 'mixto' && montoPagado > 0
+        ? [
+            Math.round(round2(parseMoneyInput(mixEfectivo)) * 100),
+            Math.round(round2(parseMoneyInput(mixTarjeta)) * 100),
+            Math.round(round2(parseMoneyInput(mixTransferencia)) * 100),
+          ]
+        : [0, 0, 0],
+  });
+
   const checkoutIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainCheckoutRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
   useEffect(() => {
+    // NEVER rotate checkoutIdempotencyKeyRef while an uncertain transport failure is unresolved
+    if (pendingUncertainCheckoutRef.current) return;
     checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
-  }, [
-    selectedPatient?.id,
-    cart,
-    descuentoInput,
-    montoPagadoInput,
-    metodoPago,
-    useLoyaltyReward,
-    useSaldoAFavor,
-    mixEfectivo,
-    mixTarjeta,
-    mixTransferencia,
-  ]);
+  }, [normalizedCheckoutSignature]);
 
   async function handleConfirmCreditRefund(event: React.FormEvent) {
     event.preventDefault();
@@ -811,6 +833,46 @@ export function BillingPage({
 
     setSubmittingTicket(true);
     try {
+      // v1.6.17 #2: If a previous submission failed with an uncertain transport/5xx error,
+      // check read-only whether the server already committed that key before sending a new POST!
+      if (pendingUncertainCheckoutRef.current) {
+        const pending = pendingUncertainCheckoutRef.current;
+        const recovered = await apiClient.getTicketByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainCheckoutRef.current = null;
+          checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+          setSelectedPatient(recovered.patient);
+          setCart([]);
+          setUseLoyaltyReward(false);
+          setUseSaldoAFavor(false);
+          setDescuentoInput('');
+          setMontoPagadoInput('');
+          setMixEfectivo('0');
+          setMixTarjeta('0');
+          setMixTransferencia('0');
+          setViewingTicket(recovered.ticket);
+          if (pending.normalizedSignature !== normalizedCheckoutSignature) {
+            toast.warning(
+              `Se recuperó el comprobante existente (${recovered.ticket.folio}) registrado antes de la interrupción para evitar doble cobro.`
+            );
+          } else {
+            toast.info(`Comprobante ${recovered.ticket.folio} recuperado correctamente.`);
+          }
+          await loadCatalogs();
+          return;
+        }
+        // Confirmed 404 (never saved on server): clear pending lock & rotate only if payload genuinely changed
+        pendingUncertainCheckoutRef.current = null;
+        if (pending.normalizedSignature !== normalizedCheckoutSignature) {
+          checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      pendingUncertainCheckoutRef.current = {
+        key: checkoutIdempotencyKeyRef.current,
+        normalizedSignature: normalizedCheckoutSignature,
+      };
+
       const { ticket, patient, pdf_warning } = await apiClient.createTicket({
         patient_id: selectedPatient.id,
         visit_id:
@@ -842,6 +904,7 @@ export function BillingPage({
         idempotency_key: checkoutIdempotencyKeyRef.current,
       });
 
+      pendingUncertainCheckoutRef.current = null;
       checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
       if (pdf_warning) {
         toast.info('Cobro registrado. El comprobante PDF se regenerará al abrirlo.');
@@ -859,6 +922,10 @@ export function BillingPage({
       setNotice(`Cobro ${ticket.folio} registrado por ${formatMxn(ticket.monto_pagado)}.`);
       await loadCatalogs();
     } catch (err) {
+      // Clear uncertain lock ONLY on definitive 4xx client/business rejections; keep it on network/5xx errors
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainCheckoutRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo registrar el cobro.');
     } finally {
       setSubmittingTicket(false);

@@ -1361,6 +1361,122 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!debtColNames.has('revertido_motivo')) {
     db.exec('ALTER TABLE debt_payments ADD COLUMN revertido_motivo TEXT');
   }
+  if (!debtColNames.has('credito_convertido')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN credito_convertido REAL NOT NULL DEFAULT 0');
+  }
+  if (!debtColNames.has('reembolsado')) {
+    db.exec('ALTER TABLE debt_payments ADD COLUMN reembolsado REAL NOT NULL DEFAULT 0');
+  }
+
+  // v1.6.17 #1: One-time deterministic backfill of per-abono credito_convertido & reembolsado
+  // on pre-existing unallocated general abonos (ticket_id IS NULL) so prior resolutions are never
+  // double-counted as excess when voiding future tickets paid partially/fully with saldo_a_favor.
+  const debtResFlag = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'migration_v1617_debt_payments_resolution_backfill'")
+    .get() as { value: string } | undefined;
+  if (!debtResFlag || debtResFlag.value !== '1') {
+    const backfillDebtResTx = db.transaction(() => {
+      const toCentsDb = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) * 100));
+      const patientIds = (
+        db
+          .prepare(
+            `SELECT DISTINCT patient_id
+             FROM debt_payments
+             WHERE ticket_id IS NULL AND COALESCE(estado, 'activo') = 'activo'`
+          )
+          .all() as Array<{ patient_id: number }>
+      ).map((r) => r.patient_id);
+
+      const updDebtRes = db.prepare(
+        'UPDATE debt_payments SET credito_convertido = ?, reembolsado = ? WHERE id = ?'
+      );
+
+      for (const pid of patientIds) {
+        const patRow = db
+          .prepare('SELECT COALESCE(saldo_a_favor, 0) AS saldo_a_favor FROM patients WHERE id = ?')
+          .get(pid) as { saldo_a_favor: number } | undefined;
+        if (!patRow) continue;
+
+        const appliedTicketsRow = db
+          .prepare(
+            `SELECT COALESCE(SUM(COALESCE(saldo_a_favor_aplicado, 0)), 0) AS applied
+             FROM tickets
+             WHERE patient_id = ? AND COALESCE(estado, 'activo') != 'cancelado'`
+          )
+          .get(pid) as { applied: number };
+        const directCreditRefundRow = db
+          .prepare(
+            `SELECT COALESCE(SUM(monto), 0) AS direct_refunded
+             FROM cash_adjustments
+             WHERE patient_id = ? AND tipo = 'devolucion_saldo' AND ticket_id IS NULL`
+          )
+          .get(pid) as { direct_refunded: number };
+        const voidOverflowRefundRow = db
+          .prepare(
+            `SELECT COALESCE(SUM(monto), 0) AS void_refunded
+             FROM cash_adjustments
+             WHERE patient_id = ? AND tipo = 'devolucion_saldo' AND ticket_id IS NOT NULL`
+          )
+          .get(pid) as { void_refunded: number };
+
+        let remainingVoidRefundCents = toCentsDb(voidOverflowRefundRow.void_refunded);
+        let remainingCreditCents =
+          toCentsDb(patRow.saldo_a_favor) +
+          toCentsDb(appliedTicketsRow.applied) +
+          toCentsDb(directCreditRefundRow.direct_refunded);
+
+        if (remainingVoidRefundCents <= 0 && remainingCreditCents <= 0) continue;
+
+        const abonoRows = db
+          .prepare(
+            `SELECT id, monto,
+                    COALESCE(credito_convertido, 0) AS credito_convertido,
+                    COALESCE(reembolsado, 0) AS reembolsado
+             FROM debt_payments
+             WHERE patient_id = ? AND ticket_id IS NULL AND COALESCE(estado, 'activo') = 'activo'
+             ORDER BY id ASC`
+          )
+          .all(pid) as Array<{
+          id: number;
+          monto: number;
+          credito_convertido: number;
+          reembolsado: number;
+        }>;
+
+        for (const ab of abonoRows) {
+          const montoCents = toCentsDb(ab.monto);
+          let convCents = toCentsDb(ab.credito_convertido);
+          let refCents = toCentsDb(ab.reembolsado);
+          let availCents = Math.max(0, montoCents - convCents - refCents);
+          if (availCents <= 0) continue;
+
+          if (remainingVoidRefundCents > 0) {
+            const takeRef = Math.min(availCents, remainingVoidRefundCents);
+            refCents += takeRef;
+            availCents -= takeRef;
+            remainingVoidRefundCents -= takeRef;
+          }
+          if (availCents > 0 && remainingCreditCents > 0) {
+            const takeCred = Math.min(availCents, remainingCreditCents);
+            convCents += takeCred;
+            availCents -= takeCred;
+            remainingCreditCents -= takeCred;
+          }
+
+          updDebtRes.run(
+            Math.round(convCents) / 100,
+            Math.round(refCents) / 100,
+            ab.id
+          );
+        }
+      }
+
+      db.prepare(
+        "INSERT INTO app_settings (key, value) VALUES ('migration_v1617_debt_payments_resolution_backfill', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+      ).run();
+    });
+    backfillDebtResTx();
+  }
 
   // W06 (v1.6.7): Upgrade whatsapp_logs to track provider_status & expanded status CHECK constraint
   // ('pending', 'held', 'sent', 'delivered', 'error', 'skipped') while preserving all existing rows.
@@ -1490,6 +1606,9 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!visitColNames.has('idempotency_key')) {
     db.exec('ALTER TABLE visits ADD COLUMN idempotency_key TEXT');
   }
+  if (!visitColNames.has('idempotency_hash')) {
+    db.exec('ALTER TABLE visits ADD COLUMN idempotency_hash TEXT');
+  }
   if (!visitColNames.has('consent_document_id')) {
     db.exec('ALTER TABLE visits ADD COLUMN consent_document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL');
   }
@@ -1575,6 +1694,31 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!photoColNames.has('finding_link_review_reason')) {
     db.exec('ALTER TABLE visit_photos ADD COLUMN finding_link_review_reason TEXT');
   }
+  if (!photoColNames.has('operation_id')) {
+    db.exec('ALTER TABLE visit_photos ADD COLUMN operation_id TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_visit_photos_operation_id ON visit_photos(operation_id) WHERE operation_id IS NOT NULL'
+  );
+
+  // v1.6.17 #6: Idempotency operation_id on photo_comparisons & inventory_movements
+  const compCols = db.prepare('PRAGMA table_info(photo_comparisons)').all() as { name: string }[];
+  const compColNames = new Set(compCols.map((c) => c.name));
+  if (!compColNames.has('operation_id')) {
+    db.exec('ALTER TABLE photo_comparisons ADD COLUMN operation_id TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_comparisons_operation_id ON photo_comparisons(operation_id) WHERE operation_id IS NOT NULL'
+  );
+
+  const movCols = db.prepare('PRAGMA table_info(inventory_movements)').all() as { name: string }[];
+  const movColNames = new Set(movCols.map((c) => c.name));
+  if (!movColNames.has('operation_id')) {
+    db.exec('ALTER TABLE inventory_movements ADD COLUMN operation_id TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_movements_operation_id ON inventory_movements(operation_id) WHERE operation_id IS NOT NULL'
+  );
 
   // C06: Upgrade clinical_referral_followups to versioned schema with referral_text_hash + referral_snapshot
   const refTableDdl = db

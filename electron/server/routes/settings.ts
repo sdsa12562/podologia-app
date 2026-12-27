@@ -210,6 +210,7 @@ function readAllSettings() {
     auto_backup_mode: (getSetting('auto_backup_mode', 'smart') as 'smart' | 'full' | 'db_only'),
     backup_exclude_secrets: getSetting('backup_exclude_secrets', '1') === '1',
     whatsapp_bot_paused_by_restore: getSetting('whatsapp_bot_paused_by_restore', '0') === '1',
+    last_backup_warning: getSetting('last_backup_warning', ''),
   };
 }
 
@@ -507,17 +508,29 @@ router.post('/backup', async (req, res, next) => {
 
     const backup = await createBackupZip({ targetDir });
 
+    if (backup.complete === false) {
+      const count = backup.missingReferencedCount ?? 0;
+      const preview = (backup.missingReferencedFiles ?? []).slice(0, 5).join(', ');
+      setSetting(
+        'last_backup_warning',
+        `Respaldo manual incompleto (${backup.filename}): faltan ${count} archivo(s) referenciado(s) en uploads/${preview ? ` (${preview})` : ''}.`
+      );
+    } else {
+      setSetting('last_backup_warning', '');
+    }
+
     logActivity({
       user: req.user,
       module: 'auth',
       action: 'backup_create',
       summary: `Creó respaldo manual: ${backup.filename} (${Math.round(backup.sizeBytes / 1024)} KB)${
         targetDir ? ` en ${targetDir}` : ''
-      }`,
+      }${backup.complete === false ? ` — ADVERTENCIA: ${backup.missingReferencedCount ?? 0} archivo(s) faltante(s)` : ''}`,
     });
 
     res.status(201).json({
       backup,
+      settings: readAllSettings(),
       storage: getStorageStats(),
       backups: listLocalBackups(),
     });

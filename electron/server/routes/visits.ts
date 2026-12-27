@@ -745,7 +745,8 @@ router.post('/patients/:patientId/visits', (req, res) => {
   const motivo_consulta = toNullableText(body.motivo_consulta);
   const diagnostico = toNullableText(body.diagnostico);
   const procedimientos = sanitizeProcedures(body.procedimientos);
-  const podograma = assignPersistentLesionIds(db, patientId, sanitizePodograma(body.podograma));
+  const sanitizedPodograma = sanitizePodograma(body.podograma);
+  const podograma = assignPersistentLesionIds(db, patientId, sanitizedPodograma);
   const notas_evolucion = toNullableText(body.notas_evolucion);
   const resena_paciente = toNullableText(body.resena_paciente);
   const recomendaciones = toNullableText(body.recomendaciones);
@@ -818,32 +819,6 @@ router.post('/patients/:patientId/visits', (req, res) => {
     return;
   }
 
-  let idempotencyKey: string | null = null;
-  if (typeof body.idempotency_key === 'string' && body.idempotency_key.trim()) {
-    idempotencyKey = body.idempotency_key.trim().slice(0, 128);
-    const existingByKey = db
-      .prepare('SELECT id, patient_id FROM visits WHERE idempotency_key = ? LIMIT 1')
-      .get(idempotencyKey) as { id: number; patient_id: number } | undefined;
-    if (existingByKey) {
-      if (existingByKey.patient_id !== patientId) {
-        res.status(409).json({
-          error: 'La clave de idempotencia de esta consulta ya fue utilizada en otro expediente.',
-        });
-        return;
-      }
-      const replayVisit = getVisitById(existingByKey.id);
-      const replayCounts = db
-        .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
-        .get(patientId) as { consultas_completadas: number };
-      res.status(200).json({
-        visit: replayVisit,
-        consultas_completadas: replayCounts.consultas_completadas,
-        idempotent_replay: true,
-      });
-      return;
-    }
-  }
-
   let consentDocumentId: number | null = null;
   if (
     body.consent_document_id !== null &&
@@ -869,6 +844,91 @@ router.post('/patients/:patientId/visits', (req, res) => {
     consentDocumentId = parsedConsentId;
   }
 
+  // v1.6.17 #3: Deterministic SHA-256 hash over the normalized clinical payload so a retry with
+  // identical data replays cleanly (200), while a retry carrying edits after a dropped response
+  // returns 409 idempotency_conflict + existing_visit instead of silently discarding edits!
+  const canonicalPodogramaForHash = {
+    observaciones: sanitizedPodograma.observaciones ?? '',
+    markers: sanitizedPodograma.markers
+      .map((m) => ({
+        foot: m.foot,
+        view: m.view,
+        type: m.type,
+        zone: m.zone,
+        x: m.x,
+        y: m.y,
+        note: m.note ?? '',
+        measurement: m.measurement ?? null,
+      }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  };
+  const idempotencyHash = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        patient_id: patientId,
+        appointment_id,
+        fecha,
+        motivo_consulta,
+        diagnostico,
+        pedigrafia,
+        estudio_biomecanico,
+        pie_diabetico,
+        procedimientos,
+        podograma: canonicalPodogramaForHash,
+        notas_evolucion,
+        resena_paciente,
+        recomendaciones,
+        referencia_medica,
+        glucosa_capilar,
+        presion_arterial,
+        dolor_eva,
+        lesion_largo_cm,
+        lesion_ancho_cm,
+        lesion_profundidad_cm,
+        consent_document_id: consentDocumentId,
+        actor_role: req.user?.role ?? null,
+      })
+    )
+    .digest('hex');
+
+  let idempotencyKey: string | null = null;
+  if (typeof body.idempotency_key === 'string' && body.idempotency_key.trim()) {
+    idempotencyKey = body.idempotency_key.trim().slice(0, 128);
+    const existingByKey = db
+      .prepare('SELECT id, patient_id, idempotency_hash FROM visits WHERE idempotency_key = ? LIMIT 1')
+      .get(idempotencyKey) as
+      | { id: number; patient_id: number; idempotency_hash: string | null }
+      | undefined;
+    if (existingByKey) {
+      if (existingByKey.patient_id !== patientId) {
+        res.status(409).json({
+          error: 'La clave de idempotencia de esta consulta ya fue utilizada en otro expediente.',
+        });
+        return;
+      }
+      const replayVisit = getVisitById(existingByKey.id);
+      if (existingByKey.idempotency_hash && existingByKey.idempotency_hash !== idempotencyHash) {
+        res.status(409).json({
+          error:
+            'Esta consulta ya se había guardado antes de la interrupción, pero detectamos correcciones nuevas en tu borrador. Agrega el motivo de enmienda y guarda para registrar la corrección sin perder tus cambios.',
+          idempotency_conflict: true,
+          existing_visit: replayVisit,
+        });
+        return;
+      }
+      const replayCounts = db
+        .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
+        .get(patientId) as { consultas_completadas: number };
+      res.status(200).json({
+        visit: replayVisit,
+        consultas_completadas: replayCounts.consultas_completadas,
+        idempotent_replay: true,
+      });
+      return;
+    }
+  }
+
   const fotoConsentStatus = resolveEffectivePhotoConsentStatus(db, patientId, consentDocumentId);
 
   const estadoClinico: 'firmada' | 'borrador' = isPodologa ? 'firmada' : 'borrador';
@@ -883,7 +943,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           patient_id, appointment_id, fecha, motivo_consulta, diagnostico,
           procedimientos_json, podograma_json,
           notas_evolucion, resena_paciente, recomendaciones, referencia_medica,
-          referral_issuance_id, idempotency_key, consent_document_id, foto_consent_status,
+          referral_issuance_id, idempotency_key, idempotency_hash, consent_document_id, foto_consent_status,
           pedigrafia, estudio_biomecanico, pie_diabetico_json,
           glucosa_capilar, presion_arterial, dolor_eva,
           lesion_largo_cm, lesion_ancho_cm, lesion_profundidad_cm,
@@ -892,7 +952,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
           @patient_id, @appointment_id, @fecha, @motivo_consulta, @diagnostico,
           @procedimientos_json, @podograma_json,
           @notas_evolucion, @resena_paciente, @recomendaciones, @referencia_medica,
-          @referral_issuance_id, @idempotency_key, @consent_document_id, @foto_consent_status,
+          @referral_issuance_id, @idempotency_key, @idempotency_hash, @consent_document_id, @foto_consent_status,
           @pedigrafia, @estudio_biomecanico, @pie_diabetico_json,
           @glucosa_capilar, @presion_arterial, @dolor_eva,
           @lesion_largo_cm, @lesion_ancho_cm, @lesion_profundidad_cm,
@@ -913,6 +973,7 @@ router.post('/patients/:patientId/visits', (req, res) => {
         referencia_medica,
         referral_issuance_id: referralIssuanceId,
         idempotency_key: idempotencyKey,
+        idempotency_hash: idempotencyHash,
         consent_document_id: consentDocumentId,
         foto_consent_status: fotoConsentStatus,
         pedigrafia,
@@ -957,10 +1018,27 @@ router.post('/patients/:patientId/visits', (req, res) => {
   } catch (txErr) {
     if (idempotencyKey) {
       const raceRow = db
-        .prepare('SELECT id, patient_id FROM visits WHERE idempotency_key = ? LIMIT 1')
-        .get(idempotencyKey) as { id: number; patient_id: number } | undefined;
-      if (raceRow && raceRow.patient_id === patientId) {
+        .prepare('SELECT id, patient_id, idempotency_hash FROM visits WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey) as
+        | { id: number; patient_id: number; idempotency_hash: string | null }
+        | undefined;
+      if (raceRow) {
+        if (raceRow.patient_id !== patientId) {
+          res.status(409).json({
+            error: 'La clave de idempotencia de esta consulta ya fue utilizada en otro expediente.',
+          });
+          return;
+        }
         const replayVisit = getVisitById(raceRow.id);
+        if (raceRow.idempotency_hash && raceRow.idempotency_hash !== idempotencyHash) {
+          res.status(409).json({
+            error:
+              'Esta consulta ya se había guardado antes de la interrupción, pero detectamos correcciones nuevas en tu borrador. Agrega el motivo de enmienda y guarda para registrar la corrección sin perder tus cambios.',
+            idempotency_conflict: true,
+            existing_visit: replayVisit,
+          });
+          return;
+        }
         const replayCounts = db
           .prepare('SELECT consultas_completadas FROM patients WHERE id = ?')
           .get(patientId) as { consultas_completadas: number };
@@ -1858,6 +1936,28 @@ router.post('/visits/:visitId/photos', (req, res) => {
   const visit = policy.visit;
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  const operationId =
+    typeof body.operation_id === 'string' && body.operation_id.trim()
+      ? body.operation_id.trim().slice(0, 128)
+      : null;
+
+  // v1.6.17 #6: Check operation_id BEFORE writing any file to disk so retries never duplicate files or rows
+  if (operationId) {
+    const existingOp = db
+      .prepare('SELECT * FROM visit_photos WHERE operation_id = ? LIMIT 1')
+      .get(operationId) as VisitPhotoRecord | undefined;
+    if (existingOp) {
+      if (existingOp.visit_id !== visit.id) {
+        res.status(409).json({
+          error: 'El operation_id de esta fotografía ya fue utilizado en otra consulta.',
+        });
+        return;
+      }
+      res.status(200).json({ photo: existingOp, idempotent_replay: true });
+      return;
+    }
+  }
+
   const momento = body.momento as PhotoMoment;
   if (!VALID_PHOTO_MOMENTS.has(momento)) {
     res.status(400).json({
@@ -1936,16 +2036,46 @@ router.post('/visits/:visitId/photos', (req, res) => {
   ) {
     anatomicalZone = `${reqFoot}|${reqView}|${anatomicalZone}`.slice(0, 160);
   }
-  const info = db
-    .prepare(
-      `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota, finding_key, anatomical_zone)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(visit.id, visit.patient_id, momento, relativePath, nota, findingKey, anatomicalZone);
+  let photo: VisitPhotoRecord;
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO visit_photos (visit_id, patient_id, momento, file_path, nota, finding_key, anatomical_zone, operation_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        visit.id,
+        visit.patient_id,
+        momento,
+        relativePath,
+        nota,
+        findingKey,
+        anatomicalZone,
+        operationId
+      );
 
-  const photo = db
-    .prepare('SELECT * FROM visit_photos WHERE id = ?')
-    .get(info.lastInsertRowid) as VisitPhotoRecord;
+    photo = db
+      .prepare('SELECT * FROM visit_photos WHERE id = ?')
+      .get(info.lastInsertRowid) as VisitPhotoRecord;
+  } catch (insertErr) {
+    safeUnlinkUpload(relativePath);
+    if (operationId) {
+      const raceOp = db
+        .prepare('SELECT * FROM visit_photos WHERE operation_id = ? LIMIT 1')
+        .get(operationId) as VisitPhotoRecord | undefined;
+      if (raceOp) {
+        if (raceOp.visit_id !== visit.id) {
+          res.status(409).json({
+            error: 'El operation_id de esta fotografía ya fue utilizado en otra consulta.',
+          });
+          return;
+        }
+        res.status(200).json({ photo: raceOp, idempotent_replay: true });
+        return;
+      }
+    }
+    throw insertErr;
+  }
 
   logActivity({
     user: req.user,
@@ -2054,6 +2184,28 @@ router.post('/visits/:visitId/comparisons', (req, res) => {
   const visit = policy.visit;
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  const operationId =
+    typeof body.operation_id === 'string' && body.operation_id.trim()
+      ? body.operation_id.trim().slice(0, 128)
+      : null;
+
+  // v1.6.17 #6: Check operation_id BEFORE writing any file to disk
+  if (operationId) {
+    const existingOp = db
+      .prepare('SELECT * FROM photo_comparisons WHERE operation_id = ? LIMIT 1')
+      .get(operationId) as PhotoComparisonRecord | undefined;
+    if (existingOp) {
+      if (existingOp.visit_id !== visit.id) {
+        res.status(409).json({
+          error: 'El operation_id de esta comparativa ya fue utilizado en otra consulta.',
+        });
+        return;
+      }
+      res.status(200).json({ comparison: existingOp, idempotent_replay: true });
+      return;
+    }
+  }
+
   const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
   const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
   if (!match) {
@@ -2131,26 +2283,48 @@ router.post('/visits/:visitId/comparisons', (req, res) => {
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, buffer);
 
-  const info = db
-    .prepare(
-      `INSERT INTO photo_comparisons (
-        patient_id, visit_id, before_photo_id, after_photo_id, titulo, nota, file_path, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      visit.patient_id,
-      visit.id,
-      beforePhotoId,
-      afterPhotoId,
-      titulo,
-      nota,
-      relativePath,
-      req.user?.id ?? null
-    );
+  let comparison: PhotoComparisonRecord;
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO photo_comparisons (
+          patient_id, visit_id, before_photo_id, after_photo_id, titulo, nota, file_path, created_by, operation_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        visit.patient_id,
+        visit.id,
+        beforePhotoId,
+        afterPhotoId,
+        titulo,
+        nota,
+        relativePath,
+        req.user?.id ?? null,
+        operationId
+      );
 
-  const comparison = db
-    .prepare('SELECT * FROM photo_comparisons WHERE id = ?')
-    .get(info.lastInsertRowid) as PhotoComparisonRecord;
+    comparison = db
+      .prepare('SELECT * FROM photo_comparisons WHERE id = ?')
+      .get(info.lastInsertRowid) as PhotoComparisonRecord;
+  } catch (insertErr) {
+    safeUnlinkUpload(relativePath);
+    if (operationId) {
+      const raceOp = db
+        .prepare('SELECT * FROM photo_comparisons WHERE operation_id = ? LIMIT 1')
+        .get(operationId) as PhotoComparisonRecord | undefined;
+      if (raceOp) {
+        if (raceOp.visit_id !== visit.id) {
+          res.status(409).json({
+            error: 'El operation_id de esta comparativa ya fue utilizado en otra consulta.',
+          });
+          return;
+        }
+        res.status(200).json({ comparison: raceOp, idempotent_replay: true });
+        return;
+      }
+    }
+    throw insertErr;
+  }
 
   logActivity({
     user: req.user,

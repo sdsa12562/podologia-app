@@ -56,6 +56,9 @@ export interface BackupManifestMeta {
   mode?: 'full' | 'db_only';
   secretsExcluded?: boolean;
   mediaInventory?: BackupMediaInventory | null;
+  complete?: boolean;
+  missingReferencedCount?: number;
+  missingReferencedFiles?: string[];
 }
 
 export interface BackupFileInfo {
@@ -64,6 +67,9 @@ export interface BackupFileInfo {
   sizeBytes: number;
   createdAt: string;
   isAuto: boolean;
+  complete?: boolean;
+  missingReferencedCount?: number;
+  missingReferencedFiles?: string[];
 }
 
 export interface StorageStats {
@@ -680,6 +686,7 @@ export function cleanupStaleTempRestoreStages(maxAgeMs = 60 * 60 * 1000): void {
 export async function createBackupZip(options?: {
   targetDir?: string;
   filename?: string;
+  incompleteFilename?: string;
   dataDir?: string;
   dbOnly?: boolean;
   excludeSecrets?: boolean;
@@ -697,10 +704,9 @@ export async function createBackupZip(options?: {
       : getSetting('backup_exclude_secrets', '1') === '1';
 
   const { stamp } = getLocalStamp();
-  const filename =
+  const baseFilename =
     options?.filename ||
     (dbOnly ? `podologia-db-${stamp}.zip` : `podologia-respaldo-${stamp}.zip`);
-  const zipPath = path.join(targetDir, filename);
 
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podologia-backup-stage-'));
   try {
@@ -723,6 +729,7 @@ export async function createBackupZip(options?: {
     }
 
     let mediaInventory: BackupMediaInventory | null = null;
+    let missingDbRefs: string[] = [];
     if (!dbOnly) {
       const uploadsSrc = path.join(dataDir, 'uploads');
       const uploadsDest = path.join(stageDir, 'uploads');
@@ -732,7 +739,15 @@ export async function createBackupZip(options?: {
         fs.mkdirSync(uploadsDest, { recursive: true });
       }
       mediaInventory = buildMediaInventory(uploadsDest);
+      // v1.6.17 #4: Verify all DB-referenced media files exist in staged uploads/
+      missingDbRefs = findMissingDbReferencedMedia(stagedDbPath, uploadsDest);
     }
+
+    const isComplete = dbOnly ? true : missingDbRefs.length === 0;
+    const missingPreview = missingDbRefs.slice(0, 50);
+    const filename =
+      !isComplete && options?.incompleteFilename ? options.incompleteFilename : baseFilename;
+    const zipPath = path.join(targetDir, filename);
 
     const meta: BackupManifestMeta = {
       app: 'Podologia Clinica - Cuidando Tus Pies',
@@ -741,7 +756,14 @@ export async function createBackupZip(options?: {
       sourceDataDir: dataDir,
       mode: dbOnly ? 'db_only' : 'full',
       secretsExcluded: secretsVerifiedExcluded,
-      ...(dbOnly ? {} : { mediaInventory }),
+      ...(dbOnly
+        ? {}
+        : {
+            mediaInventory,
+            complete: isComplete,
+            missingReferencedCount: missingDbRefs.length,
+            missingReferencedFiles: missingPreview,
+          }),
     };
 
     fs.writeFileSync(path.join(stageDir, 'backup-meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
@@ -755,6 +777,9 @@ export async function createBackupZip(options?: {
       sizeBytes: stat.size,
       createdAt: stat.mtime.toISOString(),
       isAuto: AUTO_DB_ONLY_BACKUP_RE.test(filename) || AUTO_FULL_BACKUP_RE.test(filename),
+      complete: isComplete,
+      missingReferencedCount: missingDbRefs.length,
+      missingReferencedFiles: missingPreview,
     };
   } finally {
     try {
@@ -924,9 +949,26 @@ export async function runAutoDailyBackupIfNeeded(
           dataDir,
           targetDir: customDir,
           filename,
+          incompleteFilename: !dueCustomDbOnly ? `auto-respaldo-incompleto-${date}.zip` : undefined,
           dbOnly: dueCustomDbOnly,
         });
 
+        if (!dueCustomDbOnly && created.complete === false) {
+          const missingCount = created.missingReferencedCount ?? 0;
+          const preview = (created.missingReferencedFiles ?? []).slice(0, 5).join(', ');
+          setSetting(
+            'last_backup_warning',
+            `Respaldo automático del ${date} incompleto (${created.filename}): faltan ${missingCount} archivo(s) referenciado(s) en uploads/${preview ? ` (${preview})` : ''}. Se conservaron los respaldos completos anteriores válidos.`
+          );
+          console.warn(
+            `[backup] Incomplete auto external backup (${created.filename}): ${missingCount} missing DB-referenced file(s); dates NOT advanced and prior full backups preserved.`
+          );
+          return created;
+        }
+
+        if (!dueCustomDbOnly) {
+          setSetting('last_backup_warning', '');
+        }
         setSetting('last_auto_backup_custom_dir', normalizedCustomDir);
         setSetting('last_auto_backup_custom_date', date);
         setSetting('last_auto_backup_date', date);
@@ -966,9 +1008,26 @@ export async function runAutoDailyBackupIfNeeded(
         dataDir,
         targetDir: localDir,
         filename: localFilename,
+        incompleteFilename: !localDbOnly ? `auto-respaldo-incompleto-${date}.zip` : undefined,
         dbOnly: localDbOnly,
       });
 
+      if (!localDbOnly && localCreated.complete === false) {
+        const missingCount = localCreated.missingReferencedCount ?? 0;
+        const preview = (localCreated.missingReferencedFiles ?? []).slice(0, 5).join(', ');
+        setSetting(
+          'last_backup_warning',
+          `Respaldo automático local del ${date} incompleto (${localCreated.filename}): faltan ${missingCount} archivo(s) referenciado(s) en uploads/${preview ? ` (${preview})` : ''}. Se conservaron los respaldos completos anteriores válidos.`
+        );
+        console.warn(
+          `[backup] Incomplete local fallback auto backup (${localCreated.filename}): ${missingCount} missing DB-referenced file(s); dates NOT advanced and prior full backups preserved.`
+        );
+        return localCreated;
+      }
+
+      if (!localDbOnly) {
+        setSetting('last_backup_warning', '');
+      }
       setSetting('last_auto_backup_local_date', date);
       setSetting('last_auto_backup_date', date);
       if (!localDbOnly) {
@@ -1000,7 +1059,30 @@ export async function runAutoDailyBackupIfNeeded(
     const dbOnly = computeShouldBeDbOnly(mode, lastFullDate);
 
     const filename = dbOnly ? `auto-respaldo-db-${date}.zip` : `auto-respaldo-${date}.zip`;
-    const created = await createBackupZip({ dataDir, targetDir, filename, dbOnly });
+    const created = await createBackupZip({
+      dataDir,
+      targetDir,
+      filename,
+      incompleteFilename: !dbOnly ? `auto-respaldo-incompleto-${date}.zip` : undefined,
+      dbOnly,
+    });
+
+    if (!dbOnly && created.complete === false) {
+      const missingCount = created.missingReferencedCount ?? 0;
+      const preview = (created.missingReferencedFiles ?? []).slice(0, 5).join(', ');
+      setSetting(
+        'last_backup_warning',
+        `Respaldo automático del ${date} incompleto (${created.filename}): faltan ${missingCount} archivo(s) referenciado(s) en uploads/${preview ? ` (${preview})` : ''}. Se conservaron los respaldos completos anteriores válidos.`
+      );
+      console.warn(
+        `[backup] Incomplete auto backup (${created.filename}): ${missingCount} missing DB-referenced file(s); dates NOT advanced and prior full backups preserved.`
+      );
+      return created;
+    }
+
+    if (!dbOnly) {
+      setSetting('last_backup_warning', '');
+    }
     setSetting('last_auto_backup_local_date', date);
     setSetting('last_auto_backup_date', date);
     if (!dbOnly) {
@@ -1096,6 +1178,68 @@ function resolveRelativeUploadSafely(uploadsRoot: string, rawPath: string): stri
 }
 
 /**
+ * v1.6.17 #4: Shared helper cross-checking every media file path referenced in a SQLite backup
+ * against its staged `uploads/` folder. Used on BOTH backup creation and restore validation.
+ */
+export function findMissingDbReferencedMedia(
+  stagedDbPath: string,
+  stagedUploadsDir: string
+): string[] {
+  const absUploadsRoot = path.resolve(stagedUploadsDir);
+  let probe: Database.Database | null = null;
+  const missingDbRefs: string[] = [];
+  try {
+    probe = new Database(stagedDbPath, { readonly: true, fileMustExist: true });
+    const existingTables = new Set(
+      (
+        probe
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as { name: string }[]
+      ).map((r) => r.name)
+    );
+
+    const tableColumnsToCheck: Array<{ table: string; column: string }> = [
+      { table: 'visit_photos', column: 'file_path' },
+      { table: 'photo_comparisons', column: 'file_path' },
+      { table: 'documents', column: 'file_path' },
+      { table: 'consent_forms', column: 'pdf_path' },
+      { table: 'tickets', column: 'pdf_path' },
+      { table: 'podograma_reports', column: 'pdf_path' },
+    ];
+
+    for (const spec of tableColumnsToCheck) {
+      if (!existingTables.has(spec.table)) continue;
+      const cols = probe.pragma(`table_info(${spec.table})`) as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === spec.column)) continue;
+
+      const rows = probe
+        .prepare(
+          `SELECT ${spec.column} AS ref_path FROM ${spec.table} WHERE ${spec.column} IS NOT NULL AND TRIM(${spec.column}) != ''`
+        )
+        .all() as Array<{ ref_path: string }>;
+
+      for (const row of rows) {
+        const refPath = String(row.ref_path || '').trim();
+        if (!refPath) continue;
+        const targetPath = resolveRelativeUploadSafely(absUploadsRoot, refPath);
+        if (!targetPath || !fs.existsSync(targetPath)) {
+          missingDbRefs.push(`${spec.table}:${refPath}`);
+        }
+      }
+    }
+  } finally {
+    if (probe) {
+      try {
+        probe.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return missingDbRefs;
+}
+
+/**
  * B03: Verifies `backup-meta.json` mediaInventory (if present) and cross-checks all media paths
  * referenced in the staged SQLite DB against `extractedUploadsDir` BEFORE any live file is touched.
  */
@@ -1157,57 +1301,8 @@ function verifyStagedMediaManifestAndReferences(params: {
     }
   }
 
-  // 2. Cross-check media paths referenced in the staged SQLite DB
-  let probe: Database.Database | null = null;
-  const missingDbRefs: string[] = [];
-  try {
-    probe = new Database(extractedDbPath, { readonly: true, fileMustExist: true });
-    const existingTables = new Set(
-      (
-        probe
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-          .all() as { name: string }[]
-      ).map((r) => r.name)
-    );
-
-    const tableColumnsToCheck: Array<{ table: string; column: string }> = [
-      { table: 'visit_photos', column: 'file_path' },
-      { table: 'photo_comparisons', column: 'file_path' },
-      { table: 'documents', column: 'file_path' },
-      { table: 'consent_forms', column: 'pdf_path' },
-      { table: 'tickets', column: 'pdf_path' },
-      { table: 'podograma_reports', column: 'pdf_path' },
-    ];
-
-    for (const spec of tableColumnsToCheck) {
-      if (!existingTables.has(spec.table)) continue;
-      const cols = probe.pragma(`table_info(${spec.table})`) as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === spec.column)) continue;
-
-      const rows = probe
-        .prepare(
-          `SELECT ${spec.column} AS ref_path FROM ${spec.table} WHERE ${spec.column} IS NOT NULL AND TRIM(${spec.column}) != ''`
-        )
-        .all() as Array<{ ref_path: string }>;
-
-      for (const row of rows) {
-        const refPath = String(row.ref_path || '').trim();
-        if (!refPath) continue;
-        const targetPath = resolveRelativeUploadSafely(absUploadsRoot, refPath);
-        if (!targetPath || !fs.existsSync(targetPath)) {
-          missingDbRefs.push(`${spec.table}:${refPath}`);
-        }
-      }
-    }
-  } finally {
-    if (probe) {
-      try {
-        probe.close();
-      } catch {
-        // ignore
-      }
-    }
-  }
+  // 2. Cross-check media paths referenced in the staged SQLite DB (shared helper)
+  const missingDbRefs = findMissingDbReferencedMedia(extractedDbPath, absUploadsRoot);
 
   if (missingDbRefs.length > 0 && !allowPartialMedia) {
     throw new Error(
@@ -1266,6 +1361,9 @@ export interface BackupInspectResult {
   appVersion: string | null;
   filename: string;
   sizeBytes: number;
+  complete: boolean;
+  missingReferencedCount: number;
+  missingReferencedFiles: string[];
 }
 
 /**
@@ -1340,7 +1438,32 @@ export function inspectBackupZip(options: {
         : parsedMeta?.mode === 'db_only'
           ? 'db_only'
           : 'legacy';
-    const hasUploads = fs.existsSync(path.join(backupRootDir, 'uploads'));
+    const uploadsDir = path.join(backupRootDir, 'uploads');
+    const hasUploads = fs.existsSync(uploadsDir);
+
+    let missingRefs: string[] = [];
+    let missingCount = 0;
+    let complete = true;
+    if (mode !== 'db_only' && hasUploads) {
+      if (typeof parsedMeta?.complete === 'boolean') {
+        complete = parsedMeta.complete;
+        missingCount =
+          typeof parsedMeta.missingReferencedCount === 'number'
+            ? parsedMeta.missingReferencedCount
+            : Array.isArray(parsedMeta.missingReferencedFiles)
+              ? parsedMeta.missingReferencedFiles.length
+              : complete
+                ? 0
+                : 1;
+        missingRefs = Array.isArray(parsedMeta.missingReferencedFiles)
+          ? parsedMeta.missingReferencedFiles.slice(0, 50)
+          : [];
+      } else {
+        missingRefs = findMissingDbReferencedMedia(extractedDbPath, uploadsDir);
+        missingCount = missingRefs.length;
+        complete = missingCount === 0;
+      }
+    }
 
     return {
       mode,
@@ -1349,6 +1472,9 @@ export function inspectBackupZip(options: {
       appVersion: typeof parsedMeta?.appVersion === 'string' ? parsedMeta.appVersion : null,
       filename: path.basename(targetZipPath),
       sizeBytes: st.size,
+      complete,
+      missingReferencedCount: missingCount,
+      missingReferencedFiles: missingRefs.slice(0, 50),
     };
   } finally {
     try {

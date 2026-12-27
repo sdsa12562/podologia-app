@@ -807,6 +807,7 @@ export interface AppSettings {
   auto_backup_mode?: 'smart' | 'full' | 'db_only';
   backup_exclude_secrets?: boolean;
   whatsapp_bot_paused_by_restore?: boolean;
+  last_backup_warning?: string;
 }
 
 export interface UpdateCheckResult {
@@ -858,6 +859,9 @@ export interface BackupFileInfo {
   sizeBytes: number;
   createdAt: string;
   isAuto: boolean;
+  complete?: boolean;
+  missingReferencedCount?: number;
+  missingReferencedFiles?: string[];
 }
 
 export interface BackupInspectResult {
@@ -867,6 +871,9 @@ export interface BackupInspectResult {
   appVersion: string | null;
   filename: string;
   sizeBytes: number;
+  complete?: boolean;
+  missingReferencedCount?: number;
+  missingReferencedFiles?: string[];
 }
 
 export interface SettingsResponse {
