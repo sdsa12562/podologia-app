@@ -780,6 +780,21 @@ export const apiClient = {
     return data.payments;
   },
 
+  async getDebtPaymentByIdempotencyKey(
+    key: string
+  ): Promise<{ payment: DebtPayment; saldo_pendiente: number } | null> {
+    try {
+      return await request<{ payment: DebtPayment; saldo_pendiente: number }>(
+        `/api/billing/debt-payments/by-idempotency/${encodeURIComponent(key)}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
   async recordDebtPayment(payload: {
     patient_id: number;
     ticket_id?: number | null;
@@ -817,12 +832,26 @@ export const apiClient = {
     return data.expenses;
   },
 
+  async getExpenseByIdempotencyKey(key: string): Promise<{ expense: Expense } | null> {
+    try {
+      return await request<{ expense: Expense }>(
+        `/api/billing/expenses/by-idempotency/${encodeURIComponent(key)}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
   async createExpense(payload: {
     fecha: string;
     categoria: string;
     descripcion: string;
     monto: number;
     metodo_pago: SimplePaymentMethod;
+    idempotency_key?: string;
   }): Promise<Expense> {
     const data = await request<{ expense: Expense }>('/api/billing/expenses', {
       method: 'POST',
@@ -895,6 +924,21 @@ export const apiClient = {
           : {}),
       }),
     });
+  },
+
+  async getCreditRefundByIdempotencyKey(
+    key: string
+  ): Promise<{ adjustment: unknown; patient: Patient } | null> {
+    try {
+      return await request<{ adjustment: unknown; patient: Patient }>(
+        `/api/billing/credit-refunds/by-idempotency/${encodeURIComponent(key)}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
   },
 
   async refundPatientCredit(

@@ -426,6 +426,7 @@ export interface CashAdjustmentRecord {
   created_by: number | null;
   created_at: string;
   idempotency_key?: string | null;
+  idempotency_fingerprint?: string | null;
   patient_apellidos?: string | null;
   patient_nombres?: string | null;
   ticket_folio?: string | null;
@@ -438,6 +439,8 @@ export interface ExpenseRecord {
   descripcion: string;
   monto: number;
   metodo_pago: SimplePaymentMethod;
+  idempotency_key?: string | null;
+  idempotency_fingerprint?: string | null;
 }
 
 // --- Phase 6: Documents & Global OCR Search ---

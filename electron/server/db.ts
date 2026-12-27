@@ -1331,8 +1331,24 @@ function ensureSchemaMigrations(db: Database.Database): void {
   if (!cashAdjColNames.has('idempotency_key')) {
     db.exec('ALTER TABLE cash_adjustments ADD COLUMN idempotency_key TEXT');
   }
+  if (!cashAdjColNames.has('idempotency_fingerprint')) {
+    db.exec('ALTER TABLE cash_adjustments ADD COLUMN idempotency_fingerprint TEXT');
+  }
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_adjustments_idempotency_key ON cash_adjustments(idempotency_key) WHERE idempotency_key IS NOT NULL'
+  );
+
+  // v1.6.18: Idempotency key & SHA-256 fingerprint on clinic expenses
+  const expCols = db.prepare('PRAGMA table_info(expenses)').all() as { name: string }[];
+  const expColNames = new Set(expCols.map((c) => c.name));
+  if (!expColNames.has('idempotency_key')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN idempotency_key TEXT');
+  }
+  if (!expColNames.has('idempotency_fingerprint')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN idempotency_fingerprint TEXT');
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_idempotency_key ON expenses(idempotency_key) WHERE idempotency_key IS NOT NULL'
   );
 
   const docCols = db.prepare('PRAGMA table_info(documents)').all() as { name: string }[];

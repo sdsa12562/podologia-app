@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { apiClient } from '../api/client';
+import { ApiError, apiClient } from '../api/client';
 import { saveDownloadedBlob } from '../utils/saveDownload';
 import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
@@ -64,10 +64,15 @@ import { PodogramaEditor } from '../components/PodogramaEditor';
 import { SkeletonPatientDetail } from '../components/Skeletons';
 import { isFramelessWindowsDesktop } from '../components/TitleBar';
 import { toast } from '../components/ToastProvider';
-import { generateIdempotencyKey } from '../components/visit/visitHelpers';
+import {
+  evaluateBloodPressure,
+  evaluateGlucose,
+  generateIdempotencyKey,
+  parseMoneyInput,
+  round2,
+} from '../components/visit/visitHelpers';
 import { VisitFormModal } from '../components/VisitFormModal';
 import { VisitPhotosPanel } from '../components/VisitPhotosPanel';
-import { evaluateBloodPressure, evaluateGlucose } from '../components/visit/visitHelpers';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import { TicketPdfModal } from './BillingPage';
@@ -313,14 +318,31 @@ export function PatientDetailPage({
   const [abonoNote, setAbonoNote] = useState('');
   const [savingAbono, setSavingAbono] = useState(false);
   const [abonoError, setAbonoError] = useState<string | null>(null);
+  const abonoParsedAmount = round2(parseMoneyInput(abonoAmountInput));
+  const abonoEffectiveAmount = patient
+    ? Math.min(round2(patient.saldo_pendiente), abonoParsedAmount)
+    : abonoParsedAmount;
+  const normalizedAbonoSignature = JSON.stringify({
+    pid: patient?.id ?? null,
+    montoCents: Math.round(abonoEffectiveAmount * 100),
+    metodo: abonoMethod,
+    nota: abonoNote.trim(),
+  });
   const abonoIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainAbonoRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
 
   useEffect(() => {
+    // NEVER rotate abonoIdempotencyKeyRef while an uncertain transport failure is unresolved
+    if (pendingUncertainAbonoRef.current) return;
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
-  }, [patient?.id, abonoAmountInput, abonoMethod, abonoNote]);
+  }, [normalizedAbonoSignature]);
 
   function openAbonoModal() {
     if (!patient || patient.saldo_pendiente <= 0) return;
+    pendingUncertainAbonoRef.current = null;
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
     setAbonoAmountInput(patient.saldo_pendiente.toFixed(2));
     setAbonoMethod('efectivo');
@@ -333,16 +355,50 @@ export function PatientDetailPage({
     event.preventDefault();
     if (!patient) return;
     setAbonoError(null);
-    const parsed = Number(abonoAmountInput.replace(',', '.').trim());
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      setAbonoError('Ingresa un monto válido mayor a $0.00.');
-      return;
-    }
-    const maxPayable = Math.round(patient.saldo_pendiente * 100) / 100;
-    const monto = Math.min(maxPayable, Math.round(parsed * 100) / 100);
-
     setSavingAbono(true);
     try {
+      // v1.6.18: Check read-only whether a prior uncertain abono POST was already committed
+      if (pendingUncertainAbonoRef.current) {
+        const pending = pendingUncertainAbonoRef.current;
+        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainAbonoRef.current = null;
+          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+          setPatient((prev) => (prev ? { ...prev, saldo_pendiente: recovered.saldo_pendiente } : prev));
+          setDebtPayments((prev) => {
+            if (prev.some((p) => p.id === recovered.payment.id)) return prev;
+            return [recovered.payment, ...prev];
+          });
+          setAbonoModalOpen(false);
+          if (pending.normalizedSignature !== normalizedAbonoSignature) {
+            toast.warning(
+              `Se recuperó el abono existente (${formatMxn(recovered.payment.monto)}) registrado antes de la interrupción para evitar duplicarlo.`
+            );
+          } else {
+            toast.info(`Abono de ${formatMxn(recovered.payment.monto)} recuperado correctamente.`);
+          }
+          return;
+        }
+        // Confirmed 404 (never committed): clear lock & rotate only if normalized payload genuinely changed
+        pendingUncertainAbonoRef.current = null;
+        if (pending.normalizedSignature !== normalizedAbonoSignature) {
+          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      const parsed = round2(parseMoneyInput(abonoAmountInput));
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setAbonoError('Ingresa un monto válido mayor a $0.00.');
+        return;
+      }
+      const maxPayable = round2(patient.saldo_pendiente);
+      const monto = Math.min(maxPayable, parsed);
+
+      pendingUncertainAbonoRef.current = {
+        key: abonoIdempotencyKeyRef.current,
+        normalizedSignature: normalizedAbonoSignature,
+      };
+
       const now = new Date();
       const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
         now.getDate()
@@ -355,6 +411,7 @@ export function PatientDetailPage({
         nota: abonoNote.trim() || undefined,
         idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      pendingUncertainAbonoRef.current = null;
       abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPatient((prev) => (prev ? { ...prev, saldo_pendiente: res.saldo_pendiente } : prev));
       setDebtPayments((prev) => {
@@ -370,6 +427,9 @@ export function PatientDetailPage({
             )}.`
       );
     } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainAbonoRef.current = null;
+      }
       setAbonoError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
     } finally {
       setSavingAbono(false);

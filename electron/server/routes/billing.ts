@@ -2251,6 +2251,44 @@ router.get('/debt-payments', (req, res) => {
   });
 });
 
+/**
+ * GET /api/billing/debt-payments/by-idempotency/:key
+ * Read-only lookup used by BillingPage and PatientDetailPage to recover an abono
+ * after an interrupted/lost HTTP response before retrying POST.
+ */
+router.get('/debt-payments/by-idempotency/:key', (req, res) => {
+  const rawKey = typeof req.params.key === 'string' ? req.params.key.trim() : '';
+  if (!rawKey || rawKey.length > 128) {
+    res.status(400).json({ error: 'Clave de idempotencia inválida.' });
+    return;
+  }
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT dp.*, p.apellidos AS patient_apellidos, p.nombres AS patient_nombres,
+              COALESCE(p.saldo_pendiente, 0) AS current_saldo_pendiente
+       FROM debt_payments dp
+       INNER JOIN patients p ON p.id = dp.patient_id
+       WHERE dp.idempotency_key = ?
+       LIMIT 1`
+    )
+    .get(rawKey) as
+    | (DebtPaymentRecord & { current_saldo_pendiente: number })
+    | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'No se encontró un abono registrado con esa clave.' });
+    return;
+  }
+
+  const { current_saldo_pendiente, ...payment } = row;
+  res.status(200).json({
+    payment,
+    saldo_pendiente: round2(Number(current_saldo_pendiente ?? 0)),
+  });
+});
+
 router.post('/debt-payments', (req, res) => {
   const db = getDb();
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -2533,10 +2571,57 @@ router.post('/debt-payments', (req, res) => {
 });
 
 /**
+ * GET /api/billing/credit-refunds/by-idempotency/:key
+ * Admin-only read-only recovery endpoint for saldo_a_favor credit refunds after a lost HTTP response.
+ */
+router.get('/credit-refunds/by-idempotency/:key', (req, res) => {
+  if (req.user?.role !== 'podologa') {
+    res.status(403).json({
+      error: 'Solo la podóloga (administradora) puede consultar devoluciones de saldo a favor.',
+    });
+    return;
+  }
+
+  const rawKey = typeof req.params.key === 'string' ? req.params.key.trim() : '';
+  if (!rawKey || rawKey.length > 128) {
+    res.status(400).json({ error: 'Clave de idempotencia inválida.' });
+    return;
+  }
+
+  const db = getDb();
+  const adj = db
+    .prepare(
+      `SELECT * FROM cash_adjustments
+       WHERE idempotency_key = ? AND tipo = 'devolucion_saldo'
+       LIMIT 1`
+    )
+    .get(rawKey) as CashAdjustmentRecord | undefined;
+
+  if (!adj || !adj.patient_id) {
+    res.status(404).json({ error: 'No se encontró una devolución de saldo registrada con esa clave.' });
+    return;
+  }
+
+  const patRow = db
+    .prepare('SELECT * FROM patients WHERE id = ?')
+    .get(adj.patient_id) as PatientRecord | undefined;
+  if (!patRow) {
+    res.status(404).json({ error: 'No se encontró el expediente asociado a esta devolución.' });
+    return;
+  }
+
+  res.status(200).json({
+    adjustment: adj,
+    patient: enrichBillingPatient(db, patRow),
+  });
+});
+
+/**
  * POST /api/billing/patients/:patientId/credit-refund
  * Admin-only (`podologa`): Refunds all or part of a patient's `saldo_a_favor` via cash, card,
  * or transfer, recording an immutable `cash_adjustments` ('devolucion_saldo') entry for Corte
- * de Caja and logging the action to Bitácora. Supports idempotency_key to prevent duplicate refunds.
+ * de Caja and logging the action to Bitácora. Supports idempotency_key + SHA-256 fingerprint
+ * validation to prevent duplicate or mismatched refunds.
  */
 router.post('/patients/:patientId/credit-refund', (req, res) => {
   if (req.user?.role !== 'podologa') {
@@ -2584,15 +2669,44 @@ router.post('/patients/:patientId/credit-refund', (req, res) => {
       ? body.idempotency_key.trim().slice(0, 128)
       : null;
 
+  const idempotencyFingerprint = idempotencyKey
+    ? crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            patient_id: patientId,
+            monto_cents: montoCents,
+            metodo_pago: metodoPago,
+            motivo,
+            fecha: explicitFecha ?? null,
+          })
+        )
+        .digest('hex')
+    : null;
+
+  const isCreditRefundReplayMatch = (adj: CashAdjustmentRecord): boolean => {
+    if (adj.patient_id !== patientId) return false;
+    if (adj.idempotency_fingerprint && idempotencyFingerprint) {
+      return adj.idempotency_fingerprint === idempotencyFingerprint;
+    }
+    // Legacy pre-v1.6.18 fallback when idempotency_fingerprint was NULL
+    return (
+      dbAmountToCents(adj.monto) === montoCents &&
+      adj.metodo_pago === metodoPago &&
+      (adj.motivo ?? '').trim() === motivo
+    );
+  };
+
   const db = getDb();
   if (idempotencyKey) {
     const existingAdj = db
       .prepare('SELECT * FROM cash_adjustments WHERE idempotency_key = ? LIMIT 1')
       .get(idempotencyKey) as CashAdjustmentRecord | undefined;
     if (existingAdj) {
-      if (existingAdj.patient_id !== patientId) {
+      if (!isCreditRefundReplayMatch(existingAdj)) {
         res.status(409).json({
-          error: 'La clave de idempotencia de esta devolución ya fue utilizada en otro expediente.',
+          error:
+            'La clave de idempotencia de esta devolución ya fue utilizada con otro paciente, monto o detalle diferente.',
         });
         return;
       }
@@ -2652,8 +2766,8 @@ router.post('/patients/:patientId/credit-refund', (req, res) => {
       .prepare(
         `INSERT INTO cash_adjustments (
           fecha, tipo, ticket_id, debt_payment_id, patient_id,
-          metodo_pago, desglose_pago_json, monto, motivo, created_by, idempotency_key
-        ) VALUES (?, 'devolucion_saldo', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`
+          metodo_pago, desglose_pago_json, monto, motivo, created_by, idempotency_key, idempotency_fingerprint
+        ) VALUES (?, 'devolucion_saldo', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         fecha,
@@ -2663,7 +2777,8 @@ router.post('/patients/:patientId/credit-refund', (req, res) => {
         monto,
         motivo,
         req.user?.id ?? null,
-        idempotencyKey
+        idempotencyKey,
+        idempotencyFingerprint
       );
 
     return {
@@ -2686,7 +2801,14 @@ router.post('/patients/:patientId/credit-refund', (req, res) => {
       const raceAdj = db
         .prepare('SELECT * FROM cash_adjustments WHERE idempotency_key = ? LIMIT 1')
         .get(idempotencyKey) as CashAdjustmentRecord | undefined;
-      if (raceAdj && raceAdj.patient_id === patientId) {
+      if (raceAdj) {
+        if (!isCreditRefundReplayMatch(raceAdj)) {
+          res.status(409).json({
+            error:
+              'La clave de idempotencia de esta devolución ya fue utilizada con otro paciente, monto o detalle diferente.',
+          });
+          return;
+        }
         const existingPat = db
           .prepare('SELECT * FROM patients WHERE id = ?')
           .get(patientId) as PatientRecord;
@@ -2764,13 +2886,38 @@ router.get('/expenses', (req, res) => {
   });
 });
 
+/**
+ * GET /api/billing/expenses/by-idempotency/:key
+ * Read-only recovery endpoint for clinic expenses after a lost HTTP response.
+ */
+router.get('/expenses/by-idempotency/:key', (req, res) => {
+  const rawKey = typeof req.params.key === 'string' ? req.params.key.trim() : '';
+  if (!rawKey || rawKey.length > 128) {
+    res.status(400).json({ error: 'Clave de idempotencia inválida.' });
+    return;
+  }
+
+  const db = getDb();
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE idempotency_key = ? LIMIT 1')
+    .get(rawKey) as ExpenseRecord | undefined;
+
+  if (!expense) {
+    res.status(404).json({ error: 'No se encontró un gasto registrado con esa clave.' });
+    return;
+  }
+
+  res.status(200).json({ expense });
+});
+
 router.post('/expenses', (req, res) => {
   const db = getDb();
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   const categoria = typeof body.categoria === 'string' ? body.categoria.trim() : '';
   const descripcion = typeof body.descripcion === 'string' ? body.descripcion.trim() : '';
-  const monto = round2(Number(body.monto));
+  const rawMontoNum = Number(body.monto);
+  const montoCents = toExactCents(body.monto);
   const metodo_pago = body.metodo_pago as SimplePaymentMethod;
 
   if (!categoria) {
@@ -2781,8 +2928,14 @@ router.post('/expenses', (req, res) => {
     res.status(400).json({ error: 'Escribe una descripción del gasto.' });
     return;
   }
-  if (!Number.isFinite(monto) || monto <= 0) {
+  if (!Number.isFinite(rawMontoNum) || rawMontoNum <= 0) {
     res.status(400).json({ error: 'El monto del gasto debe ser mayor a 0.' });
+    return;
+  }
+  if (montoCents === null || montoCents <= 0) {
+    res.status(400).json({
+      error: 'El monto del gasto debe ser mayor a $0.00 y tener máximo 2 decimales (centavos).',
+    });
     return;
   }
   if (!VALID_SIMPLE_METHODS.has(metodo_pago)) {
@@ -2790,20 +2943,104 @@ router.post('/expenses', (req, res) => {
     return;
   }
 
-  const fecha =
+  let idempotencyKey: string | null = null;
+  if (body.idempotency_key !== undefined && body.idempotency_key !== null && body.idempotency_key !== '') {
+    if (typeof body.idempotency_key !== 'string') {
+      res.status(400).json({ error: 'La clave de idempotencia del gasto no es válida.' });
+      return;
+    }
+    const trimmedKey = body.idempotency_key.trim();
+    if (trimmedKey.length > 128) {
+      res.status(400).json({ error: 'La clave de idempotencia excede el límite de 128 caracteres.' });
+      return;
+    }
+    idempotencyKey = trimmedKey.length > 0 ? trimmedKey : null;
+  }
+
+  const explicitFecha =
     typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
       ? body.fecha.trim()
-      : getLocalTodayIso();
+      : null;
+  const fecha = explicitFecha ?? getLocalTodayIso();
+  const monto = fromCents(montoCents);
 
-  const info = db
-    .prepare(
-      'INSERT INTO expenses (fecha, categoria, descripcion, monto, metodo_pago) VALUES (?, ?, ?, ?, ?)'
-    )
-    .run(fecha, categoria, descripcion, monto, metodo_pago);
+  const idempotencyFingerprint = idempotencyKey
+    ? crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            categoria,
+            descripcion,
+            monto_cents: montoCents,
+            metodo_pago,
+            fecha: explicitFecha ?? null,
+          })
+        )
+        .digest('hex')
+    : null;
+
+  const isExpenseReplayMatch = (exp: ExpenseRecord): boolean => {
+    if (exp.idempotency_fingerprint && idempotencyFingerprint) {
+      return exp.idempotency_fingerprint === idempotencyFingerprint;
+    }
+    return (
+      exp.categoria === categoria &&
+      exp.descripcion === descripcion &&
+      dbAmountToCents(exp.monto) === montoCents &&
+      exp.metodo_pago === metodo_pago
+    );
+  };
+
+  if (idempotencyKey) {
+    const existingExp = db
+      .prepare('SELECT * FROM expenses WHERE idempotency_key = ? LIMIT 1')
+      .get(idempotencyKey) as ExpenseRecord | undefined;
+    if (existingExp) {
+      if (!isExpenseReplayMatch(existingExp)) {
+        res.status(409).json({
+          error:
+            'La clave de idempotencia de este gasto ya fue utilizada con un monto, categoría o concepto diferente.',
+        });
+        return;
+      }
+      res.status(200).json({ expense: existingExp, idempotent_replay: true });
+      return;
+    }
+  }
+
+  let expenseId: number;
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO expenses (
+          fecha, categoria, descripcion, monto, metodo_pago, idempotency_key, idempotency_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(fecha, categoria, descripcion, monto, metodo_pago, idempotencyKey, idempotencyFingerprint);
+    expenseId = Number(info.lastInsertRowid);
+  } catch (err) {
+    if (idempotencyKey) {
+      const raceExp = db
+        .prepare('SELECT * FROM expenses WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey) as ExpenseRecord | undefined;
+      if (raceExp) {
+        if (!isExpenseReplayMatch(raceExp)) {
+          res.status(409).json({
+            error:
+              'La clave de idempotencia de este gasto ya fue utilizada con un monto, categoría o concepto diferente.',
+          });
+          return;
+        }
+        res.status(200).json({ expense: raceExp, idempotent_replay: true });
+        return;
+      }
+    }
+    throw err;
+  }
 
   const expense = db
     .prepare('SELECT * FROM expenses WHERE id = ?')
-    .get(info.lastInsertRowid) as ExpenseRecord;
+    .get(expenseId) as ExpenseRecord;
 
   logActivity({
     user: req.user,

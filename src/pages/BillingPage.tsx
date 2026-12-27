@@ -335,10 +335,22 @@ export function BillingPage({
   const [creditRefundMetodo, setCreditRefundMetodo] = useState<SimplePaymentMethod>('efectivo');
   const [creditRefundMotivo, setCreditRefundMotivo] = useState('');
   const [savingCreditRefund, setSavingCreditRefund] = useState(false);
+  const normalizedCreditRefundSignature = JSON.stringify({
+    pid: selectedPatient?.id ?? null,
+    montoCents: Math.round(round2(parseMoneyInput(creditRefundMonto)) * 100),
+    metodo: creditRefundMetodo,
+    motivo: creditRefundMotivo.trim(),
+  });
   const creditRefundIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainCreditRefundRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
   useEffect(() => {
+    // NEVER rotate creditRefundIdempotencyKeyRef while an uncertain transport failure is unresolved
+    if (pendingUncertainCreditRefundRef.current) return;
     creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
-  }, [selectedPatient?.id, creditRefundMonto, creditRefundMetodo, creditRefundMotivo]);
+  }, [normalizedCreditRefundSignature]);
 
   // Cash register & expenses state
   const [fromDate, setFromDate] = useState(getLocalTodayIso());
@@ -749,24 +761,59 @@ export function BillingPage({
   async function handleConfirmCreditRefund(event: React.FormEvent) {
     event.preventDefault();
     if (!selectedPatient || !isAdmin) return;
-    const monto = round2(parseMoneyInput(creditRefundMonto));
-    if (monto <= 0) {
-      setError('Ingresa un monto de devolución mayor a $0.00.');
-      return;
-    }
-    if (monto > availableSaldoAFavor + 0.001) {
-      setError(
-        `El monto (${formatMxn(monto)}) excede el saldo a favor disponible (${formatMxn(availableSaldoAFavor)}).`
-      );
-      return;
-    }
-    if (creditRefundMotivo.trim().length < 3) {
-      setError('Escribe un motivo de devolución (mínimo 3 caracteres).');
-      return;
-    }
     setSavingCreditRefund(true);
     setError(null);
     try {
+      // v1.6.18: If a prior refund failed with an uncertain transport/5xx error,
+      // check read-only whether the server already committed that key before sending a new POST.
+      if (pendingUncertainCreditRefundRef.current) {
+        const pending = pendingUncertainCreditRefundRef.current;
+        const recovered = await apiClient.getCreditRefundByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainCreditRefundRef.current = null;
+          creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+          setSelectedPatient(recovered.patient);
+          setCreditRefundModalOpen(false);
+          setCreditRefundMonto('');
+          setCreditRefundMotivo('');
+          if (pending.normalizedSignature !== normalizedCreditRefundSignature) {
+            toast.warning(
+              'Se recuperó la devolución de saldo a favor registrada antes de la interrupción para evitar duplicarla.'
+            );
+          } else {
+            toast.info('Devolución de saldo a favor recuperada correctamente.');
+          }
+          await Promise.all([loadCashData(), loadDebtsData()]);
+          return;
+        }
+        // Confirmed 404 (never committed): clear lock & rotate only if normalized payload genuinely changed
+        pendingUncertainCreditRefundRef.current = null;
+        if (pending.normalizedSignature !== normalizedCreditRefundSignature) {
+          creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      const monto = round2(parseMoneyInput(creditRefundMonto));
+      if (monto <= 0) {
+        setError('Ingresa un monto de devolución mayor a $0.00.');
+        return;
+      }
+      if (monto > availableSaldoAFavor + 0.001) {
+        setError(
+          `El monto (${formatMxn(monto)}) excede el saldo a favor disponible (${formatMxn(availableSaldoAFavor)}).`
+        );
+        return;
+      }
+      if (creditRefundMotivo.trim().length < 3) {
+        setError('Escribe un motivo de devolución (mínimo 3 caracteres).');
+        return;
+      }
+
+      pendingUncertainCreditRefundRef.current = {
+        key: creditRefundIdempotencyKeyRef.current,
+        normalizedSignature: normalizedCreditRefundSignature,
+      };
+
       const res = await apiClient.refundPatientCredit(selectedPatient.id, {
         monto,
         metodo_pago: creditRefundMetodo,
@@ -774,6 +821,7 @@ export function BillingPage({
         fecha: getLocalTodayIso(),
         idempotency_key: creditRefundIdempotencyKeyRef.current,
       });
+      pendingUncertainCreditRefundRef.current = null;
       creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
       setSelectedPatient(res.patient);
       setCreditRefundModalOpen(false);
@@ -782,7 +830,11 @@ export function BillingPage({
       setNotice(
         `Devolución de saldo a favor registrada por ${formatMxn(monto)} (${creditRefundMetodo}).`
       );
+      await Promise.all([loadCashData(), loadDebtsData()]);
     } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainCreditRefundRef.current = null;
+      }
       setError(
         err instanceof Error ? err.message : 'No se pudo registrar la devolución de saldo a favor.'
       );
@@ -932,22 +984,87 @@ export function BillingPage({
     }
   }
 
+  const normalizedExpenseSignature = JSON.stringify({
+    cat: expCategory,
+    desc: expDesc.trim(),
+    montoCents: Math.round(round2(parseMoneyInput(expAmount)) * 100),
+    metodo: expMethod,
+  });
+  const expenseIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainExpenseRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
+  useEffect(() => {
+    // NEVER rotate expenseIdempotencyKeyRef while an uncertain transport failure is unresolved
+    if (pendingUncertainExpenseRef.current) return;
+    expenseIdempotencyKeyRef.current = generateIdempotencyKey();
+  }, [normalizedExpenseSignature]);
+
   async function handleCreateExpense(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
     setSavingExpense(true);
     try {
+      // v1.6.18: Check read-only whether a prior uncertain expense POST was already committed
+      if (pendingUncertainExpenseRef.current) {
+        const pending = pendingUncertainExpenseRef.current;
+        const recovered = await apiClient.getExpenseByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainExpenseRef.current = null;
+          expenseIdempotencyKeyRef.current = generateIdempotencyKey();
+          setExpDesc('');
+          setExpAmount('');
+          if (pending.normalizedSignature !== normalizedExpenseSignature) {
+            toast.warning(
+              `Se recuperó el gasto existente ("${recovered.expense.descripcion}" por ${formatMxn(recovered.expense.monto)}) registrado antes de la interrupción para evitar duplicarlo.`
+            );
+          } else {
+            toast.info(
+              `Gasto "${recovered.expense.descripcion}" (${formatMxn(recovered.expense.monto)}) recuperado correctamente.`
+            );
+          }
+          await loadCashData();
+          return;
+        }
+        pendingUncertainExpenseRef.current = null;
+        if (pending.normalizedSignature !== normalizedExpenseSignature) {
+          expenseIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      const monto = round2(parseMoneyInput(expAmount));
+      if (!expDesc.trim()) {
+        setError('Escribe una descripción del gasto.');
+        return;
+      }
+      if (monto <= 0) {
+        setError('Ingresa un monto de gasto mayor a $0.00.');
+        return;
+      }
+
+      pendingUncertainExpenseRef.current = {
+        key: expenseIdempotencyKeyRef.current,
+        normalizedSignature: normalizedExpenseSignature,
+      };
+
       await apiClient.createExpense({
         fecha: getLocalTodayIso(),
         categoria: expCategory,
         descripcion: expDesc.trim(),
-        monto: Number(expAmount),
+        monto,
         metodo_pago: expMethod,
+        idempotency_key: expenseIdempotencyKeyRef.current,
       });
+      pendingUncertainExpenseRef.current = null;
+      expenseIdempotencyKeyRef.current = generateIdempotencyKey();
       setExpDesc('');
       setExpAmount('');
       await loadCashData();
     } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainExpenseRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo registrar el gasto.');
     } finally {
       setSavingExpense(false);
@@ -1020,10 +1137,22 @@ export function BillingPage({
     }
   }
 
+  const normalizedAbonoSignature = JSON.stringify({
+    pid: payingPatient?.id ?? null,
+    montoCents: Math.round(round2(parseMoneyInput(abonoMonto)) * 100),
+    metodo: abonoMetodo,
+    nota: abonoNota.trim(),
+  });
   const abonoIdempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const pendingUncertainAbonoRef = useRef<{
+    key: string;
+    normalizedSignature: string;
+  } | null>(null);
   useEffect(() => {
+    // NEVER rotate abonoIdempotencyKeyRef while an uncertain transport failure is unresolved
+    if (pendingUncertainAbonoRef.current) return;
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
-  }, [payingPatient?.id, abonoMonto, abonoMetodo, abonoNota]);
+  }, [normalizedAbonoSignature]);
 
   function resetVoidModalState() {
     setVoidingTicket(null);
@@ -1122,21 +1251,62 @@ export function BillingPage({
     setSavingAbono(true);
     setError(null);
     try {
+      // v1.6.18: Check read-only whether a prior uncertain abono POST was already committed
+      if (pendingUncertainAbonoRef.current) {
+        const pending = pendingUncertainAbonoRef.current;
+        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+        if (recovered) {
+          pendingUncertainAbonoRef.current = null;
+          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+          setPayingPatient(null);
+          setAbonoMonto('');
+          setAbonoNota('');
+          if (pending.normalizedSignature !== normalizedAbonoSignature) {
+            toast.warning(
+              `Se recuperó el abono existente (${formatMxn(recovered.payment.monto)}) registrado antes de la interrupción para evitar duplicarlo.`
+            );
+          } else {
+            toast.info(`Abono de ${formatMxn(recovered.payment.monto)} recuperado correctamente.`);
+          }
+          await Promise.all([loadDebtsData(), loadCashData()]);
+          return;
+        }
+        pendingUncertainAbonoRef.current = null;
+        if (pending.normalizedSignature !== normalizedAbonoSignature) {
+          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+        }
+      }
+
+      const monto = round2(parseMoneyInput(abonoMonto));
+      if (monto <= 0) {
+        setError('Ingresa un monto de abono mayor a $0.00.');
+        return;
+      }
+
+      pendingUncertainAbonoRef.current = {
+        key: abonoIdempotencyKeyRef.current,
+        normalizedSignature: normalizedAbonoSignature,
+      };
+
       await apiClient.recordDebtPayment({
         patient_id: payingPatient.id,
         fecha: getLocalTodayIso(),
-        monto: Number(abonoMonto),
+        monto,
         metodo_pago: abonoMetodo,
         nota: abonoNota.trim() || undefined,
         idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      pendingUncertainAbonoRef.current = null;
       abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPayingPatient(null);
       setAbonoMonto('');
       setAbonoNota('');
       setNotice('Abono registrado correctamente.');
-      await loadDebtsData();
+      await Promise.all([loadDebtsData(), loadCashData()]);
     } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        pendingUncertainAbonoRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
     } finally {
       setSavingAbono(false);
@@ -1330,6 +1500,8 @@ export function BillingPage({
                           <button
                             type="button"
                             onClick={() => {
+                              pendingUncertainCreditRefundRef.current = null;
+                              creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
                               setCreditRefundMonto((selectedPatient.saldo_a_favor ?? 0).toFixed(2));
                               setCreditRefundMetodo('efectivo');
                               setCreditRefundMotivo('');
@@ -2489,6 +2661,8 @@ export function BillingPage({
                       <button
                         type="button"
                         onClick={() => {
+                          pendingUncertainAbonoRef.current = null;
+                          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
                           setPayingPatient(p);
                           setAbonoMonto(String(p.saldo_pendiente));
                           setAbonoMetodo('efectivo');
