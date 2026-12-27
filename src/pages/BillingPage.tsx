@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Award,
   Banknote,
   Ban,
@@ -15,6 +16,7 @@ import {
   Plus,
   Printer,
   Receipt,
+  RefreshCw,
   Save,
   Search,
   ShoppingBag,
@@ -34,6 +36,12 @@ import { toast } from '../components/ToastProvider';
 import { generateIdempotencyKey } from '../components/visit/visitHelpers';
 import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { getLoyaltyThreshold, subscribeLoyaltyThreshold } from '../utils/appPrefs';
+import {
+  clearPendingFinanceOp,
+  getPendingFinanceOp,
+  setPendingFinanceOp,
+  type PendingFinanceOp,
+} from '../utils/pendingFinanceOps';
 import { saveDownloadedBlob } from '../utils/saveDownload';
 import { openWhatsAppChat } from '../utils/whatsapp';
 import type {
@@ -51,6 +59,19 @@ import type {
 } from '../types';
 
 type BillingTab = 'pos' | 'cash' | 'debts' | 'services';
+
+type PendingReconcileState =
+  | { phase: 'idle' }
+  | { phase: 'checking'; pending: PendingFinanceOp }
+  | {
+      phase: 'recovered';
+      amount: number;
+      method: SimplePaymentMethod;
+      remainingBalance: number;
+      notaOrMotivo?: string | null;
+    }
+  | { phase: 'not_saved'; pending: PendingFinanceOp }
+  | { phase: 'uncertain'; pending: PendingFinanceOp; errorMessage: string };
 
 const EXPENSE_CATEGORIES = [
   'Insumos clínicos',
@@ -335,6 +356,10 @@ export function BillingPage({
   const [creditRefundMetodo, setCreditRefundMetodo] = useState<SimplePaymentMethod>('efectivo');
   const [creditRefundMotivo, setCreditRefundMotivo] = useState('');
   const [savingCreditRefund, setSavingCreditRefund] = useState(false);
+  const [creditRefundReconcile, setCreditRefundReconcile] = useState<PendingReconcileState>({
+    phase: 'idle',
+  });
+  const creditRefundReconcileReqIdRef = useRef(0);
   const normalizedCreditRefundSignature = JSON.stringify({
     pid: selectedPatient?.id ?? null,
     montoCents: Math.round(round2(parseMoneyInput(creditRefundMonto)) * 100),
@@ -346,9 +371,17 @@ export function BillingPage({
     key: string;
     normalizedSignature: string;
   } | null>(null);
+  const preserveCreditRefundKeyForSigRef = useRef<string | null>(null);
   useEffect(() => {
     // NEVER rotate creditRefundIdempotencyKeyRef while an uncertain transport failure is unresolved
     if (pendingUncertainCreditRefundRef.current) return;
+    if (
+      preserveCreditRefundKeyForSigRef.current !== null &&
+      preserveCreditRefundKeyForSigRef.current === normalizedCreditRefundSignature
+    ) {
+      return;
+    }
+    preserveCreditRefundKeyForSigRef.current = null;
     creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
   }, [normalizedCreditRefundSignature]);
 
@@ -758,25 +791,143 @@ export function BillingPage({
     checkoutIdempotencyKeyRef.current = generateIdempotencyKey();
   }, [normalizedCheckoutSignature]);
 
+  async function reconcilePendingCreditRefund(targetPatient: Patient, pending: PendingFinanceOp) {
+    const reqId = ++creditRefundReconcileReqIdRef.current;
+    setCreditRefundReconcile({ phase: 'checking', pending });
+    setError(null);
+    try {
+      const recovered = await apiClient.getCreditRefundByIdempotencyKey(pending.key);
+      if (reqId !== creditRefundReconcileReqIdRef.current) return;
+      if (recovered) {
+        clearPendingFinanceOp('credit_refund', targetPatient.id);
+        pendingUncertainCreditRefundRef.current = null;
+        preserveCreditRefundKeyForSigRef.current = null;
+        creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+        const remainingCredit = round2(Math.max(0, recovered.patient.saldo_a_favor ?? 0));
+        setSelectedPatient(recovered.patient);
+        setCreditRefundMonto(remainingCredit > 0 ? remainingCredit.toFixed(2) : '');
+        setCreditRefundMotivo('');
+        setCreditRefundReconcile({
+          phase: 'recovered',
+          amount: recovered.adjustment.monto,
+          method: recovered.adjustment.metodo_pago,
+          remainingBalance: remainingCredit,
+          notaOrMotivo: recovered.adjustment.motivo ?? pending.notaOrMotivo,
+        });
+        void Promise.all([loadCashData(), loadDebtsData()]);
+        return;
+      }
+
+      // Case B: Confirmed 404 (server never saved the previous refund attempt)
+      clearPendingFinanceOp('credit_refund', targetPatient.id);
+      pendingUncertainCreditRefundRef.current = null;
+      creditRefundIdempotencyKeyRef.current = pending.key;
+      preserveCreditRefundKeyForSigRef.current = pending.normalizedSignature;
+      setCreditRefundMonto(pending.monto.toFixed(2));
+      setCreditRefundMetodo(pending.metodo);
+      setCreditRefundMotivo(pending.notaOrMotivo);
+      setCreditRefundReconcile({ phase: 'not_saved', pending });
+      void apiClient
+        .getPatient(targetPatient.id)
+        .then((fresh) => {
+          if (reqId === creditRefundReconcileReqIdRef.current) {
+            setSelectedPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+          }
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      if (reqId !== creditRefundReconcileReqIdRef.current) return;
+      // Case C: Lookup unavailable -> preserve key & show explicit uncertainty panel
+      creditRefundIdempotencyKeyRef.current = pending.key;
+      pendingUncertainCreditRefundRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setCreditRefundMonto(pending.monto.toFixed(2));
+      setCreditRefundMetodo(pending.metodo);
+      setCreditRefundMotivo(pending.notaOrMotivo);
+      setCreditRefundReconcile({
+        phase: 'uncertain',
+        pending,
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo consultar el estado de la devolución anterior.',
+      });
+    }
+  }
+
+  function openCreditRefundModal() {
+    if (!selectedPatient || !isAdmin) return;
+    setError(null);
+    const pending = getPendingFinanceOp('credit_refund', selectedPatient.id);
+    setCreditRefundModalOpen(true);
+    if (pending) {
+      creditRefundIdempotencyKeyRef.current = pending.key;
+      pendingUncertainCreditRefundRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setCreditRefundMonto(pending.monto.toFixed(2));
+      setCreditRefundMetodo(pending.metodo);
+      setCreditRefundMotivo(pending.notaOrMotivo);
+      void reconcilePendingCreditRefund(selectedPatient, pending);
+      return;
+    }
+
+    const reqId = ++creditRefundReconcileReqIdRef.current;
+    pendingUncertainCreditRefundRef.current = null;
+    preserveCreditRefundKeyForSigRef.current = null;
+    creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+    setCreditRefundReconcile({ phase: 'idle' });
+    const cachedCreditStr = round2(Math.max(0, selectedPatient.saldo_a_favor ?? 0)).toFixed(2);
+    setCreditRefundMonto(cachedCreditStr);
+    setCreditRefundMetodo('efectivo');
+    setCreditRefundMotivo('');
+
+    // Background refresh to avoid displaying a stale credit balance
+    const targetId = selectedPatient.id;
+    void apiClient
+      .getPatient(targetId)
+      .then((fresh) => {
+        if (reqId !== creditRefundReconcileReqIdRef.current) return;
+        setSelectedPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+        const freshCreditStr = round2(Math.max(0, fresh.saldo_a_favor ?? 0)).toFixed(2);
+        setCreditRefundMonto((prev) => (prev === cachedCreditStr ? freshCreditStr : prev));
+      })
+      .catch(() => undefined);
+  }
+
+  function closeCreditRefundModal() {
+    // NEVER clear pendingFinanceOps on cancel/close so reopening reconciles the unresolved key
+    creditRefundReconcileReqIdRef.current++;
+    setCreditRefundModalOpen(false);
+    setCreditRefundReconcile({ phase: 'idle' });
+  }
+
   async function handleConfirmCreditRefund(event: React.FormEvent) {
     event.preventDefault();
     if (!selectedPatient || !isAdmin) return;
     setSavingCreditRefund(true);
     setError(null);
     try {
-      // v1.6.18: If a prior refund failed with an uncertain transport/5xx error,
-      // check read-only whether the server already committed that key before sending a new POST.
-      if (pendingUncertainCreditRefundRef.current) {
-        const pending = pendingUncertainCreditRefundRef.current;
-        const recovered = await apiClient.getCreditRefundByIdempotencyKey(pending.key);
+      // v1.6.18 + v1.6.19: Check read-only whether an uncertain refund already committed before sending POST.
+      const activePending =
+        pendingUncertainCreditRefundRef.current ??
+        getPendingFinanceOp('credit_refund', selectedPatient.id);
+      if (activePending) {
+        const recovered = await apiClient.getCreditRefundByIdempotencyKey(activePending.key);
         if (recovered) {
+          clearPendingFinanceOp('credit_refund', selectedPatient.id);
           pendingUncertainCreditRefundRef.current = null;
+          preserveCreditRefundKeyForSigRef.current = null;
           creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
           setSelectedPatient(recovered.patient);
           setCreditRefundModalOpen(false);
+          setCreditRefundReconcile({ phase: 'idle' });
           setCreditRefundMonto('');
           setCreditRefundMotivo('');
-          if (pending.normalizedSignature !== normalizedCreditRefundSignature) {
+          if (activePending.normalizedSignature !== normalizedCreditRefundSignature) {
             toast.warning(
               'Se recuperó la devolución de saldo a favor registrada antes de la interrupción para evitar duplicarla.'
             );
@@ -787,8 +938,10 @@ export function BillingPage({
           return;
         }
         // Confirmed 404 (never committed): clear lock & rotate only if normalized payload genuinely changed
+        clearPendingFinanceOp('credit_refund', selectedPatient.id);
         pendingUncertainCreditRefundRef.current = null;
-        if (pending.normalizedSignature !== normalizedCreditRefundSignature) {
+        preserveCreditRefundKeyForSigRef.current = null;
+        if (activePending.normalizedSignature !== normalizedCreditRefundSignature) {
           creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
         }
       }
@@ -809,10 +962,20 @@ export function BillingPage({
         return;
       }
 
-      pendingUncertainCreditRefundRef.current = {
+      const pendingOp: PendingFinanceOp = {
         key: creditRefundIdempotencyKeyRef.current,
+        patientId: selectedPatient.id,
         normalizedSignature: normalizedCreditRefundSignature,
+        monto,
+        metodo: creditRefundMetodo,
+        notaOrMotivo: creditRefundMotivo.trim(),
+        createdAt: Date.now(),
       };
+      pendingUncertainCreditRefundRef.current = {
+        key: pendingOp.key,
+        normalizedSignature: pendingOp.normalizedSignature,
+      };
+      setPendingFinanceOp('credit_refund', pendingOp);
 
       const res = await apiClient.refundPatientCredit(selectedPatient.id, {
         monto,
@@ -821,10 +984,13 @@ export function BillingPage({
         fecha: getLocalTodayIso(),
         idempotency_key: creditRefundIdempotencyKeyRef.current,
       });
+      clearPendingFinanceOp('credit_refund', selectedPatient.id);
       pendingUncertainCreditRefundRef.current = null;
+      preserveCreditRefundKeyForSigRef.current = null;
       creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
       setSelectedPatient(res.patient);
       setCreditRefundModalOpen(false);
+      setCreditRefundReconcile({ phase: 'idle' });
       setCreditRefundMonto('');
       setCreditRefundMotivo('');
       setNotice(
@@ -833,6 +999,7 @@ export function BillingPage({
       await Promise.all([loadCashData(), loadDebtsData()]);
     } catch (err) {
       if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        clearPendingFinanceOp('credit_refund', selectedPatient.id);
         pendingUncertainCreditRefundRef.current = null;
       }
       setError(
@@ -1137,6 +1304,8 @@ export function BillingPage({
     }
   }
 
+  const [abonoReconcile, setAbonoReconcile] = useState<PendingReconcileState>({ phase: 'idle' });
+  const abonoReconcileReqIdRef = useRef(0);
   const normalizedAbonoSignature = JSON.stringify({
     pid: payingPatient?.id ?? null,
     montoCents: Math.round(round2(parseMoneyInput(abonoMonto)) * 100),
@@ -1148,11 +1317,136 @@ export function BillingPage({
     key: string;
     normalizedSignature: string;
   } | null>(null);
+  const preserveAbonoKeyForSigRef = useRef<string | null>(null);
   useEffect(() => {
     // NEVER rotate abonoIdempotencyKeyRef while an uncertain transport failure is unresolved
     if (pendingUncertainAbonoRef.current) return;
+    if (
+      preserveAbonoKeyForSigRef.current !== null &&
+      preserveAbonoKeyForSigRef.current === normalizedAbonoSignature
+    ) {
+      return;
+    }
+    preserveAbonoKeyForSigRef.current = null;
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
   }, [normalizedAbonoSignature]);
+
+  async function reconcilePendingAbono(targetPatient: Patient, pending: PendingFinanceOp) {
+    const reqId = ++abonoReconcileReqIdRef.current;
+    setAbonoReconcile({ phase: 'checking', pending });
+    setError(null);
+    try {
+      const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+      if (reqId !== abonoReconcileReqIdRef.current) return;
+      if (recovered) {
+        clearPendingFinanceOp('abono', targetPatient.id);
+        pendingUncertainAbonoRef.current = null;
+        preserveAbonoKeyForSigRef.current = null;
+        abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+        const remainingDebt = round2(Math.max(0, recovered.saldo_pendiente));
+        setPayingPatient((prev) =>
+          prev && prev.id === targetPatient.id ? { ...prev, saldo_pendiente: remainingDebt } : prev
+        );
+        setSelectedPatient((prev) =>
+          prev && prev.id === targetPatient.id ? { ...prev, saldo_pendiente: remainingDebt } : prev
+        );
+        setAbonoMonto(remainingDebt > 0 ? remainingDebt.toFixed(2) : '');
+        setAbonoNota('');
+        setAbonoReconcile({
+          phase: 'recovered',
+          amount: recovered.payment.monto,
+          method: recovered.payment.metodo_pago,
+          remainingBalance: remainingDebt,
+          notaOrMotivo: recovered.payment.nota ?? pending.notaOrMotivo,
+        });
+        void Promise.all([loadDebtsData(), loadCashData()]);
+        return;
+      }
+
+      // Case B: Confirmed 404 (server never saved the previous abono attempt)
+      clearPendingFinanceOp('abono', targetPatient.id);
+      pendingUncertainAbonoRef.current = null;
+      abonoIdempotencyKeyRef.current = pending.key;
+      preserveAbonoKeyForSigRef.current = pending.normalizedSignature;
+      setAbonoMonto(pending.monto.toFixed(2));
+      setAbonoMetodo(pending.metodo);
+      setAbonoNota(pending.notaOrMotivo);
+      setAbonoReconcile({ phase: 'not_saved', pending });
+      void apiClient
+        .getPatient(targetPatient.id)
+        .then((fresh) => {
+          if (reqId === abonoReconcileReqIdRef.current) {
+            setPayingPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+          }
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      if (reqId !== abonoReconcileReqIdRef.current) return;
+      // Case C: Lookup unavailable -> keep key persisted and display explicit uncertainty panel
+      abonoIdempotencyKeyRef.current = pending.key;
+      pendingUncertainAbonoRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setAbonoMonto(pending.monto.toFixed(2));
+      setAbonoMetodo(pending.metodo);
+      setAbonoNota(pending.notaOrMotivo);
+      setAbonoReconcile({
+        phase: 'uncertain',
+        pending,
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo consultar el estado del abono anterior.',
+      });
+    }
+  }
+
+  function openAbonoModal(targetPatient: Patient) {
+    setError(null);
+    setPayingPatient(targetPatient);
+    const pending = getPendingFinanceOp('abono', targetPatient.id);
+    if (pending) {
+      abonoIdempotencyKeyRef.current = pending.key;
+      pendingUncertainAbonoRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setAbonoMonto(pending.monto.toFixed(2));
+      setAbonoMetodo(pending.metodo);
+      setAbonoNota(pending.notaOrMotivo);
+      void reconcilePendingAbono(targetPatient, pending);
+      return;
+    }
+
+    const reqId = ++abonoReconcileReqIdRef.current;
+    pendingUncertainAbonoRef.current = null;
+    preserveAbonoKeyForSigRef.current = null;
+    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+    setAbonoReconcile({ phase: 'idle' });
+    const cachedDebtStr = round2(Math.max(0, targetPatient.saldo_pendiente)).toFixed(2);
+    setAbonoMonto(cachedDebtStr);
+    setAbonoMetodo('efectivo');
+    setAbonoNota('');
+
+    // Background refresh to prevent stale balance if debt was paid from Expediente
+    void apiClient
+      .getPatient(targetPatient.id)
+      .then((fresh) => {
+        if (reqId !== abonoReconcileReqIdRef.current) return;
+        setPayingPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+        const freshDebtStr = round2(Math.max(0, fresh.saldo_pendiente)).toFixed(2);
+        setAbonoMonto((prev) => (prev === cachedDebtStr ? freshDebtStr : prev));
+      })
+      .catch(() => undefined);
+  }
+
+  function closeAbonoModal() {
+    // NEVER clear pendingFinanceOps on cancel/close so reopening reconciles the unresolved key
+    abonoReconcileReqIdRef.current++;
+    setPayingPatient(null);
+    setAbonoReconcile({ phase: 'idle' });
+  }
 
   function resetVoidModalState() {
     setVoidingTicket(null);
@@ -1251,17 +1545,21 @@ export function BillingPage({
     setSavingAbono(true);
     setError(null);
     try {
-      // v1.6.18: Check read-only whether a prior uncertain abono POST was already committed
-      if (pendingUncertainAbonoRef.current) {
-        const pending = pendingUncertainAbonoRef.current;
-        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+      // v1.6.18 + v1.6.19: Check read-only whether a prior uncertain abono POST was already committed
+      const activePending =
+        pendingUncertainAbonoRef.current ?? getPendingFinanceOp('abono', payingPatient.id);
+      if (activePending) {
+        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(activePending.key);
         if (recovered) {
+          clearPendingFinanceOp('abono', payingPatient.id);
           pendingUncertainAbonoRef.current = null;
+          preserveAbonoKeyForSigRef.current = null;
           abonoIdempotencyKeyRef.current = generateIdempotencyKey();
           setPayingPatient(null);
+          setAbonoReconcile({ phase: 'idle' });
           setAbonoMonto('');
           setAbonoNota('');
-          if (pending.normalizedSignature !== normalizedAbonoSignature) {
+          if (activePending.normalizedSignature !== normalizedAbonoSignature) {
             toast.warning(
               `Se recuperó el abono existente (${formatMxn(recovered.payment.monto)}) registrado antes de la interrupción para evitar duplicarlo.`
             );
@@ -1271,8 +1569,10 @@ export function BillingPage({
           await Promise.all([loadDebtsData(), loadCashData()]);
           return;
         }
+        clearPendingFinanceOp('abono', payingPatient.id);
         pendingUncertainAbonoRef.current = null;
-        if (pending.normalizedSignature !== normalizedAbonoSignature) {
+        preserveAbonoKeyForSigRef.current = null;
+        if (activePending.normalizedSignature !== normalizedAbonoSignature) {
           abonoIdempotencyKeyRef.current = generateIdempotencyKey();
         }
       }
@@ -1283,10 +1583,20 @@ export function BillingPage({
         return;
       }
 
-      pendingUncertainAbonoRef.current = {
+      const pendingOp: PendingFinanceOp = {
         key: abonoIdempotencyKeyRef.current,
+        patientId: payingPatient.id,
         normalizedSignature: normalizedAbonoSignature,
+        monto,
+        metodo: abonoMetodo,
+        notaOrMotivo: abonoNota.trim(),
+        createdAt: Date.now(),
       };
+      pendingUncertainAbonoRef.current = {
+        key: pendingOp.key,
+        normalizedSignature: pendingOp.normalizedSignature,
+      };
+      setPendingFinanceOp('abono', pendingOp);
 
       await apiClient.recordDebtPayment({
         patient_id: payingPatient.id,
@@ -1296,15 +1606,19 @@ export function BillingPage({
         nota: abonoNota.trim() || undefined,
         idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      clearPendingFinanceOp('abono', payingPatient.id);
       pendingUncertainAbonoRef.current = null;
+      preserveAbonoKeyForSigRef.current = null;
       abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPayingPatient(null);
+      setAbonoReconcile({ phase: 'idle' });
       setAbonoMonto('');
       setAbonoNota('');
       setNotice('Abono registrado correctamente.');
       await Promise.all([loadDebtsData(), loadCashData()]);
     } catch (err) {
       if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        clearPendingFinanceOp('abono', payingPatient.id);
         pendingUncertainAbonoRef.current = null;
       }
       setError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
@@ -1499,14 +1813,7 @@ export function BillingPage({
                         {isAdmin && (
                           <button
                             type="button"
-                            onClick={() => {
-                              pendingUncertainCreditRefundRef.current = null;
-                              creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
-                              setCreditRefundMonto((selectedPatient.saldo_a_favor ?? 0).toFixed(2));
-                              setCreditRefundMetodo('efectivo');
-                              setCreditRefundMotivo('');
-                              setCreditRefundModalOpen(true);
-                            }}
+                            onClick={openCreditRefundModal}
                             className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
                           >
                             Devolver saldo a favor
@@ -2660,14 +2967,7 @@ export function BillingPage({
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          pendingUncertainAbonoRef.current = null;
-                          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
-                          setPayingPatient(p);
-                          setAbonoMonto(String(p.saldo_pendiente));
-                          setAbonoMetodo('efectivo');
-                          setAbonoNota('');
-                        }}
+                        onClick={() => openAbonoModal(p)}
                         className="min-h-[38px] rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
                       >
                         Registrar abono
@@ -2903,66 +3203,167 @@ export function BillingPage({
               {payingPatient.apellidos}, {payingPatient.nombres} • Saldo pendiente:{' '}
               <strong className="text-red-700">{formatMxn(payingPatient.saldo_pendiente)}</strong>
             </p>
-            <form onSubmit={(e) => void handleRecordAbono(e)} className="mt-4 space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Monto del abono (MXN)
-                </label>
-                <input
-                  type="number"
-                  required
-                  min="0.01"
-                  max={payingPatient.saldo_pendiente}
-                  step="0.01"
-                  value={abonoMonto}
-                  onChange={(e) => setAbonoMonto(e.target.value)}
-                  className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3 text-base font-extrabold"
-                />
+
+            {abonoReconcile.phase === 'checking' ? (
+              <div className="mt-5 space-y-4">
+                <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
+                  <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-emerald-700" />
+                  <span>Verificando movimiento anterior...</span>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={closeAbonoModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                  >
+                    Cerrar
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Método de pago
-                </label>
-                <select
-                  value={abonoMetodo}
-                  onChange={(e) => setAbonoMetodo(e.target.value as SimplePaymentMethod)}
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
-                >
-                  <option value="efectivo">Efectivo</option>
-                  <option value="tarjeta">Tarjeta</option>
-                  <option value="transferencia">Transferencia</option>
-                </select>
+            ) : abonoReconcile.phase === 'recovered' ? (
+              <div className="mt-4 space-y-4">
+                <div className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+                  <div className="flex items-center gap-2 font-extrabold text-emerald-800">
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                    <span>Movimiento anterior ya registrado</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    El abono anterior de <strong>{formatMxn(abonoReconcile.amount)}</strong> (
+                    {abonoReconcile.method}) ya quedó registrado antes de la interrupción. Saldo
+                    pendiente actual: <strong>{formatMxn(abonoReconcile.remainingBalance)}</strong>.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  {abonoReconcile.remainingBalance > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingUncertainAbonoRef.current = null;
+                        preserveAbonoKeyForSigRef.current = null;
+                        abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+                        setAbonoMonto(abonoReconcile.remainingBalance.toFixed(2));
+                        setAbonoMetodo('efectivo');
+                        setAbonoNota('');
+                        setAbonoReconcile({ phase: 'idle' });
+                      }}
+                      className="min-h-[44px] rounded-xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      Registrar otro abono adicional
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={closeAbonoModal}
+                    className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
+                  >
+                    Listo, cerrar
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Nota (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={abonoNota}
-                  onChange={(e) => setAbonoNota(e.target.value)}
-                  placeholder="Ej. Liquidó adeudo de consulta anterior"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                />
+            ) : abonoReconcile.phase === 'uncertain' ? (
+              <div className="mt-4 space-y-4">
+                <div className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                  <div className="flex items-center gap-2 font-extrabold text-amber-900">
+                    <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+                    <span>No se pudo verificar el abono anterior</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    No se pudo verificar si el movimiento anterior de{' '}
+                    <strong>{formatMxn(abonoReconcile.pending.monto)}</strong> (
+                    {abonoReconcile.pending.metodo}) quedó registrado. Reintenta verificar antes de
+                    ingresar otro movimiento para evitar duplicados.
+                  </p>
+                  {abonoReconcile.errorMessage && (
+                    <p className="text-[11px] font-semibold text-amber-800">
+                      Detalle: {abonoReconcile.errorMessage}
+                    </p>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={closeAbonoModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                  >
+                    Cerrar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void reconcilePendingAbono(payingPatient, abonoReconcile.pending)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-extrabold text-white hover:bg-amber-700"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reintentar verificación</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={savingAbono}
-                  onClick={() => setPayingPatient(null)}
-                  className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingAbono}
-                  className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
-                >
-                  {savingAbono ? 'Guardando...' : 'Guardar abono'}
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form onSubmit={(e) => void handleRecordAbono(e)} className="mt-4 space-y-4">
+                {abonoReconcile.phase === 'not_saved' && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-semibold text-sky-900">
+                    El intento anterior no llegó a guardarse; puedes reintentarlo ahora.
+                  </div>
+                )}
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                    Monto del abono (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    max={payingPatient.saldo_pendiente}
+                    step="0.01"
+                    value={abonoMonto}
+                    onChange={(e) => setAbonoMonto(e.target.value)}
+                    className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3 text-base font-extrabold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                    Método de pago
+                  </label>
+                  <select
+                    value={abonoMetodo}
+                    onChange={(e) => setAbonoMetodo(e.target.value as SimplePaymentMethod)}
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold"
+                  >
+                    <option value="efectivo">Efectivo</option>
+                    <option value="tarjeta">Tarjeta</option>
+                    <option value="transferencia">Transferencia</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                    Nota (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={abonoNota}
+                    onChange={(e) => setAbonoNota(e.target.value)}
+                    placeholder="Ej. Liquidó adeudo de consulta anterior"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={savingAbono}
+                    onClick={closeAbonoModal}
+                    className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingAbono}
+                    className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800"
+                  >
+                    {savingAbono ? 'Guardando...' : 'Guardar abono'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -3237,7 +3638,7 @@ export function BillingPage({
               <button
                 type="button"
                 disabled={savingCreditRefund}
-                onClick={() => setCreditRefundModalOpen(false)}
+                onClick={closeCreditRefundModal}
                 className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -3254,86 +3655,196 @@ export function BillingPage({
               registrará un ajuste negativo trazable en Corte de Caja y en la Bitácora.
             </p>
 
-            <form onSubmit={(e) => void handleConfirmCreditRefund(e)} className="mt-4 space-y-3.5">
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase text-slate-500">
-                    Monto a devolver (MXN) *
-                  </label>
+            {creditRefundReconcile.phase === 'checking' ? (
+              <div className="mt-5 space-y-4">
+                <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
+                  <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-rose-600" />
+                  <span>Verificando movimiento anterior...</span>
+                </div>
+                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => setCreditRefundMonto(availableSaldoAFavor.toFixed(2))}
-                    className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-200"
+                    onClick={closeCreditRefundModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700"
                   >
-                    Devolver todo
+                    Cerrar
                   </button>
                 </div>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  value={creditRefundMonto}
-                  onChange={(e) => setCreditRefundMonto(sanitizeMoneyInput(e.target.value))}
-                  placeholder="0.00"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm font-extrabold text-slate-900 focus:border-rose-500 focus:outline-none"
-                />
               </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Método de devolución *
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map((m) => (
+            ) : creditRefundReconcile.phase === 'recovered' ? (
+              <div className="mt-4 space-y-4">
+                <div className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+                  <div className="flex items-center gap-2 font-extrabold text-emerald-800">
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                    <span>Devolución anterior ya registrada</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    La devolución anterior de{' '}
+                    <strong>{formatMxn(creditRefundReconcile.amount)}</strong> (
+                    {creditRefundReconcile.method}) ya quedó registrada antes de la interrupción.
+                    Saldo a favor actual:{' '}
+                    <strong>{formatMxn(creditRefundReconcile.remainingBalance)}</strong>.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  {creditRefundReconcile.remainingBalance > 0 && (
                     <button
-                      key={m}
                       type="button"
-                      onClick={() => setCreditRefundMetodo(m)}
-                      className={`min-h-[38px] rounded-xl border text-xs font-bold capitalize transition ${
-                        creditRefundMetodo === m
-                          ? 'border-rose-600 bg-rose-600 text-white'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                      }`}
+                      onClick={() => {
+                        pendingUncertainCreditRefundRef.current = null;
+                        preserveCreditRefundKeyForSigRef.current = null;
+                        creditRefundIdempotencyKeyRef.current = generateIdempotencyKey();
+                        setCreditRefundMonto(creditRefundReconcile.remainingBalance.toFixed(2));
+                        setCreditRefundMetodo('efectivo');
+                        setCreditRefundMotivo('');
+                        setCreditRefundReconcile({ phase: 'idle' });
+                      }}
+                      className="min-h-[42px] rounded-xl border border-rose-300 bg-rose-50 px-4 text-xs font-extrabold text-rose-800 hover:bg-rose-100"
                     >
-                      {m}
+                      Registrar otra devolución adicional
                     </button>
-                  ))}
+                  )}
+                  <button
+                    type="button"
+                    onClick={closeCreditRefundModal}
+                    className="min-h-[42px] rounded-xl bg-emerald-700 px-5 text-xs font-extrabold text-white hover:bg-emerald-800"
+                  >
+                    Listo, cerrar
+                  </button>
                 </div>
               </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Motivo de devolución (obligatorio) *
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={3}
-                  value={creditRefundMotivo}
-                  onChange={(e) => setCreditRefundMotivo(e.target.value)}
-                  placeholder="Ej. Paciente solicitó devolución en efectivo del saldo a favor"
-                  className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
-                />
+            ) : creditRefundReconcile.phase === 'uncertain' ? (
+              <div className="mt-4 space-y-4">
+                <div className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                  <div className="flex items-center gap-2 font-extrabold text-amber-900">
+                    <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+                    <span>No se pudo verificar la devolución anterior</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    No se pudo verificar si el movimiento anterior de{' '}
+                    <strong>{formatMxn(creditRefundReconcile.pending.monto)}</strong> (
+                    {creditRefundReconcile.pending.metodo}) quedó registrado. Reintenta verificar
+                    antes de ingresar otro movimiento para evitar duplicados.
+                  </p>
+                  {creditRefundReconcile.errorMessage && (
+                    <p className="text-[11px] font-semibold text-amber-800">
+                      Detalle: {creditRefundReconcile.errorMessage}
+                    </p>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={closeCreditRefundModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700"
+                  >
+                    Cerrar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void reconcilePendingCreditRefund(
+                        selectedPatient,
+                        creditRefundReconcile.pending
+                      )
+                    }
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-extrabold text-white hover:bg-amber-700"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reintentar verificación</span>
+                  </button>
+                </div>
               </div>
+            ) : (
+              <form
+                onSubmit={(e) => void handleConfirmCreditRefund(e)}
+                className="mt-4 space-y-3.5"
+              >
+                {creditRefundReconcile.phase === 'not_saved' && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-semibold text-sky-900">
+                    El intento anterior no llegó a guardarse; puedes reintentarlo ahora.
+                  </div>
+                )}
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold uppercase text-slate-500">
+                      Monto a devolver (MXN) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setCreditRefundMonto(availableSaldoAFavor.toFixed(2))}
+                      className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-200"
+                    >
+                      Devolver todo
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={creditRefundMonto}
+                    onChange={(e) => setCreditRefundMonto(sanitizeMoneyInput(e.target.value))}
+                    placeholder="0.00"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm font-extrabold text-slate-900 focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={savingCreditRefund}
-                  onClick={() => setCreditRefundModalOpen(false)}
-                  className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingCreditRefund}
-                  className="min-h-[42px] rounded-xl bg-rose-600 px-5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"
-                >
-                  {savingCreditRefund ? 'Procesando...' : 'Confirmar devolución'}
-                </button>
-              </div>
-            </form>
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                    Método de devolución *
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setCreditRefundMetodo(m)}
+                        className={`min-h-[38px] rounded-xl border text-xs font-bold capitalize transition ${
+                          creditRefundMetodo === m
+                            ? 'border-rose-600 bg-rose-600 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+                    Motivo de devolución (obligatorio) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    value={creditRefundMotivo}
+                    onChange={(e) => setCreditRefundMotivo(e.target.value)}
+                    placeholder="Ej. Paciente solicitó devolución en efectivo del saldo a favor"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={savingCreditRefund}
+                    onClick={closeCreditRefundModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingCreditRefund}
+                    className="min-h-[42px] rounded-xl bg-rose-600 px-5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    {savingCreditRefund ? 'Procesando...' : 'Confirmar devolución'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

@@ -90,7 +90,8 @@ jobs:
             'test:frontend1615',
             'test:stabilize1616',
             'test:stabilize1617',
-            'test:stabilize1618'
+            'test:stabilize1618',
+            'test:stabilize1619'
           )
           foreach ($s in $suites) {
             Write-Host "=== Running npm run $s ==="

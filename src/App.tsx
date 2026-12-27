@@ -19,6 +19,7 @@ import { PatientsPage } from './pages/PatientsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import type { AppSettings, PublicBranding, User } from './types';
 import { setDictationEnabled, setLoyaltyThreshold } from './utils/appPrefs';
+import { clearAllPendingFinanceOps } from './utils/pendingFinanceOps';
 import { applyAccentPalette } from './utils/themeEngine';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -168,6 +169,7 @@ export function App() {
   // Global 401 session-expired listener: cleanly return to Login instead of leaving broken screens
   useEffect(() => {
     function handleSessionExpired() {
+      clearAllPendingFinanceOps();
       setUser(null);
       setScreenLocked(false);
       setQuickSearchOpen(false);
@@ -330,6 +332,7 @@ export function App() {
   }, []);
 
   async function handleLogout() {
+    clearAllPendingFinanceOps();
     await apiClient.logout();
     setSelectedPatientId(null);
     setPendingVisitAppointmentId(null);

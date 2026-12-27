@@ -926,13 +926,27 @@ export const apiClient = {
     });
   },
 
-  async getCreditRefundByIdempotencyKey(
-    key: string
-  ): Promise<{ adjustment: unknown; patient: Patient } | null> {
+  async getCreditRefundByIdempotencyKey(key: string): Promise<{
+    adjustment: {
+      id: number;
+      monto: number;
+      metodo_pago: SimplePaymentMethod;
+      motivo?: string | null;
+      fecha?: string;
+    };
+    patient: Patient;
+  } | null> {
     try {
-      return await request<{ adjustment: unknown; patient: Patient }>(
-        `/api/billing/credit-refunds/by-idempotency/${encodeURIComponent(key)}`
-      );
+      return await request<{
+        adjustment: {
+          id: number;
+          monto: number;
+          metodo_pago: SimplePaymentMethod;
+          motivo?: string | null;
+          fecha?: string;
+        };
+        patient: Patient;
+      }>(`/api/billing/credit-refunds/by-idempotency/${encodeURIComponent(key)}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         return null;

@@ -112,7 +112,7 @@ function generatePdf(targetPath) {
       .font('Helvetica')
       .fontSize(8)
       .fillColor('#ffffff')
-      .text('100% Privado\nSin internet requerido\nVersión 1.6.18', margin + contentW - 128, 58, {
+      .text('100% Privado\nSin internet requerido\nVersión 1.6.19', margin + contentW - 128, 58, {
         width: 116,
         align: 'right',
         lineGap: 1.5,

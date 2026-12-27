@@ -41,6 +41,12 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiError, apiClient } from '../api/client';
+import {
+  clearPendingFinanceOp,
+  getPendingFinanceOp,
+  setPendingFinanceOp,
+  type PendingFinanceOp,
+} from '../utils/pendingFinanceOps';
 import { saveDownloadedBlob } from '../utils/saveDownload';
 import { AnimatedCheckmark } from '../components/AnimatedCheckmark';
 import { AppointmentFormModal } from '../components/AppointmentFormModal';
@@ -318,6 +324,20 @@ export function PatientDetailPage({
   const [abonoNote, setAbonoNote] = useState('');
   const [savingAbono, setSavingAbono] = useState(false);
   const [abonoError, setAbonoError] = useState<string | null>(null);
+  const [abonoReconcile, setAbonoReconcile] = useState<
+    | { phase: 'idle' }
+    | { phase: 'checking'; pending: PendingFinanceOp }
+    | {
+        phase: 'recovered';
+        amount: number;
+        method: SimplePaymentMethod;
+        remainingBalance: number;
+        notaOrMotivo?: string | null;
+      }
+    | { phase: 'not_saved'; pending: PendingFinanceOp }
+    | { phase: 'uncertain'; pending: PendingFinanceOp; errorMessage: string }
+  >({ phase: 'idle' });
+  const abonoReconcileReqIdRef = useRef(0);
   const abonoParsedAmount = round2(parseMoneyInput(abonoAmountInput));
   const abonoEffectiveAmount = patient
     ? Math.min(round2(patient.saldo_pendiente), abonoParsedAmount)
@@ -333,22 +353,140 @@ export function PatientDetailPage({
     key: string;
     normalizedSignature: string;
   } | null>(null);
+  const preserveAbonoKeyForSigRef = useRef<string | null>(null);
 
   useEffect(() => {
     // NEVER rotate abonoIdempotencyKeyRef while an uncertain transport failure is unresolved
     if (pendingUncertainAbonoRef.current) return;
+    if (
+      preserveAbonoKeyForSigRef.current !== null &&
+      preserveAbonoKeyForSigRef.current === normalizedAbonoSignature
+    ) {
+      return;
+    }
+    preserveAbonoKeyForSigRef.current = null;
     abonoIdempotencyKeyRef.current = generateIdempotencyKey();
   }, [normalizedAbonoSignature]);
 
+  async function reconcilePendingAbono(targetPatient: Patient, pending: PendingFinanceOp) {
+    const reqId = ++abonoReconcileReqIdRef.current;
+    setAbonoReconcile({ phase: 'checking', pending });
+    setAbonoError(null);
+    try {
+      const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+      if (reqId !== abonoReconcileReqIdRef.current) return;
+      if (recovered) {
+        clearPendingFinanceOp('abono', targetPatient.id);
+        pendingUncertainAbonoRef.current = null;
+        preserveAbonoKeyForSigRef.current = null;
+        abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+        const remainingDebt = round2(Math.max(0, recovered.saldo_pendiente));
+        setPatient((prev) =>
+          prev && prev.id === targetPatient.id ? { ...prev, saldo_pendiente: remainingDebt } : prev
+        );
+        setDebtPayments((prev) => {
+          if (prev.some((p) => p.id === recovered.payment.id)) return prev;
+          return [recovered.payment, ...prev];
+        });
+        setAbonoAmountInput(remainingDebt > 0 ? remainingDebt.toFixed(2) : '');
+        setAbonoNote('');
+        setAbonoReconcile({
+          phase: 'recovered',
+          amount: recovered.payment.monto,
+          method: recovered.payment.metodo_pago,
+          remainingBalance: remainingDebt,
+          notaOrMotivo: recovered.payment.nota ?? pending.notaOrMotivo,
+        });
+        return;
+      }
+
+      // Case B: Confirmed 404 (server never saved previous attempt)
+      clearPendingFinanceOp('abono', targetPatient.id);
+      pendingUncertainAbonoRef.current = null;
+      abonoIdempotencyKeyRef.current = pending.key;
+      preserveAbonoKeyForSigRef.current = pending.normalizedSignature;
+      setAbonoAmountInput(pending.monto.toFixed(2));
+      setAbonoMethod(pending.metodo);
+      setAbonoNote(pending.notaOrMotivo);
+      setAbonoReconcile({ phase: 'not_saved', pending });
+      void apiClient
+        .getPatient(targetPatient.id)
+        .then((fresh) => {
+          if (reqId === abonoReconcileReqIdRef.current) {
+            setPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+          }
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      if (reqId !== abonoReconcileReqIdRef.current) return;
+      // Case C: Lookup failed -> preserve key & display explicit uncertainty panel
+      abonoIdempotencyKeyRef.current = pending.key;
+      pendingUncertainAbonoRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setAbonoAmountInput(pending.monto.toFixed(2));
+      setAbonoMethod(pending.metodo);
+      setAbonoNote(pending.notaOrMotivo);
+      setAbonoReconcile({
+        phase: 'uncertain',
+        pending,
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo consultar el estado del abono anterior.',
+      });
+    }
+  }
+
   function openAbonoModal() {
-    if (!patient || patient.saldo_pendiente <= 0) return;
-    pendingUncertainAbonoRef.current = null;
-    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
-    setAbonoAmountInput(patient.saldo_pendiente.toFixed(2));
-    setAbonoMethod('efectivo');
-    setAbonoNote('');
+    if (!patient) return;
+    const pending = getPendingFinanceOp('abono', patient.id);
+    if (!pending && patient.saldo_pendiente <= 0) return;
     setAbonoError(null);
     setAbonoModalOpen(true);
+
+    if (pending) {
+      abonoIdempotencyKeyRef.current = pending.key;
+      pendingUncertainAbonoRef.current = {
+        key: pending.key,
+        normalizedSignature: pending.normalizedSignature,
+      };
+      setAbonoAmountInput(pending.monto.toFixed(2));
+      setAbonoMethod(pending.metodo);
+      setAbonoNote(pending.notaOrMotivo);
+      void reconcilePendingAbono(patient, pending);
+      return;
+    }
+
+    const reqId = ++abonoReconcileReqIdRef.current;
+    pendingUncertainAbonoRef.current = null;
+    preserveAbonoKeyForSigRef.current = null;
+    abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+    setAbonoReconcile({ phase: 'idle' });
+    const cachedDebtStr = round2(Math.max(0, patient.saldo_pendiente)).toFixed(2);
+    setAbonoAmountInput(cachedDebtStr);
+    setAbonoMethod('efectivo');
+    setAbonoNote('');
+
+    // Background refresh to prevent stale balance if debt was paid from Cobros
+    const targetId = patient.id;
+    void apiClient
+      .getPatient(targetId)
+      .then((fresh) => {
+        if (reqId !== abonoReconcileReqIdRef.current) return;
+        setPatient((prev) => (prev && prev.id === fresh.id ? fresh : prev));
+        const freshDebtStr = round2(Math.max(0, fresh.saldo_pendiente)).toFixed(2);
+        setAbonoAmountInput((prev) => (prev === cachedDebtStr ? freshDebtStr : prev));
+      })
+      .catch(() => undefined);
+  }
+
+  function closeAbonoModal() {
+    // NEVER clear pendingFinanceOps on cancel/close so reopening reconciles the unresolved key
+    abonoReconcileReqIdRef.current++;
+    setAbonoModalOpen(false);
+    setAbonoReconcile({ phase: 'idle' });
   }
 
   async function handleSubmitAbono(event: React.FormEvent) {
@@ -357,12 +495,15 @@ export function PatientDetailPage({
     setAbonoError(null);
     setSavingAbono(true);
     try {
-      // v1.6.18: Check read-only whether a prior uncertain abono POST was already committed
-      if (pendingUncertainAbonoRef.current) {
-        const pending = pendingUncertainAbonoRef.current;
-        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(pending.key);
+      // v1.6.18 + v1.6.19: Check read-only whether a prior uncertain abono POST was already committed
+      const activePending =
+        pendingUncertainAbonoRef.current ?? getPendingFinanceOp('abono', patient.id);
+      if (activePending) {
+        const recovered = await apiClient.getDebtPaymentByIdempotencyKey(activePending.key);
         if (recovered) {
+          clearPendingFinanceOp('abono', patient.id);
           pendingUncertainAbonoRef.current = null;
+          preserveAbonoKeyForSigRef.current = null;
           abonoIdempotencyKeyRef.current = generateIdempotencyKey();
           setPatient((prev) => (prev ? { ...prev, saldo_pendiente: recovered.saldo_pendiente } : prev));
           setDebtPayments((prev) => {
@@ -370,7 +511,8 @@ export function PatientDetailPage({
             return [recovered.payment, ...prev];
           });
           setAbonoModalOpen(false);
-          if (pending.normalizedSignature !== normalizedAbonoSignature) {
+          setAbonoReconcile({ phase: 'idle' });
+          if (activePending.normalizedSignature !== normalizedAbonoSignature) {
             toast.warning(
               `Se recuperó el abono existente (${formatMxn(recovered.payment.monto)}) registrado antes de la interrupción para evitar duplicarlo.`
             );
@@ -380,8 +522,10 @@ export function PatientDetailPage({
           return;
         }
         // Confirmed 404 (never committed): clear lock & rotate only if normalized payload genuinely changed
+        clearPendingFinanceOp('abono', patient.id);
         pendingUncertainAbonoRef.current = null;
-        if (pending.normalizedSignature !== normalizedAbonoSignature) {
+        preserveAbonoKeyForSigRef.current = null;
+        if (activePending.normalizedSignature !== normalizedAbonoSignature) {
           abonoIdempotencyKeyRef.current = generateIdempotencyKey();
         }
       }
@@ -394,10 +538,20 @@ export function PatientDetailPage({
       const maxPayable = round2(patient.saldo_pendiente);
       const monto = Math.min(maxPayable, parsed);
 
-      pendingUncertainAbonoRef.current = {
+      const pendingOp: PendingFinanceOp = {
         key: abonoIdempotencyKeyRef.current,
+        patientId: patient.id,
         normalizedSignature: normalizedAbonoSignature,
+        monto,
+        metodo: abonoMethod,
+        notaOrMotivo: abonoNote.trim(),
+        createdAt: Date.now(),
       };
+      pendingUncertainAbonoRef.current = {
+        key: pendingOp.key,
+        normalizedSignature: pendingOp.normalizedSignature,
+      };
+      setPendingFinanceOp('abono', pendingOp);
 
       const now = new Date();
       const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
@@ -411,7 +565,9 @@ export function PatientDetailPage({
         nota: abonoNote.trim() || undefined,
         idempotency_key: abonoIdempotencyKeyRef.current,
       });
+      clearPendingFinanceOp('abono', patient.id);
       pendingUncertainAbonoRef.current = null;
+      preserveAbonoKeyForSigRef.current = null;
       abonoIdempotencyKeyRef.current = generateIdempotencyKey();
       setPatient((prev) => (prev ? { ...prev, saldo_pendiente: res.saldo_pendiente } : prev));
       setDebtPayments((prev) => {
@@ -419,6 +575,7 @@ export function PatientDetailPage({
         return [res.payment, ...prev];
       });
       setAbonoModalOpen(false);
+      setAbonoReconcile({ phase: 'idle' });
       setSuccessNotice(
         res.saldo_pendiente <= 0
           ? `¡Saldo liquidado! Se registró el pago de ${formatMxn(monto)} (${abonoMethod}).`
@@ -428,6 +585,7 @@ export function PatientDetailPage({
       );
     } catch (err) {
       if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
+        clearPendingFinanceOp('abono', patient.id);
         pendingUncertainAbonoRef.current = null;
       }
       setAbonoError(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
@@ -3253,142 +3411,259 @@ export function PatientDetailPage({
             aria-modal="true"
             aria-label="Registrar abono a saldo pendiente"
             onClick={(e) => {
-              if (e.target === e.currentTarget && !savingAbono) setAbonoModalOpen(false);
+              if (e.target === e.currentTarget && !savingAbono) closeAbonoModal();
             }}
           >
-          <form
-            onSubmit={(e) => void handleSubmitAbono(e)}
-            className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
-          >
-            <div className="border-b border-slate-200 px-6 py-4">
-              <h3 className="text-lg font-extrabold text-slate-900">
-                Pagar / Abonar saldo pendiente
-              </h3>
-              <p className="mt-0.5 text-xs font-medium text-slate-500">
-                {patient.apellidos}, {patient.nombres}
-              </p>
-            </div>
-
-            <div className="space-y-4 p-6">
-              <div className="flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-red-800">
-                  Saldo pendiente actual
-                </span>
-                <span className="text-xl font-extrabold text-red-700">
-                  {formatMxn(patient.saldo_pendiente)}
-                </span>
+            <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+              <div className="border-b border-slate-200 px-6 py-4">
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Pagar / Abonar saldo pendiente
+                </h3>
+                <p className="mt-0.5 text-xs font-medium text-slate-500">
+                  {patient.apellidos}, {patient.nombres}
+                </p>
               </div>
 
-              {abonoError && (
-                <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800">
-                  {abonoError}
-                </div>
-              )}
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                    Monto que paga el paciente (MXN) *
-                  </label>
-                  <div className="flex gap-1.5">
+              {abonoReconcile.phase === 'checking' ? (
+                <div className="space-y-4 p-6">
+                  <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
+                    <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-emerald-700" />
+                    <span>Verificando movimiento anterior...</span>
+                  </div>
+                  <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={() => setAbonoAmountInput(patient.saldo_pendiente.toFixed(2))}
-                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                      onClick={closeAbonoModal}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
                     >
-                      Liquidar todo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAbonoAmountInput((patient.saldo_pendiente / 2).toFixed(2))
-                      }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
-                    >
-                      50%
+                      Cerrar
                     </button>
                   </div>
                 </div>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  value={abonoAmountInput}
-                  onChange={(e) =>
-                    setAbonoAmountInput(e.target.value.replace(',', '.').replace(/[^\d.]/g, ''))
-                  }
-                  placeholder="0.00"
-                  className="min-h-[50px] w-full rounded-2xl border border-slate-300 bg-white px-4 text-lg font-extrabold text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
-                />
-                {(() => {
-                  const val = Number(abonoAmountInput.replace(',', '.')) || 0;
-                  const remaining = Math.max(0, Math.round((patient.saldo_pendiente - val) * 100) / 100);
-                  return (
-                    <p className="mt-1.5 text-xs font-semibold text-slate-600">
-                      Nuevo saldo restante:{' '}
-                      <strong className={remaining <= 0 ? 'text-emerald-700' : 'text-amber-700'}>
-                        {formatMxn(remaining)} {remaining <= 0 ? '(Liquidado)' : ''}
-                      </strong>
+              ) : abonoReconcile.phase === 'recovered' ? (
+                <div className="space-y-4 p-6">
+                  <div className="flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
+                    <span className="text-xs font-bold uppercase tracking-wider text-red-800">
+                      Saldo pendiente actual
+                    </span>
+                    <span className="text-xl font-extrabold text-red-700">
+                      {formatMxn(abonoReconcile.remainingBalance)}
+                    </span>
+                  </div>
+                  <div className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+                    <div className="flex items-center gap-2 font-extrabold text-emerald-800">
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                      <span>Movimiento anterior ya registrado</span>
+                    </div>
+                    <p className="leading-relaxed">
+                      El abono anterior de <strong>{formatMxn(abonoReconcile.amount)}</strong> (
+                      {abonoReconcile.method}) ya quedó registrado antes de la interrupción. Saldo
+                      pendiente actual: <strong>{formatMxn(abonoReconcile.remainingBalance)}</strong>
+                      .
                     </p>
-                  );
-                })()}
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                  Método de pago
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map((m) => (
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                    {abonoReconcile.remainingBalance > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pendingUncertainAbonoRef.current = null;
+                          preserveAbonoKeyForSigRef.current = null;
+                          abonoIdempotencyKeyRef.current = generateIdempotencyKey();
+                          setAbonoAmountInput(abonoReconcile.remainingBalance.toFixed(2));
+                          setAbonoMethod('efectivo');
+                          setAbonoNote('');
+                          setAbonoError(null);
+                          setAbonoReconcile({ phase: 'idle' });
+                        }}
+                        className="min-h-[44px] rounded-xl border border-emerald-300 bg-emerald-50 px-4 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        Registrar otro abono adicional
+                      </button>
+                    )}
                     <button
-                      key={m}
                       type="button"
-                      onClick={() => setAbonoMethod(m)}
-                      className={`min-h-[42px] rounded-xl border text-xs font-bold capitalize transition ${
-                        abonoMethod === m
-                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                      onClick={closeAbonoModal}
+                      className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800"
                     >
-                      {m}
+                      Listo, cerrar
                     </button>
-                  ))}
+                  </div>
                 </div>
-              </div>
+              ) : abonoReconcile.phase === 'uncertain' ? (
+                <div className="space-y-4 p-6">
+                  <div className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                    <div className="flex items-center gap-2 font-extrabold text-amber-900">
+                      <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+                      <span>No se pudo verificar el abono anterior</span>
+                    </div>
+                    <p className="leading-relaxed">
+                      No se pudo verificar si el movimiento anterior de{' '}
+                      <strong>{formatMxn(abonoReconcile.pending.monto)}</strong> (
+                      {abonoReconcile.pending.metodo}) quedó registrado. Reintenta verificar antes
+                      de ingresar otro movimiento para evitar duplicados.
+                    </p>
+                    {abonoReconcile.errorMessage && (
+                      <p className="text-[11px] font-semibold text-amber-800">
+                        Detalle: {abonoReconcile.errorMessage}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={closeAbonoModal}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      Cerrar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void reconcilePendingAbono(patient, abonoReconcile.pending)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-extrabold text-white hover:bg-amber-700"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Reintentar verificación</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleSubmitAbono(e)}>
+                  <div className="space-y-4 p-6">
+                    <div className="flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
+                      <span className="text-xs font-bold uppercase tracking-wider text-red-800">
+                        Saldo pendiente actual
+                      </span>
+                      <span className="text-xl font-extrabold text-red-700">
+                        {formatMxn(patient.saldo_pendiente)}
+                      </span>
+                    </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                  Nota (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={abonoNote}
-                  onChange={(e) => setAbonoNote(e.target.value)}
-                  placeholder="Ej. Pagó saldo pendiente en recepción"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm"
-                />
-              </div>
-            </div>
+                    {abonoReconcile.phase === 'not_saved' && (
+                      <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-semibold text-sky-900">
+                        El intento anterior no llegó a guardarse; puedes reintentarlo ahora.
+                      </div>
+                    )}
 
-            <div className="flex justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
-              <button
-                type="button"
-                disabled={savingAbono}
-                onClick={() => setAbonoModalOpen(false)}
-                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingAbono}
-                className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
-              >
-                {savingAbono ? 'Registrando...' : 'Confirmar pago'}
-              </button>
+                    {abonoError && (
+                      <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800">
+                        {abonoError}
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Monto que paga el paciente (MXN) *
+                        </label>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAbonoAmountInput(patient.saldo_pendiente.toFixed(2))}
+                            className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                          >
+                            Liquidar todo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAbonoAmountInput((patient.saldo_pendiente / 2).toFixed(2))
+                            }
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            50%
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        required
+                        value={abonoAmountInput}
+                        onChange={(e) =>
+                          setAbonoAmountInput(e.target.value.replace(',', '.').replace(/[^\d.]/g, ''))
+                        }
+                        placeholder="0.00"
+                        className="min-h-[50px] w-full rounded-2xl border border-slate-300 bg-white px-4 text-lg font-extrabold text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                      />
+                      {(() => {
+                        const val = Number(abonoAmountInput.replace(',', '.')) || 0;
+                        const remaining = Math.max(
+                          0,
+                          Math.round((patient.saldo_pendiente - val) * 100) / 100
+                        );
+                        return (
+                          <p className="mt-1.5 text-xs font-semibold text-slate-600">
+                            Nuevo saldo restante:{' '}
+                            <strong
+                              className={remaining <= 0 ? 'text-emerald-700' : 'text-amber-700'}
+                            >
+                              {formatMxn(remaining)} {remaining <= 0 ? '(Liquidado)' : ''}
+                            </strong>
+                          </p>
+                        );
+                      })()}
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Método de pago
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['efectivo', 'tarjeta', 'transferencia'] as SimplePaymentMethod[]).map(
+                          (m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setAbonoMethod(m)}
+                              className={`min-h-[42px] rounded-xl border text-xs font-bold capitalize transition ${
+                                abonoMethod === m
+                                  ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Nota (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={abonoNote}
+                        onChange={(e) => setAbonoNote(e.target.value)}
+                        placeholder="Ej. Pagó saldo pendiente en recepción"
+                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+                    <button
+                      type="button"
+                      disabled={savingAbono}
+                      onClick={closeAbonoModal}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingAbono}
+                      className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                    >
+                      {savingAbono ? 'Registrando...' : 'Confirmar pago'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
-          </form>
-        </div>,
+          </div>,
           document.body
         )}
 
